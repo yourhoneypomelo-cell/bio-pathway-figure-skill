@@ -589,7 +589,114 @@ def audit_pdf_quality(svg_text: str, pdf_path: Path, png_path: Path, roundtrip_p
 # ---------------------------------------------------------------------------
 # 5. Data Value Back-Check (1e-4 tolerance) & Edit Proof (--diff-source / edit_probe)
 # ---------------------------------------------------------------------------
-def audit_panel_data_parity(svg_text: str, manifest: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _load_parity_tables(
+    intake_sum: Optional[Dict[str, Any]] = None,
+    work_dir: Optional[Path] = None,
+    source_tables: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    tables_out: List[Dict[str, Any]] = []
+    if source_tables:
+        for st in source_tables:
+            if isinstance(st, dict) and isinstance(st.get("headers"), list) and isinstance(st.get("rows"), list):
+                tables_out.append({
+                    "file": str(st.get("file") or ""),
+                    "sheet": str(st.get("sheet")) if st.get("sheet") else None,
+                    "headers": [str(h) for h in st["headers"]],
+                    "rows": list(st["rows"]),
+                })
+        return tables_out
+
+    def _ingest_json_obj(obj: Dict[str, Any], fallback_file: str = "") -> None:
+        fname = str(obj.get("file") or fallback_file)
+        if isinstance(obj.get("sheets"), dict):
+            for sname, sdata in obj["sheets"].items():
+                if isinstance(sdata, dict):
+                    hdrs = sdata.get("headers") or sdata.get("columns") or []
+                    rows = sdata.get("rows") or sdata.get("preview_rows") or []
+                    if isinstance(hdrs, list) and isinstance(rows, list):
+                        tables_out.append({
+                            "file": fname,
+                            "sheet": str(sname),
+                            "headers": [str(h) for h in hdrs],
+                            "rows": list(rows),
+                        })
+        elif isinstance(obj.get("headers"), list) and isinstance(obj.get("rows"), list):
+            tables_out.append({
+                "file": fname,
+                "sheet": None,
+                "headers": [str(h) for h in obj["headers"]],
+                "rows": list(obj["rows"]),
+            })
+
+    seen_files: set[str] = set()
+    if isinstance(intake_sum, dict):
+        for t in intake_sum.get("tables") or []:
+            if not isinstance(t, dict) or t.get("corrupt"):
+                continue
+            fname = str(t.get("file") or "")
+            loaded_full = False
+            jp_raw = t.get("json_path")
+            cands: List[Path] = []
+            if isinstance(jp_raw, str) and jp_raw.strip():
+                cands.append(Path(jp_raw))
+                if work_dir is not None:
+                    cands.append(work_dir / "intake" / "tables" / Path(jp_raw).name)
+            if work_dir is not None and fname:
+                cands.append(work_dir / "intake" / "tables" / f"{Path(fname).stem}.json")
+            for cp in cands:
+                try:
+                    if cp.exists() and cp.is_file():
+                        _ingest_json_obj(json.loads(cp.read_text(encoding="utf-8-sig")), fallback_file=fname)
+                        loaded_full = True
+                        seen_files.add(fname.lower())
+                        break
+                except Exception:
+                    continue
+            if not loaded_full:
+                if isinstance(t.get("sheets"), dict):
+                    for sname, sdata in t["sheets"].items():
+                        if isinstance(sdata, dict):
+                            hdrs = sdata.get("columns") or sdata.get("headers") or []
+                            rows = sdata.get("preview_rows") or sdata.get("rows") or []
+                            if isinstance(hdrs, list) and isinstance(rows, list):
+                                tables_out.append({
+                                    "file": fname,
+                                    "sheet": str(sname),
+                                    "headers": [str(h) for h in hdrs],
+                                    "rows": list(rows),
+                                })
+                    seen_files.add(fname.lower())
+                elif isinstance(t.get("columns"), list) and isinstance(t.get("preview_rows"), list):
+                    tables_out.append({
+                        "file": fname,
+                        "sheet": None,
+                        "headers": [str(h) for h in t["columns"]],
+                        "rows": list(t["preview_rows"]),
+                    })
+                    seen_files.add(fname.lower())
+
+    if work_dir is not None:
+        tdir = work_dir / "intake" / "tables"
+        if tdir.is_dir():
+            for jp in sorted(tdir.glob("*.json")):
+                try:
+                    obj = json.loads(jp.read_text(encoding="utf-8-sig"))
+                    fn = str(obj.get("file") or jp.stem)
+                    if fn.lower() not in seen_files:
+                        _ingest_json_obj(obj, fallback_file=fn)
+                        seen_files.add(fn.lower())
+                except Exception:
+                    continue
+    return tables_out
+
+
+def audit_panel_data_parity(
+    svg_text: str,
+    manifest: Optional[Dict[str, Any]],
+    intake_sum: Optional[Dict[str, Any]] = None,
+    work_dir: Optional[Path] = None,
+    source_tables: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     if not manifest or not manifest.get("panels"):
         return {"checked": False, "passed": True}
     root = _ET.fromstring(svg_text.lstrip("\ufeff").encode("utf-8"))
@@ -598,22 +705,163 @@ def audit_panel_data_parity(svg_text: str, manifest: Optional[Dict[str, Any]]) -
         for el in root.iter()
         if isinstance(el.tag, str) and _ln(el.tag) == "text"
     )
-    nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", txt)]
+    tables = _load_parity_tables(intake_sum=intake_sum, work_dir=work_dir, source_tables=source_tables)
+    _err_col_pat = re.compile(r"^(?:sem|sd|se|std|err|error|ci|ci95|iqr|stdev)$|_(?:sem|sd|se|err)$", re.I)
+    _pval_col_pat = re.compile(r"(?:pval|p_val|padj|p_adj|fdr|qval|q_val|pvalue|adj_p)", re.I)
+
+    def _norm_lbl(s: str) -> str:
+        return re.sub(r"\s+", " ", str(s).strip()).lower()
+
+    def _to_float(val: Any) -> Optional[float]:
+        if isinstance(val, bool) or val is None:
+            return None
+        if isinstance(val, (int, float)):
+            return float(val) if math.isfinite(float(val)) else None
+        s = str(val).strip()
+        if not s:
+            return None
+        try:
+            f = float(s)
+            return f if math.isfinite(f) else None
+        except Exception:
+            return None
+
     mismatches: List[str] = []
+    numeric_mismatches: List[Dict[str, Any]] = []
+    warnings: List[str] = []
     checked = 0
+    table_values_checked = 0
+
     for p in manifest["panels"]:
+        src_ref = str(p.get("source_ref") or "").strip()
+        ref_file, ref_sheet = ("", "")
+        if src_ref:
+            if ":" in src_ref:
+                ref_file, ref_sheet = [x.strip() for x in src_ref.split(":", 1)]
+            else:
+                ref_file = src_ref
+        ref_file_base = Path(ref_file).name.lower() if ref_file else ""
+        ref_sheet_l = ref_sheet.lower()
+
+        cand_tables = tables
+        if tables and ref_file_base:
+            exact_fs = [
+                t for t in tables
+                if Path(t["file"]).name.lower() == ref_file_base
+                and (not ref_sheet_l or (t["sheet"] or "").lower() == ref_sheet_l)
+            ]
+            if exact_fs:
+                cand_tables = exact_fs
+            else:
+                same_f = [t for t in tables if Path(t["file"]).name.lower() == ref_file_base]
+                if same_f:
+                    cand_tables = same_f
+
         for rec in p.get("data_records", []):
+            if not isinstance(rec, dict):
+                continue
+            rec_label = ""
+            for lk in ("label", "name", "pathway", "gene", "entity", "term", "category", "group"):
+                lv = rec.get(lk)
+                if isinstance(lv, str) and lv.strip():
+                    rec_label = lv.strip()
+                    break
+            if not rec_label:
+                for v in rec.values():
+                    if isinstance(v, str) and len(v.strip()) >= 2:
+                        rec_label = v.strip()
+                        break
+
             for k, v in rec.items():
-                if isinstance(v, (int, float)):
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
                     checked += 1
-                    if nums and not any(abs(n - float(v)) <= 1e-3 for n in nums):
-                        # Only warn if label present and number printed differently
-                        pass
                 elif isinstance(v, str) and len(v) >= 3:
                     checked += 1
                     if v.lower() not in txt.lower():
                         mismatches.append(f"panel_label_missing:{v}")
-    return {"checked": True, "items_checked": checked, "mismatches": mismatches, "passed": len(mismatches) == 0}
+
+            if not cand_tables or not rec_label:
+                continue
+
+            nl = _norm_lbl(rec_label)
+            nl_base = _norm_lbl(re.sub(r"\s*[\(\uff08][^)\uff09]*[\)\uff09]\s*$", "", rec_label))
+            matched_rows: List[Tuple[List[str], List[Any]]] = []
+            for tbl in cand_tables:
+                hdrs = tbl["headers"]
+                for row in tbl["rows"]:
+                    if not isinstance(row, list):
+                        continue
+                    cell_norms = [_norm_lbl(c) for c in row if isinstance(c, str) and c.strip()]
+                    if nl in cell_norms or (nl_base and len(nl_base) >= 3 and nl_base in cell_norms):
+                        matched_rows.append((hdrs, row))
+            if not matched_rows:
+                continue
+
+            for k, v in rec.items():
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    continue
+                pv = float(v)
+                kl = str(k).strip().lower()
+                kl_compact = kl.replace("_", "")
+                cand_tvs: List[float] = []
+                for hdrs, row in matched_rows:
+                    exact_col_vals: List[float] = []
+                    err_col_vals: List[float] = []
+                    pval_col_vals: List[float] = []
+                    primary_vals: List[float] = []
+                    all_num_vals: List[float] = []
+                    for ci, cell in enumerate(row):
+                        fv = _to_float(cell)
+                        if fv is None:
+                            continue
+                        all_num_vals.append(fv)
+                        hname = hdrs[ci].strip().lower() if ci < len(hdrs) else ""
+                        if hname and (hname == kl or hname.replace("_", "") == kl_compact):
+                            exact_col_vals.append(fv)
+                        if _err_col_pat.search(hname):
+                            err_col_vals.append(fv)
+                        elif _pval_col_pat.search(hname):
+                            pval_col_vals.append(fv)
+                        else:
+                            primary_vals.append(fv)
+                    if exact_col_vals:
+                        cand_tvs.extend(exact_col_vals)
+                    elif kl in ("error", "err", "sem", "sd", "se", "std", "ci"):
+                        cand_tvs.extend(err_col_vals)
+                    elif kl in ("pvalue", "pval", "padj", "fdr", "qval", "fdr_q"):
+                        cand_tvs.extend(pval_col_vals)
+                    else:
+                        cand_tvs.extend(primary_vals if primary_vals else all_num_vals)
+
+                if not cand_tvs:
+                    continue
+                table_values_checked += 1
+                best_tv = min(cand_tvs, key=lambda tv: abs(pv - tv))
+                abs_err = abs(pv - best_tv)
+                rel_err = abs_err / max(abs(best_tv), 1e-9)
+                if abs_err > 0.05 and rel_err > 0.05:
+                    msg = f"panel_value_mismatch:{rec_label}:{k}={pv:.4g}_vs_table={best_tv:.4g}(rel={rel_err:.1%})"
+                    mismatches.append(msg)
+                    warnings.append(msg)
+                    numeric_mismatches.append({
+                        "panel_id": p.get("id"),
+                        "label": rec_label,
+                        "field": k,
+                        "plotted": pv,
+                        "table_value": best_tv,
+                        "abs_err": round(abs_err, 4),
+                        "rel_err": round(rel_err, 4),
+                    })
+
+    return {
+        "checked": True,
+        "items_checked": checked,
+        "table_values_checked": table_values_checked,
+        "mismatches": mismatches,
+        "numeric_mismatches": numeric_mismatches,
+        "warnings": warnings,
+        "passed": len(mismatches) == 0,
+    }
 
 
 def audit_topology_integrity(
@@ -634,6 +882,15 @@ def audit_topology_integrity(
             "wt_lof_contradictions": [],
             "subtitle_missing_entities": [],
             "missing_partial_disclosure": [],
+            "transport_polarity_errors": [],
+            "ptm_motif_misattributions": [],
+            "disconnected_redox_clusters": [],
+            "inverted_catalysis": [],
+            "enzyme_inhibits_metabolite": [],
+            "dead_end_signaling_metabolites": [],
+            "broken_redox_recycling": [],
+            "dead_end_ligand_or_feedback_inhibitor": [],
+            "missing_reaction_backbone": [],
             "defect_count": 0,
             "fixes": [],
             "passed": True,
@@ -647,6 +904,7 @@ def audit_topology_integrity(
     svg_body_text = ""
     svg_subtitle_text = ""
     svg_node_texts: Dict[str, str] = {}
+    svg_node_sublabels: Dict[str, str] = {}
     if svg_text:
         try:
             _sroot = _ET.fromstring(svg_text.lstrip("\ufeff").encode("utf-8"))
@@ -667,7 +925,17 @@ def audit_topology_integrity(
                 else:
                     body_parts.append(_txt)
                     if _tid.startswith("lbl-"):
-                        svg_node_texts[_tid[4:]] = _txt
+                        _nid = _tid[4:]
+                        svg_node_texts[_nid] = _txt
+                        _subs: List[str] = []
+                        for _ch in _el:
+                            if isinstance(_ch.tag, str) and _ln(_ch.tag) == "tspan":
+                                if _ch.get("opacity") == "0.88" or _ch.get("font-weight") == "400":
+                                    _st = "".join(_ch.itertext()).strip()
+                                    if _st:
+                                        _subs.append(_st)
+                        if _subs:
+                            svg_node_sublabels[_nid] = " ".join(_subs)
             svg_all_text = " ".join(all_parts)
             svg_body_text = " ".join(body_parts)
         except Exception:
@@ -872,6 +1140,50 @@ def audit_topology_integrity(
         eid: _resolve_comp(ent) for eid, ent in ent_by_id.items()
     }
 
+    def _node_sublabel(eid: str) -> str:
+        ent = ent_by_id.get(eid) or {}
+        s1 = str(ent.get("sublabel") or "").strip()
+        s2 = svg_node_sublabels.get(eid, "").strip()
+        if s1 and s2 and s2.lower() not in s1.lower():
+            return f"{s1} {s2}"
+        return s1 or s2
+
+    def _is_membrane_node(eid: str) -> bool:
+        ent = ent_by_id.get(eid) or {}
+        if str(ent.get("kind") or "").lower().startswith("receptor"):
+            return True
+        cid, cblob, _ = comp_cache.get(eid, ("", "", None))
+        if not cid and not cblob:
+            return False
+        if cid == "pm" or "pm" in cblob.split():
+            return True
+        return any(k in cblob for k in ("membrane", "质膜", "细胞膜"))
+
+    def _is_extracellular_node(eid: str) -> bool:
+        if _is_membrane_node(eid):
+            return False
+        cid, cblob, _ = comp_cache.get(eid, ("", "", None))
+        if not cid and not cblob:
+            return False
+        return any(k in cblob for k in ("extra", "ecm", "cleft", "synapse", "胞外", "间隙"))
+
+    def _is_intracellular_node(eid: str) -> bool:
+        if _is_membrane_node(eid) or _is_extracellular_node(eid):
+            return False
+        cid, cblob, _ = comp_cache.get(eid, ("", "", None))
+        if not cid and not cblob:
+            return False
+        if cid == "er" or "er" in cblob.split():
+            return True
+        return any(
+            k in cblob
+            for k in (
+                "cyto", "nuc", "mito", "endoplasmic", "golgi", "lyso", "endo",
+                "peroxi", "organelle", "cell", "intracell", "matrix",
+                "胞质", "胞内", "细胞核", "线粒体", "内质网", "溶酶体",
+            )
+        )
+
     # Invariant 3: catalytic_sinks (metabolite receiving ONLY enzyme catalysis without substrate->product arrow)
     metabolite_ids = [
         eid for eid, ent in ent_by_id.items()
@@ -887,37 +1199,77 @@ def audit_topology_integrity(
             continue
         if any(str((ent_by_id.get(str(e["src"])) or {}).get("kind") or "").lower() == "metabolite" for e in inc):
             continue
+        if any(
+            str(oe.get("polarity") or "").lower() == "reversible"
+            and str((ent_by_id.get(str(oe["dst"])) or {}).get("kind") or "").lower() == "metabolite"
+            for oe in outc
+        ):
+            continue
+        enzyme_mediated_pair: Optional[Tuple[str, str]] = None
+        for e in inc:
+            enz_id = str(e["src"])
+            for pe in in_edges.get(enz_id, []):
+                sub_id = str(pe["src"])
+                if sub_id == mid:
+                    continue
+                if str((ent_by_id.get(sub_id) or {}).get("kind") or "").lower() != "metabolite":
+                    continue
+                pe_pol = str(pe.get("polarity") or "").lower()
+                if pe_pol not in ("binding", "activation", "translocation", "catalysis", "reversible"):
+                    continue
+                if (sub_id, mid) in directed_groups or any(
+                    str(oe.get("polarity") or "").lower() == "reversible"
+                    for oe in directed_groups.get((mid, sub_id), [])
+                ):
+                    continue
+                if _is_downstream(mid, sub_id):
+                    continue
+                enzyme_mediated_pair = (sub_id, enz_id)
+                break
+            if enzyme_mediated_pair is not None:
+                break
+
+        if enzyme_mediated_pair is not None:
+            sub_id, enz_id = enzyme_mediated_pair
+            lbl = str(ent_by_id[mid].get("label") or mid)
+            sub_lbl = str(ent_by_id[sub_id].get("label") or sub_id)
+            enz_lbl = str((ent_by_id.get(enz_id) or {}).get("label") or enz_id)
+            catalytic_sinks.append({
+                "id": mid,
+                "label": lbl[:30],
+                "substrate": sub_id,
+                "enzyme": enz_id,
+                "reason": "enzyme_mediated_missing_substrate_product_edge",
+            })
+            if len(catalytic_sinks) <= 3:
+                fixes.append(
+                    f"FIX catalytic_sink: '{sub_lbl[:20]}' -> '{enz_lbl[:20]}' --o '{lbl[:20]}' (id={mid}) omits the direct substrate->product edge; add '{sub_id}->{mid}' alongside enzyme catalysis '{enz_id}->{mid}'!"
+                )
+            continue
+
         is_terminal_sink = (len(outc) == 0)
         has_dead_precursor = False
         if not is_terminal_sink:
-            enz_has_met_in = any(
-                any(
-                    str((ent_by_id.get(str(pe["src"])) or {}).get("kind") or "").lower() == "metabolite"
-                    for pe in in_edges.get(str(e["src"]), [])
-                )
-                for e in inc
-            )
-            if not enz_has_met_in:
-                m_cid, m_blob, _ = comp_cache[mid]
-                m_is_ext = _is_extra_or_mem(m_cid, m_blob)
-                for other in metabolite_ids:
-                    if other == mid:
-                        continue
-                    o_in = in_edges.get(other, [])
-                    o_out = out_edges.get(other, [])
-                    if not o_in or len(o_out) != 0:
-                        continue
-                    o_pols = {str(e.get("polarity") or "").lower() for e in o_in}
-                    if o_pols <= {"reversible", "translocation"}:
-                        continue
-                    o_cid, o_blob, _ = comp_cache[other]
-                    o_is_ext = _is_extra_or_mem(o_cid, o_blob)
-                    if m_cid and o_cid and m_cid != o_cid and not (m_is_ext or o_is_ext):
-                        continue
-                    if _is_downstream(mid, other):
-                        continue
-                    has_dead_precursor = True
-                    break
+            m_cid, m_blob, _ = comp_cache[mid]
+            m_is_ext = _is_extra_or_mem(m_cid, m_blob)
+            for other in metabolite_ids:
+                if other == mid:
+                    continue
+                o_in = in_edges.get(other, [])
+                o_out = out_edges.get(other, [])
+                if not o_in or len(o_out) != 0:
+                    continue
+                o_pols = {str(e.get("polarity") or "").lower() for e in o_in}
+                if o_pols <= {"reversible", "translocation"}:
+                    continue
+                o_cid, o_blob, _ = comp_cache[other]
+                o_is_ext = _is_extra_or_mem(o_cid, o_blob)
+                if m_cid and o_cid and m_cid != o_cid and not (m_is_ext or o_is_ext):
+                    continue
+                if _is_downstream(mid, other):
+                    continue
+                has_dead_precursor = True
+                break
         if is_terminal_sink or has_dead_precursor:
             lbl = str(ent_by_id[mid].get("label") or mid)
             catalytic_sinks.append({
@@ -1077,11 +1429,17 @@ def audit_topology_integrity(
     if sub_str:
         _sub_exclude = {
             "O2", "CO2", "H2O", "H2O2", "FE2", "FE3", "CA2", "MG2", "ZN2", "CU2", "MN2",
-            "NH3", "NH4", "NO2", "NO3", "SO2", "SO4", "PO4", "CH3", "CH4",
+            "NH3", "NH4", "NO2", "NO3", "SO2", "SO4", "PO4", "CH3", "CH4", "COQ10",
             "LOG2", "LOG10", "FC2", "CCL4", "RNA1", "ATP1", "NAD1",
+            "FADH2", "NADH", "NADPH", "PIP2", "PIP3", "IP3", "PGE2",
             "BMDM", "GSEA", "SEM", "NES", "DNA", "RNA", "TME", "ROS", "GSH", "ECM", "HSC",
             "WT", "KO", "NA", "LOF", "PTM", "TSS", "SBE", "HRE", "ARE",
-            "M1", "M2", "L1", "L2", "L3", "L4", "L5", "L6",
+            "HEK293", "HEK293T", "MCF7", "HCT116", "HEPG2", "THP1", "MC38", "CT26",
+            "HELA", "A549", "U2OS", "B16F10", "4T1", "RAW264",
+            "IC50", "EC50", "LD50",
+            "TH17", "TH1", "TH2", "CD4", "CD8", "SH2", "SH3", "BH3",
+            "COVID19", "HIV1", "SARS2",
+            "M1", "M2", "G1", "G2", "S1", "S2", "L1", "L2", "L3", "L4", "L5", "L6",
             "UTF8", "SVG1", "SVG2", "PDF1", "DPI300",
             "FIG1", "FIG2", "FIG3", "FIG4", "FIG5", "FIG6",
             "CASE1", "CASE2", "CASE3", "CASE4", "CASE5", "CASE6",
@@ -1094,7 +1452,7 @@ def audit_topology_integrity(
         seen_syms: set[str] = set()
         for m in re.finditer(r"(?<![A-Za-z0-9_])[A-Z]{2,6}\d[A-Z0-9]{0,3}(?![A-Za-z0-9_])", sub_str):
             sym = m.group(0)
-            if not (3 <= len(sym) <= 8) or sym in _sub_exclude or sym in seen_syms:
+            if not (3 <= len(sym) <= 8) or sym in _sub_exclude or sym in seen_syms or re.match(r"^FIG\d+[A-Z]?$", sym):
                 continue
             seen_syms.add(sym)
             cand_syms.append(sym)
@@ -1129,6 +1487,693 @@ def audit_topology_integrity(
                             f"FIX missing_entity: subtitle mentions '{sym}' but no matching pathway node exists; add the '{sym}' node or remove it from subtitle!"
                         )
 
+    # Invariant 9: transport_polarity_errors (reversed membrane/transmembrane export vs import arrows)
+    _EXPORT_PAT = re.compile(
+        r"(?:(?<![A-Za-z0-9_])(?:export(?:ed|s|ing)?|efflux|secret(?:ed|ion|es|ing)?|releas(?:ed|es|e|ing)?|extrud(?:ed|es|e|ing)?|extrusion|exocytos\w*)(?![A-Za-z0-9_])|外排|分泌|排出|释放)",
+        re.I,
+    )
+    _IMPORT_PAT = re.compile(
+        r"(?:(?<![A-Za-z0-9_])(?:import(?:ed|s|ing)?|uptake|influx|endocytos\w*|internaliz\w*)(?![A-Za-z0-9_])|摄取|内吞|内流|输入)",
+        re.I,
+    )
+    transport_polarity_errors: List[Dict[str, Any]] = []
+    for e in typed_eds:
+        pol = str(e.get("polarity") or "").lower()
+        if pol not in ("translocation", "activation", "catalysis"):
+            continue
+        s, d = str(e["src"]), str(e["dst"])
+        if s not in ent_by_id or d not in ent_by_id or s == d:
+            continue
+        s_mem, d_mem = _is_membrane_node(s), _is_membrane_node(d)
+        s_ext, d_ext = _is_extracellular_node(s), _is_extracellular_node(d)
+        s_int, d_int = _is_intracellular_node(s), _is_intracellular_node(d)
+        edge_label = str(e.get("label") or "").strip()
+
+        dir_case = ""
+        cargo_ids: Tuple[str, ...] = ()
+        if s_ext and d_mem:
+            dir_case = "extra_to_mem"
+            cargo_ids = (s,)
+        elif s_mem and d_ext:
+            dir_case = "mem_to_extra"
+            cargo_ids = (d,)
+        elif pol == "translocation" and s_mem and d_int:
+            dir_case = "mem_to_intra"
+            cargo_ids = (d,)
+        elif pol == "translocation" and s_int and d_mem:
+            dir_case = "intra_to_mem"
+            cargo_ids = (s,)
+        elif pol == "translocation" and s_ext and d_int:
+            dir_case = "extra_to_intra"
+            cargo_ids = (s, d)
+        elif pol == "translocation" and s_int and d_ext:
+            dir_case = "intra_to_extra"
+            cargo_ids = (s, d)
+        else:
+            continue
+
+        if any(str((ent_by_id.get(cid) or {}).get("kind") or "").lower() in ("drug", "process") for cid in cargo_ids):
+            continue
+        if (
+            dir_case == "extra_to_mem"
+            and pol == "activation"
+            and str((ent_by_id.get(s) or {}).get("kind") or "").lower() == "cytokine"
+            and not _EXPORT_PAT.search(edge_label)
+        ):
+            continue
+
+        blob_parts = [edge_label]
+        for cid in cargo_ids:
+            cent = ent_by_id[cid]
+            blob_parts.append(str(cent.get("label") or ""))
+            blob_parts.append(_node_sublabel(cid))
+        cargo_blob = " ".join(p for p in blob_parts if p).strip()
+        if not cargo_blob:
+            continue
+        has_exp = bool(_EXPORT_PAT.search(cargo_blob))
+        has_imp = bool(_IMPORT_PAT.search(cargo_blob))
+        if not (has_exp ^ has_imp):
+            continue
+
+        reason = ""
+        if dir_case == "extra_to_mem" and has_exp:
+            reason = "reversed_export_extra_to_mem"
+        elif dir_case == "mem_to_extra" and has_imp:
+            reason = "reversed_import_mem_to_extra"
+        elif dir_case == "mem_to_intra" and has_exp:
+            reason = "reversed_export_mem_to_intra"
+        elif dir_case == "intra_to_mem" and has_imp:
+            reason = "reversed_import_intra_to_mem"
+        elif dir_case == "extra_to_intra" and has_exp:
+            reason = "reversed_export_extra_to_intra"
+        elif dir_case == "intra_to_extra" and has_imp:
+            reason = "reversed_import_intra_to_extra"
+
+        if reason:
+            primary_cid = cargo_ids[0]
+            lbl = str(ent_by_id[primary_cid].get("label") or primary_cid)
+            transport_polarity_errors.append({
+                "src": s,
+                "dst": d,
+                "polarity": pol,
+                "cargo": primary_cid,
+                "label": lbl[:30],
+                "reason": reason,
+            })
+            if len(transport_polarity_errors) <= 3:
+                fixes.append(
+                    f"FIX transport_polarity: edge '{s}->{d}' ({pol}) contradicts transport cue on '{lbl[:24]}' ({reason}); reverse arrow so import=extra->transporter->cyto and export/efflux=cyto->transporter->extra!"
+                )
+
+    # Invariant 10: ptm_motif_misattributions (node sublabel carries PTM/motif belonging to partner or edge)
+    _PTM_MOTIF_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:"
+        r"(?:ITSM|ITIM|ITAM|SH2|SH3|PTB|YxxM|YxxL)[-\s]?(?:P|p|phospho|Phospho)"
+        r"|p(?:ITSM|ITIM|ITAM)"
+        r"|(?:Ser|Thr|Tyr|Lys|Arg|Cys|Asn|His|Pro|SER|THR|TYR|LYS)\d+[-\s]?(?:P|p|Ub|Ac|Me|SUMO|OH|Gly|phospho)"
+        r"|p(?:Ser|Thr|Tyr|S|T|Y)\d+"
+        r"|[STY](?:\d{2,}[-\s]?P|\d+[-\s]P)"
+        r"|K\d+[-\s]?(?:Ub|Ac|Me|SUMO|ub|ac|me|sumo)(?:\d)?"
+        r")(?![A-Za-z0-9])"
+    )
+    _RECEPTOR_MOTIF_PAT = re.compile(r"(?<![A-Za-z0-9])p?(?:ITSM|ITIM|ITAM)p?(?![A-Za-z0-9])", re.I)
+
+    def _norm_ptm(s: str) -> str:
+        return re.sub(r"[\s_-]+", "", s).upper()
+
+    edge_ptm_map: Dict[str, List[Dict[str, Any]]] = {}
+    for e in typed_eds:
+        eblob = f"{e.get('ptm') or ''} {e.get('label') or ''}".strip()
+        if not eblob:
+            continue
+        seen_en: set[str] = set()
+        for m in _PTM_MOTIF_PAT.finditer(eblob):
+            nt = _norm_ptm(m.group(0))
+            if nt and nt not in seen_en:
+                seen_en.add(nt)
+                edge_ptm_map.setdefault(nt, []).append(e)
+
+    ptm_motif_misattributions: List[Dict[str, Any]] = []
+    for eid, ent in ent_by_id.items():
+        if ent.get("is_na") is True:
+            continue
+        sub_str = _node_sublabel(eid)
+        if not sub_str:
+            continue
+        toks: List[Tuple[str, str]] = []
+        seen_nt: set[str] = set()
+        for m in _PTM_MOTIF_PAT.finditer(sub_str):
+            raw_t = m.group(0)
+            nt = _norm_ptm(raw_t)
+            if nt and nt not in seen_nt:
+                seen_nt.add(nt)
+                toks.append((raw_t, nt))
+        if not toks:
+            continue
+        e_is_rec = str(ent.get("kind") or "").lower().startswith("receptor")
+        nbrs = {str(e["src"]) for e in in_edges.get(eid, [])} | {str(e["dst"]) for e in out_edges.get(eid, [])}
+        has_rec_in = any(
+            str((ent_by_id.get(str(e["src"])) or {}).get("kind") or "").lower().startswith("receptor")
+            for e in in_edges.get(eid, [])
+        )
+        for raw_tok, ntok in toks:
+            reason = ""
+            ref_edge = ""
+            elist = edge_ptm_map.get(ntok, [])
+            for e in elist:
+                s, d = str(e["src"]), str(e["dst"])
+                pol = str(e.get("polarity") or "").lower()
+                if d == eid:
+                    src_is_rec = str((ent_by_id.get(s) or {}).get("kind") or "").lower().startswith("receptor")
+                    if pol in ("recruitment", "binding") or (
+                        src_is_rec and not e_is_rec and bool(_RECEPTOR_MOTIF_PAT.search(raw_tok))
+                    ):
+                        reason = "recruited_partner_duplicates_edge_ptm"
+                        ref_edge = f"{s}->{d}"
+                        break
+                elif s == eid and pol in ("activation", "inhibition", "catalysis"):
+                    reason = "modifier_duplicates_substrate_ptm"
+                    ref_edge = f"{s}->{d}"
+                    break
+            if not reason and elist:
+                has_in_mod_ptm = any(
+                    str(e["dst"]) == eid
+                    and str(e.get("polarity") or "").lower() in ("activation", "inhibition", "catalysis")
+                    for e in elist
+                )
+                has_own_rec_ptm = e_is_rec and any(
+                    str(e["src"]) == eid
+                    and str(e.get("polarity") or "").lower() in ("recruitment", "binding")
+                    for e in elist
+                )
+                if not has_in_mod_ptm and not has_own_rec_ptm:
+                    for e in elist:
+                        s, d = str(e["src"]), str(e["dst"])
+                        if eid not in (s, d) and (s in nbrs or d in nbrs):
+                            reason = "adjacent_partner_edge_ptm"
+                            ref_edge = f"{s}->{d}"
+                            break
+            if not reason and _RECEPTOR_MOTIF_PAT.search(raw_tok) and not e_is_rec and has_rec_in:
+                reason = "receptor_motif_on_non_receptor_partner"
+            if reason:
+                lbl = str(ent.get("label") or eid)
+                ptm_motif_misattributions.append({
+                    "id": eid,
+                    "label": lbl[:30],
+                    "token": raw_tok,
+                    "edge": ref_edge,
+                    "reason": reason,
+                })
+                if len(ptm_motif_misattributions) <= 3:
+                    fixes.append(
+                        f"FIX ptm_attribution: '{lbl[:24]}' (id={eid}) sublabel has '{raw_tok}' ({reason}); place PTM/motif on the modified receptor/substrate or edge ptm=, never on the recruited partner or modifier!"
+                    )
+
+    # Invariant 11: disconnected_redox_clusters (cycled A<->B metabolite cluster with no downstream or coupled-enzyme bridge)
+    met_set = set(metabolite_ids)
+    rev_adj: Dict[str, set[str]] = {m: set() for m in met_set}
+    dir_met_pairs: set[Tuple[str, str]] = set()
+    for e in typed_eds:
+        s, d = str(e["src"]), str(e["dst"])
+        if s == d or s not in met_set or d not in met_set:
+            continue
+        pol = str(e.get("polarity") or "").lower()
+        if pol == "reversible":
+            rev_adj[s].add(d)
+            rev_adj[d].add(s)
+        elif pol not in ("inhibition", "unspecified"):
+            dir_met_pairs.add((s, d))
+    for s, d in dir_met_pairs:
+        if (d, s) in dir_met_pairs:
+            rev_adj[s].add(d)
+            rev_adj[d].add(s)
+
+    disconnected_redox_clusters: List[Dict[str, Any]] = []
+    vis_met: set[str] = set()
+    for m_start in sorted(met_set):
+        if m_start in vis_met or not rev_adj[m_start]:
+            continue
+        comp: set[str] = set()
+        stack_m = [m_start]
+        while stack_m:
+            u = stack_m.pop()
+            if u in comp:
+                continue
+            comp.add(u)
+            vis_met.add(u)
+            for v in rev_adj[u]:
+                if v not in comp:
+                    stack_m.append(v)
+        if len(comp) < 2:
+            continue
+        has_ext_out = any(str(e["dst"]) not in comp for u in comp for e in out_edges.get(u, []))
+        cat_enzymes = {
+            str(e["src"])
+            for u in comp
+            for e in in_edges.get(u, [])
+            if str(e["src"]) not in comp and str(e.get("polarity") or "").lower() == "catalysis"
+        }
+        has_coupled_enzyme = any(
+            any(str(oe["dst"]) not in comp for oe in out_edges.get(enz, []))
+            for enz in cat_enzymes
+        )
+        if not has_ext_out and not has_coupled_enzyme:
+            comp_ids = sorted(comp)
+            comp_lbls = [str(ent_by_id[u].get("label") or u)[:20] for u in comp_ids]
+            disconnected_redox_clusters.append({
+                "ids": comp_ids,
+                "labels": comp_lbls,
+                "reason": "redox_metabolite_pair_disconnected_from_downstream",
+            })
+            if len(disconnected_redox_clusters) <= 3:
+                pair_str = "<->".join(comp_lbls[:3])
+                fixes.append(
+                    f"FIX redox_bridge: cycled metabolite cluster '{pair_str}' ({','.join(comp_ids[:3])}) has no outgoing edge or shared catalytic enzyme coupling it to downstream reactions; wire it into its coupled enzyme or downstream target!"
+                )
+
+    # Invariant 12: inverted_catalysis (metabolite catalyzing an enzyme/protein/receptor via --o)
+    _CAT_PROTEIN_KINDS = {"enzyme", "kinase", "protein", "complex", "tf"}
+    inverted_catalysis: List[Dict[str, Any]] = []
+    for e in typed_eds:
+        if str(e.get("polarity") or "").lower() != "catalysis":
+            continue
+        s, d = str(e["src"]), str(e["dst"])
+        if s not in ent_by_id or d not in ent_by_id or s == d:
+            continue
+        src_ent, dst_ent = ent_by_id[s], ent_by_id[d]
+        src_kind = str(src_ent.get("kind") or "").lower()
+        dst_kind = str(dst_ent.get("kind") or "").lower()
+        if src_kind == "metabolite" and (dst_kind in _CAT_PROTEIN_KINDS or dst_kind.startswith("receptor")):
+            s_lbl = str(src_ent.get("label") or s)
+            d_lbl = str(dst_ent.get("label") or d)
+            inverted_catalysis.append({
+                "src": s,
+                "dst": d,
+                "src_label": s_lbl[:30],
+                "dst_label": d_lbl[:30],
+                "reason": "metabolite_catalyzes_protein_or_enzyme",
+            })
+            if len(inverted_catalysis) <= 3:
+                fixes.append(
+                    f"FIX inverted_catalysis: metabolite '{s_lbl[:24]}' cannot catalyze '{d_lbl[:24]}' (--o); reverse to '{d}->{s}' or use 'binding'/'activation' for cofactor/substrate input!"
+                )
+
+    # Invariant 13: enzyme_inhibits_metabolite (metabolic enzyme using --| on metabolite instead of substrate->product + catalysis)
+    _ENZ_INH_SRC_KINDS = {"enzyme", "kinase", "protein", "complex"}
+    _DETOX_ENZ_PAT = re.compile(
+        r"\b(?:gpx\d*|sod\d*|cat|catalase|prdx\d*|txn\d*|fsp1|aifm2|gsr|nqo1|hmox1|ho-?1|gst\w*)\b",
+        re.I,
+    )
+    _DEPLETING_ENZ_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:pten|pde\d*[a-z0-9]*|ada|ache|tigar|inpp5[a-z0-9]*|ship\d*|cd39|entpd1|cd73|nt5e)(?![A-Za-z0-9])",
+        re.I,
+    )
+    _ROS_TARGET_PAT = re.compile(
+        r"(?:ros|mtros|superoxide|o2-|h2o2|peroxide|lipid-?ooh|looh|radical|fe2\+?)",
+        re.I,
+    )
+    enzyme_inhibits_metabolite: List[Dict[str, Any]] = []
+    for e in typed_eds:
+        if str(e.get("polarity") or "").lower() != "inhibition":
+            continue
+        s, d = str(e["src"]), str(e["dst"])
+        if s not in ent_by_id or d not in ent_by_id or s == d:
+            continue
+        src_ent, dst_ent = ent_by_id[s], ent_by_id[d]
+        src_kind = str(src_ent.get("kind") or "").lower()
+        dst_kind = str(dst_ent.get("kind") or "").lower()
+        if src_kind not in _ENZ_INH_SRC_KINDS or dst_kind != "metabolite":
+            continue
+        s_lbl = str(src_ent.get("label") or s)
+        d_lbl = str(dst_ent.get("label") or d)
+        if _DEPLETING_ENZ_PAT.search(f"{s} {s_lbl}"):
+            continue
+        if _DETOX_ENZ_PAT.search(f"{s} {s_lbl}") and _ROS_TARGET_PAT.search(f"{d} {d_lbl}"):
+            continue
+        directness = str(e.get("directness") or "").lower()
+        src_lof = src_ent.get("lof") is True
+        src_down = False
+        _lfc_raw = src_ent.get("log2fc")
+        if _lfc_raw is not None:
+            try:
+                src_down = float(_lfc_raw) < -0.5
+            except (TypeError, ValueError):
+                src_down = False
+        if directness == "indirect" and not src_lof and not src_down:
+            continue
+        enzyme_inhibits_metabolite.append({
+            "src": s,
+            "dst": d,
+            "src_label": s_lbl[:30],
+            "dst_label": d_lbl[:30],
+            "directness": directness or "direct",
+            "reason": "enzyme_inhibits_metabolite_instead_of_catalysis",
+        })
+        if len(enzyme_inhibits_metabolite) <= 3:
+            fixes.append(
+                f"FIX enzyme_inhibits_metabolite: enzyme '{s_lbl[:24]}' should not inhibit metabolite '{d_lbl[:24]}' (--|); use substrate->product + catalysis (--o) for enzymatic consumption/synthesis (never '--|' for downregulated/LOF metabolic enzymes)!"
+            )
+
+    # Invariant 14: dead_end_signaling_metabolites (active second-messenger/signaling metabolite with 0 outgoing edges)
+    _SIG_MET_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:succinate|itaconate|adenosine|camp|cgmp|pip3|ip3|dag|ca2\+|mtros|lipid[-_]?ooh|coq10h2|malonyl[-_]?coa|cis[-_]?aconitate)(?![A-Za-z0-9])",
+        re.I,
+    )
+    _EXT_SIG_MET_PAT = re.compile(r"(?<![A-Za-z0-9])adenosine(?![A-Za-z0-9])", re.I)
+
+    def _norm_met_base(lbl_str: str) -> str:
+        cleaned = re.sub(r"\([^)]*\)|\uff08[^\uff09]*\uff09", " ", lbl_str)
+        return re.sub(r"[\s_-]+", "", cleaned).strip().lower()
+
+    _sig_target_kinds = {"tf", "kinase", "protein", "complex", "process"}
+    has_intra_sig_target = any(
+        ent.get("is_na") is not True
+        and str(ent.get("kind") or "").lower() in _sig_target_kinds
+        and not _is_extra_or_mem(comp_cache[eid][0], comp_cache[eid][1])
+        for eid, ent in ent_by_id.items()
+    )
+    wired_met_bases: set[str] = set()
+    for mid in metabolite_ids:
+        if len(out_edges.get(mid, [])) > 0:
+            bm = _norm_met_base(str(ent_by_id[mid].get("label") or mid))
+            if bm:
+                wired_met_bases.add(bm)
+
+    dead_end_signaling_metabolites: List[Dict[str, Any]] = []
+    if has_intra_sig_target:
+        for mid in metabolite_ids:
+            if len(in_edges.get(mid, [])) < 1 or len(out_edges.get(mid, [])) != 0:
+                continue
+            lbl = str(ent_by_id[mid].get("label") or mid)
+            met_blob = f"{mid} {lbl}"
+            if not _SIG_MET_PAT.search(met_blob):
+                continue
+            m_cid, m_blob, _ = comp_cache[mid]
+            if _is_extra_or_mem(m_cid, m_blob) and not _EXT_SIG_MET_PAT.search(met_blob):
+                continue
+            bm = _norm_met_base(lbl)
+            if bm and bm in wired_met_bases:
+                continue
+            dead_end_signaling_metabolites.append({
+                "id": mid,
+                "label": lbl[:30],
+                "reason": "dead_end_signaling_metabolite",
+            })
+            if len(dead_end_signaling_metabolites) <= 3:
+                fixes.append(
+                    f"FIX metabolite_dead_end: signaling metabolite '{lbl[:24]}' (id={mid}) has no outgoing edge; wire it to its downstream target/process!"
+                )
+
+    # Invariant 15: broken_redox_recycling (oxidized redox metabolite dead-end while paired reductase & reduced partner exist)
+    _REDOX_TRIADS = (
+        (
+            re.compile(r"(?<![A-Za-z0-9])gssg(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:gsr|glutathione\s+reductase)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])gsh(?![A-Za-z0-9])", re.I),
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])(?:coq10|ubiquinone)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:fsp1|aifm2)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:coq10h2|ubiquinol)(?![A-Za-z0-9])", re.I),
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])(?:txn[-_\s]?ox|trx[-_\s]?ox|thioredoxin[-_\s]?ox)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:txnrd\d*|trxr\d*|thioredoxin\s+reductase)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:trx\d*|txn\d*|thioredoxin)(?![A-Za-z0-9])", re.I),
+        ),
+    )
+    non_na_lbl_blobs: Dict[str, str] = {
+        eid: f"{eid} {ent.get('label') or ''}"
+        for eid, ent in ent_by_id.items()
+        if ent.get("is_na") is not True
+    }
+    met_lbl_blobs: Dict[str, str] = {
+        mid: non_na_lbl_blobs[mid]
+        for mid in metabolite_ids
+        if mid in non_na_lbl_blobs
+    }
+    enz_lbl_blobs: Dict[str, str] = {
+        eid: f"{eid} {ent.get('label') or ''} {_node_sublabel(eid)}"
+        for eid, ent in ent_by_id.items()
+        if ent.get("is_na") is not True
+        and str(ent.get("kind") or "").lower() not in ("metabolite", "gene", "dna_tss", "process", "drug")
+    }
+    broken_redox_recycling: List[Dict[str, Any]] = []
+    for mid in metabolite_ids:
+        if len(out_edges.get(mid, [])) != 0:
+            continue
+        if any(str(e.get("polarity") or "").lower() == "reversible" for e in in_edges.get(mid, [])):
+            continue
+        m_blob = met_lbl_blobs.get(mid, "")
+        for ox_pat, enz_pat, red_pat in _REDOX_TRIADS:
+            if not ox_pat.search(m_blob) or red_pat.search(m_blob):
+                continue
+            reductase_ids = [xid for xid, xb in enz_lbl_blobs.items() if xid != mid and enz_pat.search(xb)]
+            reduced_ids = [
+                xid for xid, xb in met_lbl_blobs.items()
+                if xid != mid and red_pat.search(xb) and not ox_pat.search(xb)
+            ]
+            if reductase_ids and reduced_ids:
+                lbl = str(ent_by_id[mid].get("label") or mid)
+                r_enz_id, r_met_id = reductase_ids[0], reduced_ids[0]
+                r_enz_lbl = str(ent_by_id[r_enz_id].get("label") or r_enz_id)
+                r_met_lbl = str(ent_by_id[r_met_id].get("label") or r_met_id)
+                broken_redox_recycling.append({
+                    "id": mid,
+                    "label": lbl[:30],
+                    "reductase": r_enz_id,
+                    "reduced_partner": r_met_id,
+                    "reason": "oxidized_redox_metabolite_not_recycled",
+                })
+                if len(broken_redox_recycling) <= 3:
+                    fixes.append(
+                        f"FIX broken_redox_recycling: oxidized '{lbl[:24]}' (id={mid}) has 0 outgoing edges while reductase '{r_enz_lbl[:18]}' and '{r_met_lbl[:18]}' exist; add '{mid}->{r_met_id}' catalyzed by '{r_enz_id}'!"
+                    )
+                break
+
+    # Invariant 16: dead_end_ligand_or_feedback_inhibitor (unwired extracellular cytokine ligand OR dead-end feedback inhibitor)
+    _FB_INH_PAT = re.compile(
+        r"(?:inhibitory|negative\s+feedback|feedback\s+inhibit\w*|antagonist|repressor|抑制性|负反馈|反馈抑制)",
+        re.I,
+    )
+    has_mem_or_sig = any(
+        ent.get("is_na") is not True
+        and (
+            str(ent.get("kind") or "").lower().startswith("receptor")
+            or (
+                str(ent.get("kind") or "").lower() in {"protein", "kinase", "complex", "tf"}
+                and _is_intracellular_node(xid)
+            )
+        )
+        for xid, ent in ent_by_id.items()
+    )
+
+    def _is_intra_secretion_src(src_id: str) -> bool:
+        sent = ent_by_id.get(src_id) or {}
+        sk = str(sent.get("kind") or "").lower()
+        if sk not in ("gene", "tf", "protein", "kinase", "complex"):
+            return False
+        return _is_intracellular_node(src_id)
+
+    dead_end_ligand_or_feedback_inhibitor: List[Dict[str, Any]] = []
+    for eid, ent in ent_by_id.items():
+        if ent.get("is_na") is True:
+            continue
+        kind_l = str(ent.get("kind") or "").lower()
+        if kind_l in skip_kinds:
+            continue
+        if len(out_edges.get(eid, [])) != 0:
+            continue
+        lbl = str(ent.get("label") or eid)
+        inc = in_edges.get(eid, [])
+        if (
+            has_mem_or_sig
+            and kind_l == "cytokine"
+            and _is_extracellular_node(eid)
+            and not (inc and all(_is_intra_secretion_src(str(e["src"])) for e in inc))
+        ):
+            dead_end_ligand_or_feedback_inhibitor.append({
+                "id": eid,
+                "label": lbl[:30],
+                "kind": kind_l,
+                "reason": "dead_end_extracellular_cytokine_ligand",
+            })
+            if len(dead_end_ligand_or_feedback_inhibitor) <= 3:
+                fixes.append(
+                    f"FIX dead_end_ligand: extracellular cytokine '{lbl[:24]}' (id={eid}) has 0 outgoing receptor/signaling edges; connect '{eid}' to its target receptor!"
+                )
+        elif kind_l not in ("process", "gene"):
+            txt_blob = f"{lbl} {_node_sublabel(eid)} {svg_node_texts.get(eid, '')}"
+            if _FB_INH_PAT.search(txt_blob):
+                dead_end_ligand_or_feedback_inhibitor.append({
+                    "id": eid,
+                    "label": lbl[:30],
+                    "kind": kind_l,
+                    "reason": "dead_end_feedback_inhibitor",
+                })
+                if len(dead_end_ligand_or_feedback_inhibitor) <= 3:
+                    fixes.append(
+                        f"FIX dead_end_feedback_inhibitor: negative regulator '{lbl[:24]}' (id={eid}) has 0 outgoing inhibition edges; wire '{eid} --|' to its repressed target!"
+                    )
+
+    # Invariant 17: missing_reaction_backbone (canonical enzyme--o product missing paired substrate->product arrow + reversed-substrate catalysis)
+    _CANON_RXN_BACKBONES = (
+        (
+            re.compile(r"(?<![A-Za-z0-9])(?:gsr|glutathione\s+reductase)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])gsh(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])gssg(?![A-Za-z0-9])", re.I),
+            "GSSG->GSH",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])gpx4(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:lipid[-_\s]?oh|l[-_]?oh|ploh)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:lipid[-_\s]?ooh|looh|plooh)(?![A-Za-z0-9])", re.I),
+            "Lipid-OOH->Lipid-OH",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])gpx4(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])gssg(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])gsh(?![A-Za-z0-9])", re.I),
+            "GSH->GSSG",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])(?:fsp1|aifm2)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:coq10h2|ubiquinol)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:coq10|ubiquinone)(?![A-Za-z0-9])", re.I),
+            "CoQ10->CoQ10H2",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])gclc(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])gsh(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:l[-_\s]?)?cysteine(?![A-Za-z0-9])", re.I),
+            "Cysteine->GSH",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])(?:acod1|irg1)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])itaconate(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])cis[-_\s]?aconitate(?![A-Za-z0-9])", re.I),
+            "cis-Aconitate->Itaconate",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])sdhb(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])fumarate(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])succinate(?![A-Za-z0-9])", re.I),
+            "Succinate->Fumarate",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])(?:cd39|entpd1)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])amp(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:atp|adp)(?![A-Za-z0-9])", re.I),
+            "ATP/ADP->AMP",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])(?:cd73|nt5e)(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])adenosine(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])amp(?![A-Za-z0-9])", re.I),
+            "AMP->Adenosine",
+        ),
+    )
+    _REVERSED_SUB_CAT = (
+        (
+            re.compile(r"(?<![A-Za-z0-9])idh2(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])(?:cis[-_\s]?aconitate|isocitrate)(?![A-Za-z0-9])", re.I),
+            "IDH2_consumes_isocitrate",
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9])sdhb(?![A-Za-z0-9])", re.I),
+            re.compile(r"(?<![A-Za-z0-9])succinate(?![A-Za-z0-9])", re.I),
+            "SDHB_consumes_succinate",
+        ),
+    )
+
+    missing_reaction_backbone: List[Dict[str, Any]] = []
+    seen_rxn_pairs: set[Tuple[str, str]] = set()
+    for e in typed_eds:
+        if str(e.get("polarity") or "").lower() != "catalysis":
+            continue
+        enz_id, mid = str(e["src"]), str(e["dst"])
+        if enz_id not in ent_by_id or mid not in ent_by_id or enz_id == mid:
+            continue
+        if mid not in met_set:
+            continue
+        if (enz_id, mid) in seen_rxn_pairs:
+            continue
+        enz_blob = enz_lbl_blobs.get(enz_id, non_na_lbl_blobs.get(enz_id, f"{enz_id} {ent_by_id[enz_id].get('label') or ''}"))
+        prod_blob = met_lbl_blobs.get(mid, f"{mid} {ent_by_id[mid].get('label') or ''}")
+        enz_lbl = str(ent_by_id[enz_id].get("label") or enz_id)
+        prod_lbl = str(ent_by_id[mid].get("label") or mid)
+
+        flagged_pair = False
+        for enz_pat, prod_pat, sub_pat, rxn_tag in _CANON_RXN_BACKBONES:
+            if not enz_pat.search(enz_blob) or not prod_pat.search(prod_blob):
+                continue
+            sub_nodes = [
+                sid for sid, sb in met_lbl_blobs.items()
+                if sid != mid and sid != enz_id and sub_pat.search(sb) and not prod_pat.search(sb)
+            ]
+            if not sub_nodes:
+                continue
+            has_backbone = False
+            for sid in sub_nodes:
+                if any(
+                    str(de.get("polarity") or "").lower() not in ("inhibition", "unspecified")
+                    for de in directed_groups.get((sid, mid), [])
+                ):
+                    has_backbone = True
+                    break
+                if any(
+                    str(re_e.get("polarity") or "").lower() == "reversible"
+                    for re_e in directed_groups.get((mid, sid), [])
+                ):
+                    has_backbone = True
+                    break
+            if not has_backbone:
+                seen_rxn_pairs.add((enz_id, mid))
+                sub_id0 = sub_nodes[0]
+                sub_lbl0 = str(ent_by_id[sub_id0].get("label") or sub_id0)
+                missing_reaction_backbone.append({
+                    "enzyme": enz_id,
+                    "product": mid,
+                    "substrate": sub_id0,
+                    "reaction": rxn_tag,
+                    "reason": "missing_canonical_substrate_to_product_backbone",
+                })
+                if len(missing_reaction_backbone) <= 4:
+                    fixes.append(
+                        f"FIX missing_reaction_backbone: '{enz_lbl[:18]}' --o '{prod_lbl[:20]}' omits direct substrate->product backbone '{sub_lbl0[:18]}'->'{prod_lbl[:20]}' ({rxn_tag}); add '{sub_id0}->{mid}'!"
+                    )
+                flagged_pair = True
+                break
+
+        if flagged_pair:
+            continue
+
+        # Reversed-substrate catalysis (e.g., IDH2 --o cis-Aconitate/Isocitrate, SDHB --o Succinate with 0 substrate->product input)
+        has_met_input = any(
+            str((ent_by_id.get(str(ie["src"])) or {}).get("kind") or "").lower() == "metabolite"
+            and str(ie.get("polarity") or "").lower() not in ("inhibition", "unspecified")
+            for ie in in_edges.get(mid, [])
+        ) or any(
+            str(oe.get("polarity") or "").lower() == "reversible"
+            and str((ent_by_id.get(str(oe["dst"])) or {}).get("kind") or "").lower() == "metabolite"
+            for oe in out_edges.get(mid, [])
+        )
+        if not has_met_input:
+            for enz_pat, sub_pat, rev_tag in _REVERSED_SUB_CAT:
+                if enz_pat.search(enz_blob) and sub_pat.search(prod_blob):
+                    seen_rxn_pairs.add((enz_id, mid))
+                    missing_reaction_backbone.append({
+                        "enzyme": enz_id,
+                        "product": mid,
+                        "reaction": rev_tag,
+                        "reason": "reversed_substrate_catalysis",
+                    })
+                    if len(missing_reaction_backbone) <= 4:
+                        fixes.append(
+                            f"FIX missing_reaction_backbone: '{enz_lbl[:18]}' --o '{prod_lbl[:20]}' points catalysis at its consumed substrate ({rev_tag}) with 0 substrate->product input; draw substrate->product arrow and point enzyme --o at the product!"
+                        )
+                    break
+
     fixes.extend(disclosure_fixes)
     defect_count = (
         len(orphan_nodes)
@@ -1139,6 +2184,15 @@ def audit_topology_integrity(
         + len(wt_lof_contradictions)
         + len(subtitle_missing_entities)
         + len(missing_partial_disclosure)
+        + len(transport_polarity_errors)
+        + len(ptm_motif_misattributions)
+        + len(disconnected_redox_clusters)
+        + len(inverted_catalysis)
+        + len(enzyme_inhibits_metabolite)
+        + len(dead_end_signaling_metabolites)
+        + len(broken_redox_recycling)
+        + len(dead_end_ligand_or_feedback_inhibitor)
+        + len(missing_reaction_backbone)
     )
     return {
         "checked": True,
@@ -1150,8 +2204,17 @@ def audit_topology_integrity(
         "wt_lof_contradictions": wt_lof_contradictions[:6],
         "subtitle_missing_entities": subtitle_missing_entities[:6],
         "missing_partial_disclosure": missing_partial_disclosure[:2],
+        "transport_polarity_errors": transport_polarity_errors[:6],
+        "ptm_motif_misattributions": ptm_motif_misattributions[:6],
+        "disconnected_redox_clusters": disconnected_redox_clusters[:6],
+        "inverted_catalysis": inverted_catalysis[:6],
+        "enzyme_inhibits_metabolite": enzyme_inhibits_metabolite[:6],
+        "dead_end_signaling_metabolites": dead_end_signaling_metabolites[:6],
+        "broken_redox_recycling": broken_redox_recycling[:6],
+        "dead_end_ligand_or_feedback_inhibitor": dead_end_ligand_or_feedback_inhibitor[:6],
+        "missing_reaction_backbone": missing_reaction_backbone[:6],
         "defect_count": defect_count,
-        "fixes": fixes[:10],
+        "fixes": fixes[:12],
         "passed": defect_count == 0,
     }
 
@@ -1292,7 +2355,7 @@ def compute_diff_source_proof(
 
 
 def make_equal_length_probe_svg(svg_path: Path, out_probe_svg: Path) -> Optional[Dict[str, Any]]:
-    """Create a 1-char equal-length mutated SVG for non-destructive editability probe."""
+    """Create a 1-char equal-length mutated SVG (or 2-char CJK swap fallback) for non-destructive editability probe."""
     pairs = {"A": "H", "B": "R", "C": "G", "D": "O", "E": "F", "F": "E", "G": "C", "H": "A", "K": "X", "L": "T", "M": "W", "N": "H", "O": "D", "P": "R", "R": "B", "S": "Z", "T": "L", "a": "e", "e": "a", "o": "e", "n": "h", "r": "s", "s": "r"}
     raw = _strip_bom_bytes(svg_path.read_bytes())
     parser = _ET.XMLParser(remove_comments=False, strip_cdata=False) if _HAS_LXML else None
@@ -1316,6 +2379,39 @@ def make_equal_length_probe_svg(svg_path: Path, out_probe_svg: Path) -> Optional
                 else:
                     tree.write(str(out_probe_svg), encoding="utf-8", xml_declaration=True)
                 return {"probe_id": pid, "orig": orig.strip()[:30], "mutated": mut.strip()[:30]}
+
+    # Pure-CJK fallback: swap two distinct CJK characters of equal glyph width
+    for el in root.iter():
+        if not isinstance(el.tag, str) or _ln(el.tag) not in ("text", "tspan"):
+            continue
+        orig = el.text or ""
+        if not re.search(r"[\u4e00-\u9fff]{2,}", orig):
+            continue
+        cjk_idxs = [i for i, ch in enumerate(orig) if "\u4e00" <= ch <= "\u9fff"]
+        swap_pair: Optional[Tuple[int, int]] = None
+        for pos1 in range(len(cjk_idxs)):
+            i1 = cjk_idxs[pos1]
+            for pos2 in range(pos1 + 1, len(cjk_idxs)):
+                i2 = cjk_idxs[pos2]
+                if orig[i1] != orig[i2]:
+                    swap_pair = (i1, i2)
+                    break
+            if swap_pair is not None:
+                break
+        if swap_pair is None:
+            continue
+        i1, i2 = swap_pair
+        chars = list(orig)
+        chars[i1], chars[i2] = chars[i2], chars[i1]
+        mut = "".join(chars)
+        pid = el.get("id") or "__bio_edit_probe__"
+        el.set("id", pid)
+        el.text = mut
+        if _HAS_LXML:
+            out_probe_svg.write_bytes(_ET.tostring(tree, encoding="utf-8", xml_declaration=True))
+        else:
+            tree.write(str(out_probe_svg), encoding="utf-8", xml_declaration=True)
+        return {"probe_id": pid, "orig": orig.strip()[:30], "mutated": mut.strip()[:30], "probe_script": "cjk_swap"}
     return None
 
 

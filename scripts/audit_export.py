@@ -65,6 +65,50 @@ def _atomic_write_json(dst: Path, payload: Any) -> None:
     os.replace(tmp, dst)
 
 
+def _out_artifact_path(out_dir: Path, fname: str) -> str:
+    norm = str(out_dir.resolve()).replace("\\", "/").rstrip("/")
+    if norm == "/app/output":
+        return f"/app/output/{fname}"
+    return f"output/{fname}"
+
+
+_STATUS_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(completed|partial_complete|insufficient_evidence|input_error|failed_input|answered|complete|partial|blocked|degraded|incomplete|success|ok)(?![A-Za-z0-9_])",
+    re.I,
+)
+
+
+def _extract_status_tokens_from_text(text: str) -> List[str]:
+    """Extract status enum tokens from a status field string without letting prose 'complete' override 'completed'."""
+    if not text or not isinstance(text, str):
+        return []
+    # 1. Explicit pipe/slash-separated enum list (e.g., "completed|partial|blocked" or "answered / partial / blocked")
+    delim_m = re.search(
+        r"(?<![A-Za-z0-9_])(?:completed|partial_complete|insufficient_evidence|input_error|failed_input|answered|complete|partial|blocked|degraded|incomplete|success|ok)"
+        r"(?:\s*[|/]\s*(?:completed|partial_complete|insufficient_evidence|input_error|failed_input|answered|complete|partial|blocked|degraded|incomplete|success|ok))+",
+        text,
+        re.I,
+    )
+    if delim_m:
+        toks = [t.strip().lower() for t in re.split(r"\s*[|/]\s*", delim_m.group(0)) if t.strip()]
+        return list(dict.fromkeys(toks))
+
+    # 2. Explicitly quoted/backtick status tokens (e.g., "`completed`, `partial`, `blocked`")
+    quoted = re.findall(
+        r"[`'\"](completed|partial_complete|insufficient_evidence|input_error|failed_input|answered|complete|partial|blocked|degraded|incomplete|success|ok)[`'\"]",
+        text,
+        re.I,
+    )
+    if quoted:
+        return list(dict.fromkeys(q.lower() for q in quoted))
+
+    # 3. Fallback scan of status-field text only; never let prose 'complete' override 'completed'
+    found = list(dict.fromkeys(m.group(1).lower() for m in _STATUS_TOKEN_RE.finditer(text)))
+    if "completed" in found and "complete" in found:
+        found = [x for x in found if x != "complete"]
+    return found
+
+
 def _parse_contract(case_obj: Dict[str, Any]) -> Dict[str, Any]:
     oc = case_obj.get("output_contract")
     keys = list(DEFAULT_ROOT_KEYS)
@@ -83,22 +127,131 @@ def _parse_contract(case_obj: Dict[str, Any]) -> Dict[str, Any]:
                 keys = [str(x) for x in oc["properties"].keys()]
             elif "case_id" in oc or "status" in oc:
                 keys = [str(x) for x in oc.keys()]
+        matched_status = False
         for k in ("allowed_statuses", "status_enum", "statuses"):
             if isinstance(oc.get(k), list) and oc[k]:
                 statuses = [str(x) for x in oc[k]]
+                matched_status = True
                 break
-        else:
+        if not matched_status:
             props_status = (oc.get("properties") or {}).get("status") if isinstance(oc.get("properties"), dict) else None
             if isinstance(props_status, dict) and isinstance(props_status.get("enum"), list) and props_status["enum"]:
                 statuses = [str(x) for x in props_status["enum"]]
+                matched_status = True
             elif isinstance(oc.get("status"), list) and oc["status"]:
                 statuses = [str(x) for x in oc["status"]]
+                matched_status = True
+            elif isinstance(oc.get("status"), dict) and isinstance(oc["status"].get("enum"), list) and oc["status"]["enum"]:
+                statuses = [str(x) for x in oc["status"]["enum"]]
+                matched_status = True
+        if not matched_status:
+            # Inspect ONLY status-specific value/spec (never general description prose of the whole contract!)
+            status_spec = (oc.get("properties") or {}).get("status") if isinstance(oc.get("properties"), dict) else None
+            if status_spec is None:
+                status_spec = oc.get("status")
+            if isinstance(status_spec, str):
+                toks = _extract_status_tokens_from_text(status_spec)
+                if toks:
+                    statuses = toks
+            elif isinstance(status_spec, dict):
+                spec_txt = " ".join(
+                    str(status_spec.get(sk) or "")
+                    for sk in ("enum", "allowed", "values", "pattern", "description", "type")
+                    if status_spec.get(sk) is not None
+                )
+                toks = _extract_status_tokens_from_text(spec_txt)
+                if toks:
+                    statuses = toks
     return {
         "case_id": str(case_obj.get("case_id") or "UNKNOWN_CASE"),
         "allowed_root_keys": keys,
         "allowed_statuses": statuses,
+        "output_contract_type": type(oc).__name__ if oc is not None else "NoneType",
         "organizer_supplied_scope": case_obj.get("organizer_supplied_scope"),
+        "legacy_domain": case_obj.get("domain"),
     }
+
+
+def _find_case_json(
+    work_dir: Optional[Path],
+    case_json_path: Optional[Path],
+    intake_sum: Dict[str, Any],
+) -> Optional[Path]:
+    cands: List[Path] = []
+    if case_json_path is not None:
+        cands.append(Path(case_json_path))
+    if isinstance(intake_sum.get("case_json_path"), str) and intake_sum["case_json_path"].strip():
+        cands.append(Path(intake_sum["case_json_path"]))
+    if isinstance(intake_sum.get("input_dir"), str) and intake_sum["input_dir"].strip():
+        cands.append(Path(intake_sum["input_dir"]) / "case.json")
+    if work_dir is not None:
+        cands.append(work_dir.parent / "input" / "case.json")
+    for tbl in intake_sum.get("tables") or []:
+        if not isinstance(tbl, dict):
+            continue
+        jp = tbl.get("json_path")
+        if isinstance(jp, str) and jp.strip():
+            jpath = Path(jp)
+            if not jpath.exists() and work_dir is not None:
+                jpath = work_dir / "intake" / "tables" / jpath.name
+            if jpath.exists():
+                try:
+                    tobj = json.loads(jpath.read_text(encoding="utf-8-sig"))
+                    sp = tobj.get("source_path")
+                    if isinstance(sp, str) and sp.strip():
+                        sp_p = Path(sp)
+                        cands.append(sp_p.parent / "case.json")
+                        cands.append(sp_p.parent.parent / "case.json")
+                        break
+                except Exception:
+                    pass
+    for cp in cands:
+        try:
+            if cp.exists() and cp.is_file():
+                return cp
+        except Exception:
+            continue
+    return None
+
+
+def _resolve_contract(
+    intake_sum: Dict[str, Any],
+    case_json_path: Optional[Path],
+    work_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Always run full _parse_contract(case_obj) on case.json directly; merge non-shadowing metadata from intake_sum."""
+    ic = intake_sum.get("contract") if isinstance(intake_sum.get("contract"), dict) else {}
+    wo = intake_sum.get("workorder") if isinstance(intake_sum.get("workorder"), dict) else {}
+
+    found_case = _find_case_json(work_dir, case_json_path, intake_sum)
+    if found_case is not None:
+        try:
+            case_obj = json.loads(found_case.read_text(encoding="utf-8-sig"))
+        except Exception:
+            case_obj = {}
+        if isinstance(case_obj, dict) and case_obj:
+            parsed = _parse_contract(case_obj)
+            if parsed.get("case_id") == "UNKNOWN_CASE" and ic.get("case_id"):
+                parsed["case_id"] = str(ic["case_id"])
+            if parsed.get("organizer_supplied_scope") is None:
+                parsed["organizer_supplied_scope"] = ic.get("organizer_supplied_scope") or wo.get("organizer_supplied_scope")
+            if parsed.get("legacy_domain") is None and ic.get("legacy_domain") is not None:
+                parsed["legacy_domain"] = ic.get("legacy_domain")
+            return parsed
+
+    if ic:
+        if "output_contract" in ic:
+            return _parse_contract(ic)
+        merged = dict(ic)
+        statuses = list(merged.get("allowed_statuses") or ["complete", "partial", "blocked"])
+        if "completed" in [s.lower() for s in statuses] and "complete" in [s.lower() for s in statuses]:
+            statuses = [s for s in statuses if s.lower() != "complete"]
+            merged["allowed_statuses"] = statuses
+        if merged.get("organizer_supplied_scope") is None and wo.get("organizer_supplied_scope") is not None:
+            merged["organizer_supplied_scope"] = wo.get("organizer_supplied_scope")
+        return merged
+
+    return _parse_contract({})
 
 
 def _load_intake_and_contract(work_dir: Path, case_json_path: Optional[Path]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -109,14 +262,68 @@ def _load_intake_and_contract(work_dir: Path, case_json_path: Optional[Path]) ->
             intake_sum = json.loads(intake_p.read_text(encoding="utf-8-sig"))
         except Exception:
             intake_sum = {}
+    return intake_sum, _resolve_contract(intake_sum, case_json_path, work_dir=work_dir)
 
-    if intake_sum.get("contract"):
-        return intake_sum, intake_sum["contract"]
 
-    case_obj: Dict[str, Any] = {}
-    if case_json_path and case_json_path.exists():
-        case_obj = json.loads(case_json_path.read_text(encoding="utf-8-sig"))
-    return intake_sum, _parse_contract(case_obj)
+def _discover_font_files(intake_sum: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    env_fonts = (intake_sum.get("environment") or {}) if isinstance(intake_sum, dict) else {}
+    latin_font_files = list(env_fonts.get("latin_font_files") or [])
+    cjk_font_files = list(env_fonts.get("cjk_font_files") or [])
+    if not latin_font_files:
+        for fp in (
+            r"C:\Windows\Fonts\arial.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ):
+            if os.path.exists(fp):
+                latin_font_files.append(fp)
+    if not cjk_font_files:
+        for fp in (
+            r"C:\Windows\Fonts\simhei.ttf",
+            r"C:\Windows\Fonts\msyh.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansSC-Regular.otf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansSC-Regular.otf",
+        ):
+            if os.path.exists(fp):
+                cjk_font_files.append(fp)
+    return latin_font_files, cjk_font_files
+
+
+def _collect_intake_primary_sources(intake_sum: Dict[str, Any]) -> List[str]:
+    if not isinstance(intake_sum, dict):
+        return []
+    out: List[str] = []
+    seen: set[str] = set()
+    for bucket in ("pdfs", "tables", "svgs", "docs", "images"):
+        for item in intake_sum.get(bucket) or []:
+            if not isinstance(item, dict) or item.get("corrupt"):
+                continue
+            fn = item.get("file")
+            if isinstance(fn, str) and fn.strip() and fn.strip() not in seen:
+                seen.add(fn.strip())
+                out.append(fn.strip())
+    return out
+
+
+def _load_extra_json(raw: Optional[str]) -> Tuple[Dict[str, Any], Optional[str]]:
+    if not raw or not str(raw).strip():
+        return {}, None
+    s = str(raw).strip()
+    try:
+        p = Path(s)
+        if not s.startswith("{") and p.exists() and p.is_file():
+            obj = json.loads(p.read_text(encoding="utf-8-sig"))
+        else:
+            obj = json.loads(s)
+        if not isinstance(obj, dict):
+            return {}, "--extra-json payload must be a JSON object"
+        return obj, None
+    except Exception as e:
+        return {}, f"--extra-json parse failed: {e}"
 
 
 def _map_status_to_enum(canonical: str, allowed_statuses: List[str]) -> str:
@@ -154,17 +361,22 @@ def _build_zero_extra_root_result(
     compliance_checks: Dict[str, Any],
     exceptions: List[Any],
     edit_record: Optional[Dict[str, Any]] = None,
+    out_dir: Optional[Path] = None,
+    extra_root_values: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build result.json strictly matching set(allowed_root_keys) with ZERO extra root keys."""
     allowed = list(contract.get("allowed_root_keys") or DEFAULT_ROOT_KEYS)
     cm_dict = content_map if isinstance(content_map, dict) else {}
+    default_er_path = _out_artifact_path(out_dir, "edit_record.json") if out_dir is not None else "output/edit_record.json"
     if isinstance(edit_record, dict):
-        edit_rec_path: Any = "output/edit_record.json"
+        edit_rec_path: Any = default_er_path
         change_records_val: Any = {
-            "path": "output/edit_record.json",
+            "path": default_er_path,
             "mode": edit_record.get("mode"),
             "version": edit_record.get("version"),
             "operations": edit_record.get("operations") or [],
+            "design_decisions": edit_record.get("design_decisions") or [],
+            "iteration_history": edit_record.get("iteration_history") or [],
             "diff_source_proof": edit_record.get("diff_source_proof"),
             "repair_delta": edit_record.get("repair_delta"),
         }
@@ -172,14 +384,14 @@ def _build_zero_extra_root_result(
         edit_rec_path = (
             editable_source.get("edit_record")
             if isinstance(editable_source, dict) and editable_source.get("edit_record")
-            else "output/edit_record.json"
+            else default_er_path
         )
         change_records_val = edit_rec_path
     else:
         edit_rec_path = None
         change_records_val = []
 
-    base = {
+    base: Dict[str, Any] = {
         "case_id": contract.get("case_id") or "UNKNOWN_CASE",
         "status": status_str,
         "editable_source": editable_source,
@@ -193,6 +405,12 @@ def _build_zero_extra_root_result(
         "uncertainty": cm_dict.get("uncertainty", []),
         "organizer_supplied_scope": contract.get("organizer_supplied_scope"),
     }
+    protected = {"case_id", "status", "editable_source", "export_artifact", "compliance_checks"}
+    if isinstance(extra_root_values, dict):
+        for ek, ev in extra_root_values.items():
+            if ek in allowed and (ek not in protected or base.get(ek) is None):
+                base[ek] = ev
+
     out: Dict[str, Any] = {}
     for k in allowed:
         out[k] = base.get(k, None)
@@ -206,6 +424,7 @@ def _run_blocked_mode(
     contract: Dict[str, Any],
     intake_sum: Dict[str, Any],
     extra_exceptions: List[str],
+    extra_root_values: Optional[Dict[str, Any]] = None,
 ) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     exc_list: List[Dict[str, Any]] = []
@@ -231,6 +450,8 @@ def _run_blocked_mode(
             "intake_elapsed_s": intake_sum.get("elapsed_s"),
         },
         exceptions=exc_list,
+        out_dir=out_dir,
+        extra_root_values=extra_root_values,
     )
     _atomic_write_json(out_dir / "result.json", result_obj)
     print(
@@ -249,16 +470,22 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     intake_sum, contract = _load_intake_and_contract(work_dir, args.case_json)
+    extra_root_vals, extra_json_err = _load_extra_json(getattr(args, "extra_json", None))
+    max_attempts = max(1, int(getattr(args, "max_attempts", 3) or 3))
+
     if args.mode == "blocked":
-        rc = _run_blocked_mode(work_dir, out_dir, contract, intake_sum, args.exception or [])
+        rc = _run_blocked_mode(
+            work_dir, out_dir, contract, intake_sum, args.exception or [],
+            extra_root_values=extra_root_vals,
+        )
         return rc, {"mode": "blocked"}
 
-    # Fast-exit budget lock if Attempt 2/2 already sealed /app/output/ (prevents runaway post-seal loops!)
+    # Fast-exit budget lock if max attempts already sealed /app/output/ (prevents runaway post-seal loops!)
     _pf_early = work_dir / "promotion_state.json"
     if args.mode in ("checkpoint", "fast") and _pf_early.exists() and (out_dir / "result.json").exists():
         try:
             _ps_early = json.loads(_pf_early.read_text(encoding="utf-8"))
-            if bool(_ps_early.get("finalized")) and int(_ps_early.get("attempts", 0)) >= 2:
+            if bool(_ps_early.get("finalized")) and int(_ps_early.get("attempts", 0)) >= max_attempts:
                 print(
                     f"[PROMOTION] promoted=False (budget_already_sealed) out={out_dir}\n"
                     f"[ALREADY_SEALED_STOP_NOW] Deliverables in {out_dir} are already sealed & verified. "
@@ -307,27 +534,7 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     diff_src_text = diff_src.read_text(encoding="utf-8-sig", errors="replace") if diff_src else None
 
     # Pre-render on-disk font glyph check + Edit-mode scoped <defs> hygiene check
-    env_fonts = (intake_sum.get("environment") or {})
-    latin_font_files = list(env_fonts.get("latin_font_files") or [])
-    cjk_font_files = list(env_fonts.get("cjk_font_files") or [])
-    if not latin_font_files:
-        for fp in (
-            r"C:\Windows\Fonts\arial.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ):
-            if os.path.exists(fp):
-                latin_font_files.append(fp)
-    if not cjk_font_files:
-        for fp in (
-            r"C:\Windows\Fonts\simhei.ttf",
-            r"C:\Windows\Fonts\msyh.ttc",
-            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        ):
-            if os.path.exists(fp):
-                cjk_font_files.append(fp)
+    latin_font_files, cjk_font_files = _discover_font_files(intake_sum)
     font_files = latin_font_files + cjk_font_files
 
     font_pre_chk = checks.check_ondisk_font_glyphs(svg_text, font_files, cjk_fonts=cjk_font_files)
@@ -378,7 +585,7 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     # Post-render audits
     geom_res = checks.audit_dom_geometry(main_r.get("dom"))
     pixel_res = checks.audit_pixels_and_legend(st_png, dom=main_r.get("dom"), manifest=manifest) if rendered_ok else {"available": False}
-    data_res = checks.audit_panel_data_parity(svg_text, manifest)
+    data_res = checks.audit_panel_data_parity(svg_text, manifest, intake_sum=intake_sum, work_dir=work_dir)
     topo_res = checks.audit_topology_integrity(
         manifest,
         svg_text=svg_text,
@@ -406,9 +613,9 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     if probe_meta and "probe" in render_map and rendered_ok:
         edit_probe_res = checks.evaluate_edit_probe(st_png, probe_png, main_r, render_map["probe"], probe_meta)
 
-    # Optional 1-shot compact preview image (<=1600px, <=450KB) in /app/work/preview_inspect.png
+    # Compact preview image (<=1600px, <=450KB) in /app/work/preview_inspect.png (always generated on checkpoint or --preview)
     preview_path: Optional[Path] = None
-    if args.preview and rendered_ok and st_png.exists():
+    if (args.preview or args.mode == "checkpoint") and rendered_ok and st_png.exists():
         preview_path = rb.make_compact_preview(st_png, work_dir / "preview_inspect.png")
 
     # Compute total defect score for atomic non-regressing promotion
@@ -440,6 +647,8 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         exceptions.append({"severity": "warning", "code": "CORRUPT_INPUT_FILE", "file": cf.get("file"), "detail": cf.get("error")})
     if not rendered_ok:
         exceptions.append({"severity": "warning", "code": "RENDER_TIER6_HONEST_PARTIAL", "detail": f"No SVG raster/PDF backend available; tried: {render_errors}"})
+    if extra_json_err:
+        exceptions.append({"severity": "warning", "code": "EXTRA_JSON_WARNING", "detail": extra_json_err})
     for msg in (args.exception or []):
         exceptions.append({"severity": "warning", "code": "REPORTED_EXCEPTION", "detail": msg})
 
@@ -462,18 +671,27 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     baseline_def = promo_state.get("baseline_defects")
     version_idx = int(promo_state.get("version", 0)) + 1
     attempts_idx = int(promo_state.get("attempts", 0)) + 1
+    preview_checked_eff = bool(args.preview_checked) or bool(promo_state.get("preview_checked"))
+    has_dom = bool(geom_res.get("available"))
 
     should_promote = False
     promo_reason = ""
     if args.mode == "checkpoint":
-        should_promote = True
-        promo_reason = "early_checkpoint_atomic_save"
+        if prev_best is None or defect_score <= prev_best:
+            should_promote = True
+            promo_reason = "early_checkpoint_atomic_save"
+        else:
+            should_promote = False
+            promo_reason = f"checkpoint_non_regressing_kept_best ({defect_score} > {prev_best})"
         if baseline_def is None:
             baseline_def = defect_score
     elif args.mode == "fast":
         if prev_best is None or defect_score < prev_best:
             should_promote = True
             promo_reason = f"strict_improvement ({prev_best} -> {defect_score})"
+        elif defect_score <= prev_best and args.preview_checked:
+            should_promote = True
+            promo_reason = f"preview_checked_refinement ({prev_best} -> {defect_score})"
         else:
             should_promote = False
             promo_reason = f"non_regressing_guard_kept_best ({defect_score} >= {prev_best})"
@@ -495,80 +713,55 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         "reason": promo_reason,
     }
 
-    # Assemble edit_record.json (5th deliverable under /app/output/edit_record.json!)
-    edit_ops: List[Dict[str, Any]] = []
-    if args.edit_log and Path(args.edit_log).exists():
-        try:
-            el_data = json.loads(Path(args.edit_log).read_text(encoding="utf-8"))
-            edit_ops = el_data.get("operations") if isinstance(el_data, dict) else []
-        except Exception:
-            pass
-    edit_record = {
-        "schema_version": "bio-edit-record/v2.0",
-        "case_id": contract.get("case_id"),
-        "version": version_idx,
-        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "mode": "edit_existing_svg" if diff_src else "create",
-        "source_svg": str(diff_src) if diff_src else None,
-        "output_svg": f"output/{stem}.svg",
-        "output_svg_sha256": _sha256(st_svg),
-        "operations": edit_ops,
-        "diff_source_proof": diff_proof,
-        "edit_probe": edit_probe_res,
-        "repair_delta": repair_delta,
-    }
-
-    # Assemble zero-extra-root-key result.json v2.0
-    editable_source_blk = {
-        "path": f"output/{stem}.svg",
-        "format": "SVG",
-        "version": version_idx,
-        "sha256": _sha256(st_svg),
-        "bytes": st_svg.stat().st_size,
-        "canvas_px": [main_r.get("svg_w"), main_r.get("svg_h")],
-        "font_stack": (manifest or {}).get("font_stack") or "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Microsoft YaHei', 'SimHei', sans-serif",
-        "edit_record": "output/edit_record.json",
-    }
-    export_artifact_blk: Dict[str, Any] = {
-        "render_tier": main_r.get("tier"),
-        "render_backend": main_r.get("backend"),
-        "rendered": rendered_ok,
-        "png": {"path": f"output/{stem}.png", "dpi": 300, "bytes": st_png.stat().st_size} if rendered_ok and st_png.exists() else None,
-        "pdf": {"path": f"output/{stem}.pdf", "pages": pdf_res.get("pages"), "bytes": st_pdf.stat().st_size} if rendered_ok and st_pdf.exists() else None,
-    }
-    # Auto-extract content_map from SVG when manifest is absent (e.g., Edit Mode)
-    if manifest is None:
-        try:
-            import xml.etree.ElementTree as _XET
-            _sr = _XET.fromstring(svg_text.encode("utf-8"))
-            _ents = []
-            _eds = []
-            _comps = []
-            for _el in _sr.iter():
-                _t = _el.tag.split("}", 1)[1] if isinstance(_el.tag, str) and "}" in _el.tag else str(_el.tag)
-                _eid = _el.get("id") or ""
-                if _t == "text":
-                    _txt = " ".join(t.strip() for t in _el.itertext() if t and t.strip())
-                    if _txt:
+    # Extract SVG title/subtitle fallback & auto-extract content_map when manifest is absent (e.g., Edit Mode)
+    svg_title_txt = ""
+    svg_subtitle_txt = ""
+    try:
+        import xml.etree.ElementTree as _XET
+        _sr = _XET.fromstring(svg_text.encode("utf-8"))
+        _ents = []
+        _eds = []
+        _comps = []
+        for _el in _sr.iter():
+            _t = _el.tag.split("}", 1)[1] if isinstance(_el.tag, str) and "}" in _el.tag else str(_el.tag)
+            _eid = _el.get("id") or ""
+            if _t == "text":
+                _txt = " ".join(t.strip() for t in _el.itertext() if t and t.strip())
+                if _txt:
+                    if _eid == "fig-title":
+                        svg_title_txt = _txt
+                    elif _eid == "fig-subtitle":
+                        svg_subtitle_txt = _txt
+                    if manifest is None:
                         _ents.append({"id": _eid, "label": _txt[:80]})
-                elif _t in ("path", "line") and ("edge" in _eid.lower() or _el.get("marker-end")):
-                    _eds.append({"id": _eid, "marker_end": _el.get("marker-end") or ""})
-                elif _t == "g" and _eid:
-                    _comps.append({"id": _eid})
+            elif manifest is None and _t in ("path", "line") and ("edge" in _eid.lower() or _el.get("marker-end")):
+                _eds.append({"id": _eid, "marker_end": _el.get("marker-end") or ""})
+            elif manifest is None and _t == "g" and _eid:
+                _comps.append({"id": _eid})
+        if manifest is None:
             manifest = {
+                "title": svg_title_txt,
+                "subtitle": svg_subtitle_txt,
                 "source_refs": [str(diff_src.name)] if diff_src else [svg_src.name],
                 "entities": _ents[:80],
                 "edges": _eds[:80],
                 "compartments": _comps[:20],
             }
-        except Exception:
-            pass
+    except Exception:
+        pass
+
+    source_refs = list((manifest or {}).get("source_refs") or [])
+    if not source_refs:
+        source_refs = _collect_intake_primary_sources(intake_sum)
 
     content_map_blk: Dict[str, Any] = {
-        "source_refs": (manifest or {}).get("source_refs") or [],
+        "title": (manifest or {}).get("title") or svg_title_txt or "",
+        "subtitle": (manifest or {}).get("subtitle") or svg_subtitle_txt or "",
+        "source_refs": source_refs,
         "entities": (manifest or {}).get("entities") or [],
         "edges": (manifest or {}).get("edges") or [],
         "compartments": (manifest or {}).get("compartments") or [],
+        "legend_items": (manifest or {}).get("legend_items") or [],
         "data_mapping": {
             "encoding_flags": (manifest or {}).get("encoding_flags") or {},
             "panels": (manifest or {}).get("panels") or [],
@@ -577,6 +770,105 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         "uncertainty": list(args.uncertainty or []),
         "human_confirmation_items": list(args.confirm_item or []),
     }
+
+    # Traceable design decisions & iteration history for edit_record.json and compliance_checks
+    user_decisions: List[str] = []
+    for d_item in list(promo_state.get("design_decisions") or []) + list(getattr(args, "decision", None) or []):
+        ds = str(d_item).strip()
+        if ds and ds not in user_decisions:
+            user_decisions.append(ds)
+    design_decisions: List[str] = list(user_decisions)
+    if diff_src is None:
+        enc_flags = content_map_blk["data_mapping"]["encoding_flags"]
+        man_sum = (
+            f"manifest_summary: canvas={main_r.get('svg_w')}x{main_r.get('svg_h')}px, "
+            f"compartments={len(content_map_blk['compartments'])}, entities={len(content_map_blk['entities'])}, "
+            f"edges={len(content_map_blk['edges'])}, panels={len(content_map_blk['data_mapping']['panels'])}, "
+            f"legend_items={len(content_map_blk['legend_items'])}"
+        )
+        design_decisions.append(man_sum)
+        if enc_flags:
+            pols = enc_flags.get("used_polarities") or []
+            design_decisions.append(
+                f"encoding_summary: polarities={pols}, rdbu_r={bool(enc_flags.get('used_rdbu_r'))}, "
+                f"na_hatch={bool(enc_flags.get('used_na_hatch'))}, quant_vlim={enc_flags.get('quant_vlim')}"
+            )
+
+    svg_sha = _sha256(st_svg)
+    iteration_history: List[Dict[str, Any]] = list(promo_state.get("iteration_history") or [])
+    iteration_history.append({
+        "version": version_idx,
+        "attempt": attempts_idx,
+        "mode": args.mode,
+        "defect_score": defect_score,
+        "promoted": should_promote,
+        "reason": promo_reason,
+        "preview_checked": bool(preview_checked_eff),
+        "render_tier": main_r.get("tier"),
+        "svg_sha256": svg_sha[:16],
+    })
+
+    # Assemble edit_record.json (5th deliverable under /app/output/edit_record.json!)
+    edit_ops: List[Dict[str, Any]] = []
+    if args.edit_log and Path(args.edit_log).exists():
+        try:
+            el_data = json.loads(Path(args.edit_log).read_text(encoding="utf-8"))
+            edit_ops = el_data.get("operations") if isinstance(el_data, dict) else []
+        except Exception:
+            pass
+    if diff_src is None and not edit_ops:
+        edit_ops = [{
+            "op": "create_figure" if version_idx == 1 else "refine_figure",
+            "version": version_idx,
+            "mode": args.mode,
+            "entities": len(content_map_blk["entities"]),
+            "edges": len(content_map_blk["edges"]),
+            "panels": len(content_map_blk["data_mapping"]["panels"]),
+            "defect_score": defect_score,
+            "promoted": should_promote,
+        }]
+
+    out_svg_ref = _out_artifact_path(out_dir, f"{stem}.svg")
+    out_png_ref = _out_artifact_path(out_dir, f"{stem}.png")
+    out_pdf_ref = _out_artifact_path(out_dir, f"{stem}.pdf")
+    out_er_ref = _out_artifact_path(out_dir, "edit_record.json")
+
+    edit_record = {
+        "schema_version": "bio-edit-record/v2.0",
+        "case_id": contract.get("case_id"),
+        "version": version_idx,
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "mode": "edit_existing_svg" if diff_src else "create",
+        "source_svg": str(diff_src) if diff_src else None,
+        "output_svg": out_svg_ref,
+        "output_svg_sha256": svg_sha,
+        "operations": edit_ops,
+        "design_decisions": design_decisions,
+        "iteration_history": iteration_history,
+        "diff_source_proof": diff_proof,
+        "edit_probe": edit_probe_res,
+        "repair_delta": repair_delta,
+    }
+
+    # Assemble zero-extra-root-key result.json v2.0
+    editable_source_blk = {
+        "path": out_svg_ref,
+        "format": "SVG",
+        "version": version_idx,
+        "sha256": svg_sha,
+        "bytes": st_svg.stat().st_size,
+        "canvas_px": [main_r.get("svg_w"), main_r.get("svg_h")],
+        "font_stack": (manifest or {}).get("font_stack") or "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Microsoft YaHei', 'SimHei', sans-serif",
+        "edit_record": out_er_ref,
+    }
+    export_artifact_blk: Dict[str, Any] = {
+        "render_tier": main_r.get("tier"),
+        "render_backend": main_r.get("backend"),
+        "rendered": rendered_ok,
+        "png": {"path": out_png_ref, "dpi": 300, "bytes": st_png.stat().st_size} if rendered_ok and st_png.exists() else None,
+        "pdf": {"path": out_pdf_ref, "pages": pdf_res.get("pages"), "bytes": st_pdf.stat().st_size} if rendered_ok and st_pdf.exists() else None,
+    }
+
     compliance_blk: Dict[str, Any] = {
         "defs_hygiene": defs_chk,
         "ondisk_font_glyphs": font_pre_chk,
@@ -594,8 +886,9 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         "diff_source_proof": diff_proof,
         "edit_probe": edit_probe_res,
         "repair_delta": repair_delta,
+        "design_decisions": design_decisions,
         "pixel_inspection_performed": bool(pixel_res.get("available")),
-        "multimodal_preview_checked": bool(args.preview_checked),
+        "multimodal_preview_checked": bool(preview_checked_eff),
     }
 
     result_obj = _build_zero_extra_root_result(
@@ -607,17 +900,28 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         compliance_checks=compliance_blk,
         exceptions=exceptions,
         edit_record=edit_record,
+        out_dir=out_dir,
+        extra_root_values=extra_root_vals,
     )
 
-    # Auto-seal when 0 defects OR repair budget reached (attempt=2/2) OR Tier-6 honest partial with clean SVG!
+    # Seal policy: NEVER auto-seal Attempt 1 before pixel inspection, NEVER blind-seal dom=None without --preview-checked!
     has_promoted = (out_dir / "result.json").exists()
     tier6_clean_partial = (not rendered_ok) and defs_chk["passed"] and (not font_pre_chk.get("missing_chars"))
-    auto_sealed = (
-        (args.mode == "final" and should_promote)
-        or (args.mode in ("checkpoint", "fast") and rendered_ok and (defect_score == 0 or attempts_idx >= 2))
-        or (args.mode in ("checkpoint", "fast") and tier6_clean_partial)
-        or (args.mode in ("checkpoint", "fast") and not rendered_ok and attempts_idx >= 2)
-    )
+    if args.mode == "final":
+        auto_sealed = bool(should_promote)
+    elif not rendered_ok:
+        auto_sealed = bool(tier6_clean_partial or attempts_idx >= max_attempts)
+    elif args.mode == "checkpoint":
+        auto_sealed = bool(preview_checked_eff and (defect_score == 0 or attempts_idx >= max_attempts))
+    elif args.mode == "fast":
+        if not preview_checked_eff and not has_dom:
+            auto_sealed = False
+        elif preview_checked_eff:
+            auto_sealed = bool(defect_score == 0 or attempts_idx >= max_attempts)
+        else:
+            auto_sealed = bool(has_dom and attempts_idx >= max_attempts)
+    else:
+        auto_sealed = False
 
     if should_promote:
         _atomic_copy(st_svg, out_dir / f"{stem}.svg")
@@ -635,6 +939,9 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     elif auto_sealed and has_promoted:
         promo_state["finalized"] = True
     promo_state["attempts"] = attempts_idx
+    promo_state["preview_checked"] = bool(preview_checked_eff)
+    promo_state["design_decisions"] = user_decisions
+    promo_state["iteration_history"] = iteration_history
     _atomic_write_json(promo_file, promo_state)
 
     # Format compact Text-First stdout (<= 2,500 chars)
@@ -659,7 +966,7 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
         s_sz = (out_dir / f"{stem}.svg").stat().st_size if (out_dir / f"{stem}.svg").exists() else 0
         p_sz = (out_dir / f"{stem}.png").stat().st_size if (out_dir / f"{stem}.png").exists() else 0
         f_sz = (out_dir / f"{stem}.pdf").stat().st_size if (out_dir / f"{stem}.pdf").exists() else 0
-        lines.append(f"[SEALED] tier={sealed_tier} backend={sealed_backend} status={sealed_status} mode={args.mode} attempt={attempts_idx}/2")
+        lines.append(f"[SEALED] tier={sealed_tier} backend={sealed_backend} status={sealed_status} mode={args.mode} attempt={attempts_idx}/{max_attempts}")
         lines.append(f"[PROMOTION] promoted={should_promote} ({promo_reason}) out={out_dir}")
         if p_sz > 0 and f_sz > 0:
             lines.append(
@@ -695,11 +1002,31 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
                 extra_t.append(f"sub_miss={len(topo_res['subtitle_missing_entities'])}")
             if topo_res.get("missing_partial_disclosure"):
                 extra_t.append(f"disclosure={len(topo_res['missing_partial_disclosure'])}")
+            if topo_res.get("transport_polarity_errors"):
+                extra_t.append(f"transport={len(topo_res['transport_polarity_errors'])}")
+            if topo_res.get("ptm_motif_misattributions"):
+                extra_t.append(f"ptm_attr={len(topo_res['ptm_motif_misattributions'])}")
+            if topo_res.get("disconnected_redox_clusters"):
+                extra_t.append(f"redox={len(topo_res['disconnected_redox_clusters'])}")
+            if topo_res.get("inverted_catalysis"):
+                extra_t.append(f"inv_cat={len(topo_res['inverted_catalysis'])}")
+            if topo_res.get("enzyme_inhibits_metabolite"):
+                extra_t.append(f"enz_inh={len(topo_res['enzyme_inhibits_metabolite'])}")
+            if topo_res.get("dead_end_signaling_metabolites"):
+                extra_t.append(f"dead_met={len(topo_res['dead_end_signaling_metabolites'])}")
+            if topo_res.get("broken_redox_recycling"):
+                extra_t.append(f"redox_rec={len(topo_res['broken_redox_recycling'])}")
+            if topo_res.get("dead_end_ligand_or_feedback_inhibitor"):
+                extra_t.append(f"dead_sig={len(topo_res['dead_end_ligand_or_feedback_inhibitor'])}")
+            if topo_res.get("missing_reaction_backbone"):
+                extra_t.append(f"rxn_back={len(topo_res['missing_reaction_backbone'])}")
             suffix = (" " + " ".join(extra_t)) if extra_t else ""
             lines.append(
                 f"[TOPO_FAIL] orphans={len(topo_res['orphan_nodes'])} conflicts={len(topo_res['conflicting_edges'])} "
                 f"sinks={len(topo_res.get('catalytic_sinks', []))} cascades={len(topo_res.get('broken_cascades', []))}{suffix}"
             )
+        if data_res.get("checked") and data_res.get("mismatches"):
+            lines.append(f"[DATA_PARITY_WARN] {data_res['mismatches'][:4]}")
         lines.append(
             f"[PIXEL] ink={pixel_res.get('ink_ratio')} margins={pixel_res.get('margins_pct')} unused_leg={pixel_res.get('unused_legend_colors')} warns={pixel_res.get('reverse_color_warns')}"
         )
@@ -719,10 +1046,20 @@ def run_audit_export(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
             lines.append(f"[PREVIEW] {preview_path} ({preview_path.stat().st_size} bytes)")
         lines.append(f"[STATUS] mode={args.mode} status={final_status} defects={defect_score} exceptions={len(exceptions)}")
         lines.append(f"[PROMOTION] promoted={should_promote} ({promo_reason}) out={out_dir}")
-        if args.mode in ("checkpoint", "fast"):
+        if rendered_ok and not preview_checked_eff and args.mode in ("checkpoint", "fast"):
+            prev_disp = preview_path if preview_path else (work_dir / "preview_inspect.png" if (work_dir / "preview_inspect.png").exists() else st_png)
+            lines.append("[CHECKPOINT_SAVED_INSPECT_PREVIEW]")
+            lines.append(f"PREVIEW_PNG={prev_disp}")
             lines.append(
-                f"[ONE_REPAIR_ALLOWED] Attempt {attempts_idx}/2 (defects={defect_score}). "
-                "Fix the FIX lines above in ONE rewrite of /app/work/build_figure.py, then run audit_export.py --run-script /app/work/build_figure.py --mode fast --preview-checked in ONE shell call (auto-seals!)."
+                f"NEXT_ACTION: Inspect preview_inspect.png ONCE with read_image (check biological completeness, edge crossings, detached labels, legend & chart). "
+                f"If clean & defect_score==0: run --mode final --preview-checked. "
+                f"If any fix needed: edit build_figure.py and run --mode fast --preview-checked (up to {max_attempts} attempts). "
+                f"If text-only (no vision tool) and defect_score==0: run --mode final."
+            )
+        elif args.mode in ("checkpoint", "fast"):
+            lines.append(
+                f"[REPAIR_ALLOWED] Attempt {attempts_idx}/{max_attempts} (defects={defect_score}). "
+                "Fix the FIX lines above in /app/work/build_figure.py, then run audit_export.py --run-script /app/work/build_figure.py --mode fast --preview-checked."
             )
 
     out_text = "\n".join(lines)
@@ -748,6 +1085,9 @@ def main() -> int:
     ap.add_argument("--exception", action="append", default=[])
     ap.add_argument("--uncertainty", action="append", default=[])
     ap.add_argument("--confirm-item", action="append", default=[])
+    ap.add_argument("--extra-json", type=str, default=None, help="Optional JSON string or path populating extra root keys declared in output_contract.")
+    ap.add_argument("--decision", action="append", default=[], help="Repeatable scientific diagram/plot decision recorded in edit_record.json and compliance_checks.")
+    ap.add_argument("--max-attempts", type=int, default=3, help="Maximum checkpoint/fast attempts before budget lock (default: 3).")
     ap.add_argument("--preview", action="store_true")
     ap.add_argument("--preview-checked", action="store_true")
     args = ap.parse_args()

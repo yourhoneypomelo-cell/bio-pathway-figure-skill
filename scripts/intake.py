@@ -1,27 +1,20 @@
 #!/usr/bin/env python3
 """Entrypoint 1: Multi-format intake, provenance, PDF/OCR triage, table profiling & font probe.
 
-Hard budgets: <= 20s runtime cap, stdout strictly <= 2,500 chars, offline stdlib-fallback safe.
+Hard budgets: <= 24s runtime cap, stdout strictly <= 2,500 chars, offline stdlib-fallback safe.
 Usage: python -B <SKILL_DIR>/scripts/intake.py <input_dir> <work_dir> [--ocr 1,4]
 """
 
 from __future__ import annotations
 
 import argparse
-import base64
-import csv
-import hashlib
 import json
 import os
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import time
-import urllib.parse
-import xml.etree.ElementTree as ET
-import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -31,49 +24,50 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-try:
-    import fitz  # PyMuPDF
-except ImportError:
-    fitz = None  # type: ignore
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 
-try:
-    import openpyxl
-except ImportError:
-    openpyxl = None  # type: ignore
-
-try:
-    from lxml import etree as _LXML
-except ImportError:
-    _LXML = None  # type: ignore
-
-try:
-    import yaml as _YAML
-except ImportError:
-    _YAML = None  # type: ignore
+from _intake_parsers import (  # noqa: E402
+    BIO_DOMAIN_CUES,
+    MECH_HEADING_CUES,
+    NA_STRINGS,
+    TIME_BUDGET_S,
+    _extract_figure_refs,
+    _fmt_page_ranges,
+    _inspect_svg,
+    _parse_csv_tsv,
+    _parse_docx_pptx_stdlib,
+    _parse_drawio,
+    _parse_json_data,
+    _parse_pdf,
+    _parse_pdf_fallback,
+    _parse_xlsx,
+    _parse_xlsx_stdlib,
+    _parse_yaml_subset,
+    _probe_image_dims,
+    _profile_rows,
+    _read_text_multi,
+    _run_tesseract,
+    _sha8,
+    _unique_table_json_path,
+)
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 STD_STDOUT_LIMIT = 2480
-TIME_BUDGET_S = 19.0
 
-BIO_DOMAIN_CUES = re.compile(
-    r"\b(protein|gene|pathway|kinase|receptor|membrane|cytosol|nucleus|mitochondri|phospho|"
-    r"ubiquitin|apoptosis|ferroptosis|macrophage|fibrosis|synapse|cytokine|smad|tgf|gpx4|hif|nf-?kb|tcr|pd-?1|pd-?l1|"
-    r"ctla-?4|treg|adenosine|cd39|cd73|a2ar|il-?10|ifng|gzmb|mhc|shp2|zap70|cd28|nfat|tox|blockade|exhaust|"
-    r"inhibits?|activates?|translocat|promoter|atp|nadph|gsh|collagen|timp|mmp|itaconate|succinate|glycolysis)\b",
+_EDIT_WO_MODE_TOKENS = ("edit", "revise", "modify", "update", "patch", "fix")
+_EDIT_WO_SVG_KEYS = ("source_svg", "input_svg", "existing_svg", "target_svg", "base_svg", "original_svg")
+_EDIT_WO_ACTIONS = ("edit", "revise", "modify", "update")
+_EDIT_TASK_RE = re.compile(
+    r"\b(edit|revise|modify|update|patch)\s+(the\s+)?(existing|provided|source|original|attached)\s+(svg|figure|diagram|pathway)\b"
+    r"|source[- ]preserving\s+edit|修改现有|编辑现有|保留原图",
     re.I,
 )
-MECH_HEADING_CUES = re.compile(
-    r"\b(mechanism|pathway|synapse|axis|cascade|regulation|suppression|blockade|critical|summary|conclusion|reinvigorat|exhaust|signaling|metabolism)\b",
-    re.I,
-)
-NA_STRINGS = {"", "na", "n/a", "nan", "null", "none", "missing", "-"}
-
-
-def _sha8(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        h.update(f.read(65536))
-    return h.hexdigest()[:8]
+_OTHER_SCI_EXTS = {
+    ".sbml", ".sbgn", ".gpml", ".sif", ".xml", ".xls", ".html", ".htm",
+    ".graphml", ".xgmml", ".gml", ".pdb", ".cif", ".fasta", ".fa", ".mol", ".sdf", ".rtf", ".ods", ".odt",
+}
 
 
 def _walk_files(root: Path) -> List[Path]:
@@ -110,55 +104,6 @@ def _walk_files(root: Path) -> List[Path]:
     return sorted(files, key=lambda p: str(p))
 
 
-def _read_text_multi(path: Path, max_bytes: int = 2_000_000) -> str:
-    raw = path.read_bytes()[:max_bytes]
-    for enc in ("utf-8-sig", "utf-8", "gb18030", "latin-1"):
-        try:
-            return raw.decode(enc)
-        except Exception:
-            continue
-    return raw.decode("utf-8", errors="replace")
-
-
-def _parse_yaml_subset(text: str) -> Any:
-    """Pure-stdlib YAML subset parser fallback (handles nested maps, lists, scalars)."""
-    if _YAML is not None:
-        try:
-            return _YAML.safe_load(text)
-        except Exception:
-            pass
-    root: Dict[str, Any] = {}
-    cur_list: Optional[List[Any]] = None
-    cur_key: Optional[str] = None
-    for raw_line in text.splitlines():
-        line = raw_line.split("#", 1)[0].rstrip()
-        if not line.strip():
-            continue
-        stripped = line.lstrip()
-        if stripped.startswith("- "):
-            val = stripped[2:].strip().strip('"').strip("'")
-            if cur_key is not None:
-                if not isinstance(root.get(cur_key), list):
-                    root[cur_key] = []
-                root[cur_key].append(val)
-            else:
-                if cur_list is None:
-                    cur_list = []
-                    root["_items"] = cur_list
-                cur_list.append(val)
-        elif ":" in stripped:
-            k, v = stripped.split(":", 1)
-            k = k.strip().strip('"').strip("'")
-            v = v.strip().strip('"').strip("'")
-            if v == "":
-                cur_key = k
-                root[k] = []
-            else:
-                cur_key = None
-                root[k] = v
-    return root
-
-
 def _scan_provenance_mounts(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
     """Scan 7 candidate mount locations for resources.yaml and scientific-tools-provenance*."""
     mounts = [
@@ -192,7 +137,27 @@ def _scan_provenance_mounts(input_dir: Path, work_dir: Path) -> Dict[str, Any]:
     return {"resources_files": found_resources, "provenance_files": found_provenance}
 
 
+def _find_workorder_path(input_dir: Path, discovered_files: List[Path]) -> Optional[Path]:
+    """Locate figure workorder JSON across standard and alternate paths."""
+    for cand in (
+        input_dir / "artifacts" / "figure-workorder.json",
+        input_dir / "figure-workorder.json",
+        input_dir / "artifacts" / "workorder.json",
+    ):
+        if cand.exists() and cand.is_file():
+            return cand
+    matches = [
+        p for p in discovered_files
+        if p.suffix.lower() == ".json" and "workorder" in p.name.lower()
+    ]
+    if matches:
+        matches.sort(key=lambda p: (len(p.relative_to(input_dir).parts), str(p)))
+        return matches[0]
+    return None
+
+
 def _parse_contract(case_obj: Dict[str, Any], workorder: Dict[str, Any]) -> Dict[str, Any]:
+    """Unified full output_contract parser matching audit_export.py (list, JSON Schema, key-map dicts)."""
     oc = case_obj.get("output_contract")
     default_keys = [
         "case_id", "status", "editable_source", "export_artifact",
@@ -204,18 +169,53 @@ def _parse_contract(case_obj: Dict[str, Any], workorder: Dict[str, Any]) -> Dict
     if isinstance(oc, list) and all(isinstance(x, str) for x in oc) and oc:
         allowed_keys = list(oc)
     elif isinstance(oc, dict):
-        for k in ("required_fields", "required_keys", "fields", "root_keys"):
+        matched_keys = False
+        for k in ("required_fields", "required_keys", "required", "fields", "root_keys", "keys"):
             if isinstance(oc.get(k), list) and oc[k]:
                 allowed_keys = [str(x) for x in oc[k]]
+                matched_keys = True
                 break
+        if not matched_keys:
+            if isinstance(oc.get("properties"), dict) and oc["properties"]:
+                allowed_keys = [str(x) for x in oc["properties"].keys()]
+            elif "case_id" in oc or "status" in oc:
+                allowed_keys = [str(x) for x in oc.keys()]
+
+        matched_status = False
         for k in ("allowed_statuses", "status_enum", "statuses"):
             if isinstance(oc.get(k), list) and oc[k]:
                 allowed_statuses = [str(x) for x in oc[k]]
+                matched_status = True
                 break
-        else:
-            found = re.findall(r"\b(complete|completed|answered|partial|blocked|insufficient_evidence|input_error)\b", json.dumps(oc), re.I)
-            if found:
-                allowed_statuses = list(dict.fromkeys(x.lower() for x in found))
+        if not matched_status:
+            props = oc.get("properties") if isinstance(oc.get("properties"), dict) else None
+            props_status = props.get("status") if isinstance(props, dict) else None
+            if isinstance(props_status, dict) and isinstance(props_status.get("enum"), list) and props_status["enum"]:
+                allowed_statuses = [str(x) for x in props_status["enum"]]
+                matched_status = True
+            elif isinstance(oc.get("status"), list) and oc["status"]:
+                allowed_statuses = [str(x) for x in oc["status"]]
+                matched_status = True
+            else:
+                # Inspect only dedicated status field strings (never prose descriptions of other keys!)
+                status_str_src = ""
+                if isinstance(oc.get("status"), str):
+                    status_str_src = oc["status"]
+                elif isinstance(props_status, dict) and isinstance(props_status.get("pattern"), str):
+                    status_str_src = props_status["pattern"]
+                if status_str_src:
+                    found = re.findall(
+                        r"\b(completed|complete|answered|partial_complete|partial|blocked|insufficient_evidence|input_error)\b",
+                        status_str_src,
+                        re.I,
+                    )
+                    if found:
+                        uniq = list(dict.fromkeys(x.lower() for x in found))
+                        if "completed" in uniq and "complete" in uniq:
+                            enum_parts = [p.strip().strip("\"'`").lower() for p in re.split(r"[|/,]", status_str_src)]
+                            if "completed" in enum_parts and "complete" not in enum_parts:
+                                uniq = [x for x in uniq if x != "complete"]
+                        allowed_statuses = uniq
 
     scope = case_obj.get("organizer_supplied_scope") or workorder.get("organizer_supplied_scope")
     return {
@@ -228,559 +228,31 @@ def _parse_contract(case_obj: Dict[str, Any], workorder: Dict[str, Any]) -> Dict
     }
 
 
-def _extract_figure_refs(text: str) -> List[int]:
-    pages: List[int] = []
-    for m in re.finditer(r"\b(?:page|p\.?|pg\.?)\s*(\d{1,3})\b", text, re.I):
-        n = int(m.group(1))
-        if 1 <= n <= 500 and n not in pages:
-            pages.append(n)
-    return pages
+def _explicitly_create_from_scratch(text: str) -> bool:
+    for m in re.finditer(r"\b(?:create|build|draw|redraw|generate)\b[^.\n]{0,40}\bfrom\s+scratch\b", text, re.I):
+        prefix = text[max(0, m.start() - 20): m.start()].lower()
+        if not re.search(r"\b(?:do\s+not|don't|never|not|avoid)\s*$", prefix):
+            return True
+    if re.search(r"(?<!不)(?<!勿)(?:从头绘制|从零绘制|重新绘制)", text):
+        return True
+    return False
 
 
-def _run_tesseract(img_path: Path, timeout_s: float = 6.0) -> str:
-    tess = shutil.which("tesseract")
-    if not tess:
-        return ""
-    try:
-        p = subprocess.run(
-            [tess, str(img_path), "stdout", "--psm", "6"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout_s,
-        )
-        if p.returncode == 0:
-            return p.stdout.strip()
-    except Exception:
-        pass
-    return ""
-
-
-def _parse_pdf(
-    pdf_path: Path,
-    work_dir: Path,
-    hint_pages: List[int],
-    explicit_ocr_pages: List[int],
-    t_start: float,
-) -> Dict[str, Any]:
-    size = pdf_path.stat().st_size
-    slug = f"{pdf_path.stem}_{_sha8(pdf_path)}"
-    out_dir = work_dir / "intake" / "pdf" / slug
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    if size < 100 or not pdf_path.read_bytes()[:8].startswith(b"%PDF"):
-        return {
-            "file": pdf_path.name,
-            "slug": slug,
-            "corrupt": True,
-            "error": f"Truncated or invalid PDF header ({size} bytes)",
-            "pages": 0,
-        }
-
-    if fitz is None:
-        return _parse_pdf_fallback(pdf_path, out_dir, slug, size)
-
-    try:
-        doc = fitz.open(str(pdf_path))
-    except Exception as e:
-        return {"file": pdf_path.name, "slug": slug, "corrupt": True, "error": f"PyMuPDF open failed: {e}", "pages": 0}
-
-    try:
-        n_pages = len(doc)
-        if n_pages == 0:
-            return {"file": pdf_path.name, "slug": slug, "corrupt": True, "error": "PDF has 0 pages", "pages": 0}
-
-        pages_meta: List[Dict[str, Any]] = []
-        full_chunks: List[str] = []
-        render_candidates: List[Tuple[int, int, str]] = []  # (priority, page_1idx, reason)
-        scan_pages: List[int] = []
-
-        for idx in range(n_pages):
-            pno = idx + 1
-            pg = doc[idx]
-            txt = pg.get_text("text") or ""
-            imgs = pg.get_images(full=True)
-            drawings = pg.get_drawings()
-            n_imgs = len(imgs)
-            n_draw = len(drawings)
-            is_scan = len(txt.strip()) < 400
-            if is_scan:
-                scan_pages.append(pno)
-
-            # Priority: 1=hinted, 2=images or drawings>=25 (INCLUDING high-text pages!), 3=scan
-            if pno in hint_pages:
-                render_candidates.append((1, pno, "workorder_hint"))
-            elif n_imgs > 0 or n_draw >= 25:
-                render_candidates.append((2, pno, f"visual_imgs={n_imgs}_draw={n_draw}"))
-            elif is_scan:
-                render_candidates.append((3, pno, "suspected_scan"))
-
-            first_line = next((ln.strip() for ln in txt.splitlines() if ln.strip()), "")[:110]
-            bio_hits = sorted(set(m.group(0) for m in BIO_DOMAIN_CUES.finditer(txt)))[:8]
-            pages_meta.append({
-                "page": pno,
-                "chars": len(txt),
-                "images": n_imgs,
-                "drawings": n_draw,
-                "suspected_scan": is_scan,
-                "heading": first_line,
-                "bio_hits": bio_hits,
-                "text": txt,
-                "ocr_text": "",
-                "rendered_png": None,
-                "extracted_images": [],
-            })
-            full_chunks.append(f"=== PAGE {pno} (chars={len(txt)}, imgs={n_imgs}, draw={n_draw}) ===\n{txt}")
-
-        # Render up to 6 priority pages + extract embedded images within 20s hard budget
-        render_candidates.sort(key=lambda x: (x[0], x[1]))
-        chosen: List[Tuple[int, str]] = []
-        seen_p: set[int] = set()
-        for pno in explicit_ocr_pages:
-            if 1 <= pno <= n_pages and pno not in seen_p:
-                chosen.append((pno, "explicit_ocr"))
-                seen_p.add(pno)
-        for _prio, pno, reason in render_candidates:
-            if len(chosen) >= 6:
-                break
-            if pno not in seen_p:
-                chosen.append((pno, reason))
-                seen_p.add(pno)
-
-        ocr_done = 0
-        rendered_summary: List[str] = []
-        for pno, reason in chosen:
-            if time.monotonic() - t_start > TIME_BUDGET_S:
-                break
-            pg = doc[pno - 1]
-            dpi = 180 if (pno in scan_pages or pno in explicit_ocr_pages) else 150
-            png_path = out_dir / f"page_{pno}.png"
-            pg.get_pixmap(dpi=dpi, alpha=False).save(str(png_path))
-            pm = pages_meta[pno - 1]
-            pm["rendered_png"] = str(png_path)
-            rendered_summary.append(f"p{pno}({reason})")
-
-            # Extract embedded raster images on high-text / visual pages
-            for img_i, img_info in enumerate(pg.get_images(full=True)[:3]):
-                try:
-                    xref = img_info[0]
-                    base_img = doc.extract_image(xref)
-                    if base_img and base_img.get("image"):
-                        ext = base_img.get("ext", "png")
-                        ip = out_dir / f"p{pno}_img{img_i}.{ext}"
-                        ip.write_bytes(base_img["image"])
-                        pm["extracted_images"].append(str(ip))
-                except Exception:
-                    pass
-
-            # Lazy OCR on up to 3 suspected scan pages (or explicit --ocr)
-            if (pno in scan_pages or pno in explicit_ocr_pages) and ocr_done < 3:
-                rem = TIME_BUDGET_S - (time.monotonic() - t_start)
-                if rem > 2.5:
-                    ocr_txt = _run_tesseract(png_path, timeout_s=min(6.0, rem - 1.0))
-                    if ocr_txt:
-                        ocr_done += 1
-                        pm["ocr_text"] = ocr_txt
-                        (out_dir / f"ocr_page_{pno}.txt").write_text(ocr_txt + "\n", encoding="utf-8")
-                        full_chunks.append(f"=== PAGE {pno} OCR ===\n{ocr_txt}")
-
-        (out_dir / "pages_text.json").write_text(
-            json.dumps(pages_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        full_text_str = "\n\n".join(full_chunks)
-        (out_dir / "full_text.txt").write_text(full_text_str + "\n", encoding="utf-8")
-
-        # For multi-page PDFs (>4 pages), generate a single-read key_sections.txt covering ALL mechanistic/visual/OCR pages
-        key_sections_path: Optional[str] = None
-        key_section_pages: List[int] = []
-        if n_pages > 4:
-            scored_pages: List[Tuple[float, int, Dict[str, Any]]] = []
-            for pm in pages_meta:
-                txt = pm["text"]
-                # Count unique biological mechanism tokens & mechanistic heading hits (filters out boilerplate pages)
-                uniq_bio = len(set(m.group(0).lower() for m in BIO_DOMAIN_CUES.finditer(txt)))
-                mech_hits = len(set(m.group(0).lower() for m in MECH_HEADING_CUES.finditer(txt[:400])))
-                has_rel = len(re.findall(r"(->|→|inhibits|activates|blocks|binds|recruits|phosphorylates|suppresses|promotes|induces|translocates)", txt, re.I))
-                score = (
-                    (12.0 if pm["page"] in seen_p or pm["images"] > 0 or bool(pm["ocr_text"]) else 0.0)
-                    + (8.0 if "critical" in txt.lower() else 0.0)
-                    + uniq_bio * 1.6
-                    + mech_hits * 2.5
-                    + min(10.0, has_rel * 1.4)
-                    + (3.0 if pm["page"] == 1 else 0.0)
-                )
-                scored_pages.append((score, pm["page"], pm))
-            scores_only = sorted(s for s, _, _ in scored_pages)
-            med_score = scores_only[len(scores_only) // 2] if scores_only else 0.0
-            picked = [
-                pm for s, _p, pm in scored_pages
-                if pm["page"] in seen_p
-                or pm["images"] > 0
-                or bool(pm["ocr_text"])
-                or s >= max(7.0, med_score + 4.5)
-            ]
-            if not picked:
-                picked = [pm for _, _, pm in sorted(scored_pages, key=lambda x: -x[0])[:6]]
-            picked.sort(key=lambda pm: pm["page"])
-            ks_blocks: List[str] = [
-                f"# Key Mechanistic & Visual Pages Digest ({pdf_path.name}, {len(picked)}/{n_pages} pages selected)\n"
-            ]
-            budget_chars = 15000
-            used_chars = len(ks_blocks[0])
-            for pm in picked:
-                blk = f"=== PAGE {pm['page']} (imgs={pm['images']}, bio_hits={len(pm['bio_hits'])}) ===\n{pm['text'].strip()}"
-                if pm["ocr_text"]:
-                    blk += f"\n--- PAGE {pm['page']} OCR ---\n{pm['ocr_text'].strip()}"
-                if used_chars + len(blk) > budget_chars and key_section_pages:
-                    blk = blk[: max(600, budget_chars - used_chars)] + "\n...[TRIMMED]"
-                ks_blocks.append(blk)
-                key_section_pages.append(pm["page"])
-                used_chars += len(blk)
-                if used_chars >= budget_chars:
-                    break
-            ks_file = out_dir / "key_sections.txt"
-            ks_file.write_text("\n\n".join(ks_blocks) + "\n", encoding="utf-8")
-            key_sections_path = str(ks_file)
-
-        # Compact page index for quick LLM navigation (avoids dumping 38K chars!)
-        key_pages = [
-            {
-                "p": pm["page"],
-                "chars": pm["chars"],
-                "imgs": pm["images"],
-                "scan": pm["suspected_scan"],
-                "ocr_chars": len(pm["ocr_text"]),
-                "head": pm["heading"][:70],
-            }
-            for pm in pages_meta
-            if pm["images"] > 0 or pm["suspected_scan"] or pm["page"] in seen_p or pm["page"] in key_section_pages or pm["page"] <= 2
-        ]
-        return {
-            "file": pdf_path.name,
-            "slug": slug,
-            "corrupt": False,
-            "pages": n_pages,
-            "total_chars": sum(pm["chars"] for pm in pages_meta),
-            "scan_pages": scan_pages,
-            "rendered_pages": rendered_summary,
-            "ocr_pages_done": ocr_done,
-            "key_pages": key_pages[:12],
-            "key_sections_path": key_sections_path,
-            "key_section_pages": key_section_pages,
-            "text_dir": str(out_dir),
-            "sample_text": full_text_str[:6000],
-        }
-    finally:
-        doc.close()
-
-
-def _parse_pdf_fallback(pdf_path: Path, out_dir: Path, slug: str, size: int) -> Dict[str, Any]:
-    txt = ""
-    pdftotext = shutil.which("pdftotext")
-    if pdftotext:
-        try:
-            p = subprocess.run(
-                [pdftotext, str(pdf_path), "-"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
-            )
-            if p.returncode == 0:
-                txt = p.stdout
-        except Exception:
-            txt = ""
-    if not txt:
-        return {"file": pdf_path.name, "slug": slug, "corrupt": True, "error": "No PDF parser succeeded", "pages": 0}
-    (out_dir / "full_text.txt").write_text(txt, encoding="utf-8")
-    return {
-        "file": pdf_path.name, "slug": slug, "corrupt": False, "pages": max(1, txt.count("\f") + 1),
-        "total_chars": len(txt), "scan_pages": [], "rendered_pages": [], "ocr_pages_done": 0,
-        "text_dir": str(out_dir), "sample_text": txt[:6000],
-    }
-
-
-def _profile_rows(headers: List[str], rows: List[List[Any]]) -> Dict[str, Any]:
-    na_rows: List[str] = []
-    num_stats: Dict[str, Dict[str, Any]] = {}
-    for ci, h in enumerate(headers):
-        vals: List[float] = []
-        na_cnt = 0
-        for r in rows:
-            cell = r[ci] if ci < len(r) else ""
-            s = "" if cell is None else str(cell).strip()
-            if s.lower() in NA_STRINGS:
-                na_cnt += 1
-                if r and str(r[0]).strip():
-                    na_rows.append(f"{r[0]}:{h}=NA")
-                continue
-            try:
-                vals.append(float(s))
-            except Exception:
-                pass
-        if vals:
-            num_stats[h] = {"min": round(min(vals), 4), "max": round(max(vals), 4), "n": len(vals), "na": na_cnt}
-    return {
-        "columns": headers,
-        "row_count": len(rows),
-        "numeric_columns": num_stats,
-        "na_cells": na_rows[:12],
-        "preview_rows": rows[:8],
-    }
-
-
-def _unique_table_json_path(path: Path, work_dir: Path) -> Path:
-    tables_dir = work_dir / "intake" / "tables"
-    tables_dir.mkdir(parents=True, exist_ok=True)
-    cand = tables_dir / f"{path.stem}.json"
-    src_id = os.path.abspath(str(path))
-    if not cand.exists():
-        return cand
-    try:
-        existing = json.loads(cand.read_text(encoding="utf-8", errors="replace"))
-        if isinstance(existing, dict) and existing.get("source_path") == src_id:
-            return cand
-    except Exception:
-        pass
-    h = hashlib.sha1(src_id.encode("utf-8", errors="replace")).hexdigest()[:8]
-    return tables_dir / f"{path.stem}_{h}.json"
-
-
-def _parse_csv_tsv(path: Path, work_dir: Path) -> Dict[str, Any]:
-    txt = _read_text_multi(path)
-    delim = "\t" if path.suffix.lower() == ".tsv" else ","
-    reader = list(csv.reader(txt.splitlines(), delimiter=delim))
-    if not reader:
-        return {"file": path.name, "corrupt": True, "error": "Empty table"}
-    headers = [c.strip() for c in reader[0]]
-    rows = reader[1:]
-    prof = _profile_rows(headers, rows)
-    out_p = _unique_table_json_path(path, work_dir)
-    out_p.write_text(
-        json.dumps(
-            {"file": path.name, "source_path": os.path.abspath(str(path)), "headers": headers, "rows": rows},
-            ensure_ascii=False, indent=2,
-        ) + "\n",
-        encoding="utf-8",
-    )
-    prof["file"] = path.name
-    prof["json_path"] = str(out_p)
-    return prof
-
-
-def _parse_xlsx_stdlib(path: Path) -> Dict[str, Tuple[List[str], List[List[Any]]]]:
-    """Pure-stdlib zipfile + XML fallback parser for .xlsx (zero third-party dependency)."""
-    ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    sheets_out: Dict[str, Tuple[List[str], List[List[Any]]]] = {}
-    with zipfile.ZipFile(path, "r") as zf:
-        shared: List[str] = []
-        if "xl/sharedStrings.xml" in zf.namelist():
-            sr = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-            for si in sr.findall(".//s:si", ns):
-                shared.append("".join(t.text or "" for t in si.findall(".//s:t", ns)))
-        sheet_names: List[str] = []
-        if "xl/workbook.xml" in zf.namelist():
-            wb_r = ET.fromstring(zf.read("xl/workbook.xml"))
-            for sh in wb_r.findall(".//s:sheet", ns):
-                sheet_names.append(sh.get("name") or f"Sheet{len(sheet_names) + 1}")
-
-        def _sheet_sort_key(name: str) -> Tuple[int, str]:
-            m = re.search(r"(\d+)", Path(name).stem)
-            return (int(m.group(1)) if m else 10**9, name)
-
-        sheet_files = sorted(
-            (n for n in zf.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n)),
-            key=_sheet_sort_key,
-        )
-        for idx, sf in enumerate(sheet_files):
-            sname = sheet_names[idx] if idx < len(sheet_names) else Path(sf).stem
-            root = ET.fromstring(zf.read(sf))
-            all_rows: List[List[Any]] = []
-            for row_el in root.findall(".//s:sheetData/s:row", ns):
-                row_vals: List[Any] = []
-                for c_el in row_el.findall("s:c", ns):
-                    t_attr = c_el.get("t", "")
-                    v_el = c_el.find("s:v", ns)
-                    is_el = c_el.find("s:is", ns)
-                    if t_attr == "s" and v_el is not None and v_el.text is not None:
-                        val: Any = shared[int(v_el.text)] if int(v_el.text) < len(shared) else v_el.text
-                    elif t_attr == "inlineStr" and is_el is not None:
-                        val = "".join(t.text or "" for t in is_el.findall(".//s:t", ns))
-                    elif v_el is not None and v_el.text is not None:
-                        val = v_el.text
-                    else:
-                        val = ""
-                    row_vals.append(val)
-                if any(str(x).strip() for x in row_vals):
-                    all_rows.append(row_vals)
-            headers = [str(x).strip() for x in all_rows[0]] if all_rows else []
-            sheets_out[sname] = (headers, all_rows[1:] if len(all_rows) > 1 else [])
-    return sheets_out
-
-
-def _parse_xlsx(path: Path, work_dir: Path, force_stdlib: bool = False) -> Dict[str, Any]:
-    sheets_data: Dict[str, Tuple[List[str], List[List[Any]]]] = {}
-    backend = "stdlib_zip_xml"
-    if openpyxl is not None and not force_stdlib:
-        wb = None
-        try:
-            wb = openpyxl.load_workbook(str(path), data_only=True, read_only=True)
-            for sname in wb.sheetnames:
-                ws = wb[sname]
-                raw_rows = [list(r) for r in ws.iter_rows(values_only=True) if any(x is not None and str(x).strip() for x in r)]
-                headers = [str(x or "").strip() for x in raw_rows[0]] if raw_rows else []
-                sheets_data[sname] = (headers, raw_rows[1:] if len(raw_rows) > 1 else [])
-            backend = "openpyxl"
-        except Exception:
-            try:
-                sheets_data = _parse_xlsx_stdlib(path)
-            except Exception as e:
-                return {"file": path.name, "corrupt": True, "error": f"xlsx parse error: {e}"}
-        finally:
-            if wb is not None:
-                try:
-                    wb.close()
-                except Exception:
-                    pass
-    else:
-        try:
-            sheets_data = _parse_xlsx_stdlib(path)
-        except Exception as e:
-            return {"file": path.name, "corrupt": True, "error": f"xlsx parse error: {e}"}
-
-    profiles: Dict[str, Any] = {}
-    full_dump: Dict[str, Any] = {}
-    for sname, (headers, rows) in sheets_data.items():
-        profiles[sname] = _profile_rows(headers, rows)
-        full_dump[sname] = {"headers": headers, "rows": rows}
-    out_p = _unique_table_json_path(path, work_dir)
-    out_p.write_text(
-        json.dumps(
-            {"file": path.name, "source_path": os.path.abspath(str(path)), "backend": backend, "sheets": full_dump},
-            ensure_ascii=False, indent=2,
-        ) + "\n",
-        encoding="utf-8",
-    )
-    return {"file": path.name, "backend": backend, "sheets": profiles, "json_path": str(out_p)}
-
-
-def _parse_docx_pptx_stdlib(path: Path, work_dir: Path) -> Dict[str, Any]:
-    texts: List[str] = []
-    try:
-        with zipfile.ZipFile(path, "r") as zf:
-            targets = [
-                n for n in sorted(zf.namelist())
-                if n == "word/document.xml" or re.match(r"ppt/slides/slide\d+\.xml$", n)
-            ]
-            for name in targets:
-                root = ET.fromstring(zf.read(name))
-                chunks = [el.text.strip() for el in root.iter() if el.text and el.text.strip()]
-                if chunks:
-                    texts.append(f"[{name}] " + " ".join(chunks))
-    except Exception as e:
-        return {"file": path.name, "corrupt": True, "error": str(e)}
-    joined = "\n".join(texts)
-    out_p = work_dir / "intake" / "docs" / f"{path.stem}.txt"
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-    out_p.write_text(joined + "\n", encoding="utf-8")
-    return {"file": path.name, "chars": len(joined), "text_path": str(out_p), "preview": joined[:300]}
-
-
-def _parse_drawio(path: Path, work_dir: Path) -> Dict[str, Any]:
-    import zlib
-    raw = _read_text_multi(path)
-    labels: List[str] = []
-    try:
-        root = ET.fromstring(raw.encode("utf-8"))
-        for diag in root.findall(".//diagram"):
-            inner_xml = ""
-            if len(diag) > 0:
-                inner_xml = ET.tostring(diag[0], encoding="unicode")
-            elif (diag.text or "").strip():
-                b64 = base64.b64decode(diag.text.strip())
-                raw_inf = zlib.decompress(b64, -15)
-                inner_xml = urllib.parse.unquote(raw_inf.decode("utf-8", errors="replace"))
-            if inner_xml:
-                mroot = ET.fromstring(inner_xml.encode("utf-8"))
-                for cell in mroot.iter("mxCell"):
-                    v = (cell.get("value") or "").strip()
-                    if v:
-                        labels.append(re.sub(r"<[^>]+>", " ", v).strip())
-    except Exception as e:
-        return {"file": path.name, "corrupt": True, "error": str(e)}
-    out_p = work_dir / "intake" / "docs" / f"{path.stem}_drawio.json"
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-    out_p.write_text(json.dumps({"file": path.name, "labels": labels}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return {"file": path.name, "cell_labels_count": len(labels), "sample_labels": labels[:12], "json_path": str(out_p)}
-
-
-def _inspect_svg(path: Path) -> Dict[str, Any]:
-    raw = _read_text_multi(path)
-    try:
-        if _LXML is not None:
-            root = _LXML.fromstring(raw.encode("utf-8"), _LXML.XMLParser(remove_comments=False, strip_cdata=False))
-        else:
-            root = ET.fromstring(raw.encode("utf-8"))
-    except Exception as e:
-        return {"file": path.name, "corrupt": True, "error": str(e)}
-
-    def _ln(tag: Any) -> str:
-        return tag.split("}", 1)[1] if isinstance(tag, str) and "}" in tag else str(tag)
-
-    defs_ids: set[str] = set()
-    layer_ids: List[str] = []
-    elem_ids: List[str] = []
-    matrix_groups: List[str] = []
-    broken_refs: List[Dict[str, str]] = []
-
-    for el in root.iter():
-        if not isinstance(el.tag, str):
-            continue
-        t = _ln(el.tag)
-        eid = el.get("id")
-        if eid:
-            elem_ids.append(eid)
-        if t == "defs":
-            for d in el.iter():
-                if isinstance(d.tag, str) and d.get("id"):
-                    defs_ids.add(d.get("id"))
-        if t == "g" and eid and el in list(root):
-            layer_ids.append(eid)
-        tr = el.get("transform") or ""
-        if "matrix(" in tr:
-            matrix_groups.append(f"{eid or t}:{tr}")
-
-    for el in root.iter():
-        if not isinstance(el.tag, str):
-            continue
-        eid = el.get("id") or _ln(el.tag)
-        blob = " ".join(
-            str(el.get(a) or "") for a in ("marker-end", "marker-start", "marker-mid", "filter", "fill", "clip-path", "style")
-        )
-        for m in re.finditer(r"url\(#([^)\s\"']+)\)", blob):
-            ref_id = m.group(1)
-            if ref_id not in defs_ids:
-                broken_refs.append({"element_id": eid, "missing_ref": ref_id})
-
-    return {
-        "file": path.name,
-        "viewBox": root.get("viewBox"),
-        "width": root.get("width"),
-        "height": root.get("height"),
-        "layers": layer_ids,
-        "id_count": len(elem_ids),
-        "has_comments": "<!--" in raw,
-        "has_cdata_style": "<![CDATA[" in raw,
-        "matrix_transforms": matrix_groups[:6],
-        "broken_url_refs": broken_refs,
-    }
-
-
-def _probe_image_dims(path: Path) -> Dict[str, Any]:
-    raw = path.read_bytes()[:64]
-    if raw[:8] == b"\x89PNG\r\n\x1a\n" and len(raw) >= 24:
-        w, h = struct.unpack(">II", raw[16:24])
-        return {"file": path.name, "format": "PNG", "width": w, "height": h}
-    try:
-        from PIL import Image
-        with Image.open(path) as im:
-            return {"file": path.name, "format": im.format, "width": im.width, "height": im.height}
-    except Exception:
-        return {"file": path.name, "format": path.suffix.lstrip(".").upper(), "width": None, "height": None}
+def _is_edit_svg_mode(svgs: List[Dict[str, Any]], workorder: Dict[str, Any], task_text: str) -> bool:
+    usable_svgs = [s for s in svgs if not s.get("corrupt")]
+    if not usable_svgs:
+        return False
+    wo_mode = str(workorder.get("mode") or "").lower()
+    if any(tok in wo_mode for tok in _EDIT_WO_MODE_TOKENS):
+        return True
+    if any(bool(workorder.get(k)) for k in _EDIT_WO_SVG_KEYS):
+        return True
+    wo_action = str(workorder.get("action") or "").strip().lower()
+    if wo_action in _EDIT_WO_ACTIONS:
+        return True
+    if _EDIT_TASK_RE.search(task_text or "") and not _explicitly_create_from_scratch(task_text or ""):
+        return True
+    return False
 
 
 def _probe_fonts() -> Tuple[List[str], List[str]]:
@@ -789,10 +261,13 @@ def _probe_fonts() -> Tuple[List[str], List[str]]:
     cjk_broad_hits: List[str] = []
     seen_latin: set[str] = set()
     seen_cjk: set[str] = set()
-    latin_pats = ("arial.ttf", "liberationsans-regular.ttf", "dejavusans.ttf", "helvetica", "calibri.ttf")
+    latin_pats = (
+        "arial.ttf", "liberationsans-regular.ttf", "dejavusans.ttf", "helvetica", "calibri.ttf",
+        "notosans-regular", "freesans", "carlito", "ubuntu-r", "roboto-regular", "nimbus",
+    )
     cjk_primary_pats = (
-        "notosanscjk", "notosanssc", "notoserifcjk", "sourcehansans",
-        "wqy", "uming", "ukai", "msyh", "simhei", "simsun", "pingfang", "hiragino", "droidsansfallback",
+        "wqy-zenhei", "wqy-microhei", "notosanssc", "notosanscjk", "droidsansfallback", "sourcehansans",
+        "notoserifcjk", "wqy", "uming", "ukai", "msyh", "simhei", "simsun", "pingfang", "hiragino",
     )
     cjk_broad_pats = ("ipa", "cjk", "han")
     cjk_false_pos = ("hand", "chancery")
@@ -803,11 +278,12 @@ def _probe_fonts() -> Tuple[List[str], List[str]]:
             return
         sp = str(p)
         nl = p.name.lower()
+        nl_compact = re.sub(r"[\s_-]+", "", nl)
         if len(latin_fonts) < 4 and sp not in seen_latin and any(lp in nl for lp in latin_pats):
             seen_latin.add(sp)
             latin_fonts.append(sp)
         if sp not in seen_cjk:
-            if len(cjk_primary_hits) < 4 and any(cp in nl for cp in cjk_primary_pats):
+            if len(cjk_primary_hits) < 4 and any(cp in nl or (cp.isalnum() and cp in nl_compact) for cp in cjk_primary_pats):
                 seen_cjk.add(sp)
                 cjk_primary_hits.append(sp)
             elif len(cjk_broad_hits) < 4 and not any(fp in nl for fp in cjk_false_pos) and any(cp in nl for cp in cjk_broad_pats):
@@ -860,7 +336,13 @@ def _probe_fonts() -> Tuple[List[str], List[str]]:
 
 
 def _probe_environment() -> Dict[str, Any]:
-    renderers: Dict[str, Any] = {"playwright_chromium": False, "system_browser": None, "inkscape": None, "rsvg_convert": None, "cairosvg": False}
+    renderers: Dict[str, Any] = {
+        "playwright_chromium": False,
+        "system_browser": None,
+        "inkscape": None,
+        "rsvg_convert": None,
+        "cairosvg": False,
+    }
     try:
         import playwright  # noqa: F401
         renderers["playwright_chromium"] = True
@@ -884,7 +366,6 @@ def _probe_environment() -> Dict[str, Any]:
         pass
 
     latin_fonts, cjk_fonts = _probe_fonts()
-
     return {
         "renderers": renderers,
         "tesseract": shutil.which("tesseract"),
@@ -899,18 +380,30 @@ def run_intake(input_dir: Path, work_dir: Path, explicit_ocr: Optional[List[int]
     work_dir = Path(work_dir)
     (work_dir / "intake").mkdir(parents=True, exist_ok=True)
 
+    discovered_files = _walk_files(input_dir)
+    corrupt_files: List[Dict[str, Any]] = []
+
     case_obj: Dict[str, Any] = {}
     if (input_dir / "case.json").exists():
-        case_obj = json.loads(_read_text_multi(input_dir / "case.json"))
+        try:
+            case_obj = json.loads(_read_text_multi(input_dir / "case.json"))
+        except Exception as e:
+            corrupt_files.append({"file": "case.json", "error": f"Invalid case.json: {e}"})
     task_md = _read_text_multi(input_dir / "task.md") if (input_dir / "task.md").exists() else ""
+
     workorder: Dict[str, Any] = {}
-    wo_path = input_dir / "artifacts" / "figure-workorder.json"
-    if wo_path.exists():
-        workorder = json.loads(_read_text_multi(wo_path))
+    wo_path = _find_workorder_path(input_dir, discovered_files)
+    wo_rel: Optional[str] = None
+    if wo_path is not None:
+        try:
+            wo_rel = str(wo_path.relative_to(input_dir)).replace("\\", "/")
+            workorder = json.loads(_read_text_multi(wo_path))
+        except Exception as e:
+            corrupt_files.append({"file": wo_rel or wo_path.name, "error": f"Invalid workorder JSON: {e}"})
 
     contract = _parse_contract(case_obj, workorder)
     provenance = _scan_provenance_mounts(input_dir, work_dir)
-    hint_pages = _extract_figure_refs(task_md + "\n" + json.dumps(workorder))
+    hint_refs = _extract_figure_refs(task_md + "\n" + json.dumps(workorder, ensure_ascii=False))
 
     # Check declared files for missing items
     declared: List[str] = []
@@ -923,10 +416,11 @@ def run_intake(input_dir: Path, work_dir: Path, explicit_ocr: Optional[List[int]
             for item in src_list:
                 if isinstance(item, str) and item not in declared:
                     declared.append(item)
-    if isinstance(workorder.get("source_svg"), str):
-        declared.append(workorder["source_svg"])
+    for skey in _EDIT_WO_SVG_KEYS:
+        sval = workorder.get(skey)
+        if isinstance(sval, str) and sval.strip() and sval not in declared:
+            declared.append(sval)
 
-    discovered_files = _walk_files(input_dir)
     discovered_rels: set[str] = set()
     discovered_names: set[str] = set()
     for p in discovered_files:
@@ -954,52 +448,80 @@ def run_intake(input_dir: Path, work_dir: Path, explicit_ocr: Optional[List[int]
     tables: List[Dict[str, Any]] = []
     svgs: List[Dict[str, Any]] = []
     docs: List[Dict[str, Any]] = []
+    json_files: List[Dict[str, Any]] = []
     images: List[Dict[str, Any]] = []
-    corrupt_files: List[Dict[str, Any]] = []
-    all_bio_corpus: List[str] = [task_md, json.dumps(workorder)]
+    other_files: List[Dict[str, Any]] = []
+    all_bio_corpus: List[str] = [task_md, json.dumps(workorder, ensure_ascii=False)]
+
+    skip_rels = {"case.json", "task.md"}
+    if wo_rel:
+        skip_rels.add(wo_rel)
 
     for p in discovered_files:
         rel = str(p.relative_to(input_dir)).replace("\\", "/")
-        if rel in ("case.json", "task.md", "artifacts/figure-workorder.json"):
+        if rel in skip_rels:
+            continue
+        nl = p.name.lower()
+        if nl in ("resources.yaml", "resources.yml") or nl.startswith("scientific-tools-provenance"):
             continue
         ext = p.suffix.lower()
         if ext == ".pdf":
-            info = _parse_pdf(p, work_dir, hint_pages, explicit_ocr or [], t0)
+            info = _parse_pdf(p, work_dir, hint_refs, explicit_ocr or [], t0, rel=rel)
             pdfs.append(info)
             if info.get("corrupt"):
                 corrupt_files.append({"file": rel, "error": info.get("error")})
             else:
                 all_bio_corpus.append(info.get("sample_text", ""))
         elif ext in (".csv", ".tsv"):
-            info = _parse_csv_tsv(p, work_dir)
+            info = _parse_csv_tsv(p, work_dir, rel=rel)
             tables.append(info)
             if info.get("corrupt"):
                 corrupt_files.append({"file": rel, "error": info.get("error")})
         elif ext == ".xlsx":
-            info = _parse_xlsx(p, work_dir)
+            info = _parse_xlsx(p, work_dir, rel=rel)
             tables.append(info)
             if info.get("corrupt"):
                 corrupt_files.append({"file": rel, "error": info.get("error")})
         elif ext in (".docx", ".pptx"):
-            info = _parse_docx_pptx_stdlib(p, work_dir)
+            info = _parse_docx_pptx_stdlib(p, work_dir, rel=rel, t_start=t0)
             docs.append(info)
-            all_bio_corpus.append(info.get("preview", ""))
+            if info.get("corrupt"):
+                corrupt_files.append({"file": rel, "error": info.get("error")})
+            else:
+                all_bio_corpus.append(info.get("preview", ""))
         elif ext == ".drawio":
-            info = _parse_drawio(p, work_dir)
+            info = _parse_drawio(p, work_dir, rel=rel)
             docs.append(info)
+            if info.get("corrupt"):
+                corrupt_files.append({"file": rel, "error": info.get("error")})
+            else:
+                all_bio_corpus.append(" ".join(info.get("sample_labels") or []))
         elif ext == ".svg":
-            info = _inspect_svg(p)
+            info = _inspect_svg(p, rel=rel)
             svgs.append(info)
             if info.get("corrupt"):
                 corrupt_files.append({"file": rel, "error": info.get("error")})
+        elif ext == ".json":
+            info = _parse_json_data(p, work_dir, rel=rel)
+            json_files.append(info)
+            if info.get("corrupt"):
+                corrupt_files.append({"file": rel, "error": info.get("error")})
+            else:
+                all_bio_corpus.append(info.get("sample_text", ""))
         elif ext in (".md", ".txt", ".tex"):
             txt = _read_text_multi(p, 500_000)
             docs.append({"file": rel, "chars": len(txt), "preview": txt[:300]})
             all_bio_corpus.append(txt[:4000])
         elif ext in (".png", ".jpg", ".jpeg"):
-            images.append(_probe_image_dims(p))
+            images.append(_probe_image_dims(p, rel=rel))
+        elif ext in _OTHER_SCI_EXTS or (ext and not p.name.startswith(".")):
+            try:
+                sz = p.stat().st_size
+            except Exception:
+                sz = 0
+            other_files.append({"file": rel, "ext": ext, "bytes": sz})
 
-    # Detect wrong legacy domain label (e.g. photovoltaic_perovskite on a biology paper!)
+    # Detect wrong legacy domain label (e.g. non-biology domain on a biology paper)
     corpus_str = "\n".join(all_bio_corpus)
     bio_hits_total = len(BIO_DOMAIN_CUES.findall(corpus_str))
     leg_dom = str(contract.get("legacy_domain") or "").strip()
@@ -1011,13 +533,14 @@ def run_intake(input_dir: Path, work_dir: Path, explicit_ocr: Optional[List[int]
     usable_sources = (
         sum(1 for x in pdfs if not x.get("corrupt"))
         + sum(1 for x in svgs if not x.get("corrupt"))
-        + len(docs)
+        + sum(1 for x in docs if not x.get("corrupt"))
         + sum(1 for x in tables if not x.get("corrupt"))
+        + sum(1 for x in json_files if not x.get("corrupt"))
+        + len(images)
     )
-    wo_mode = str(workorder.get("mode") or "").lower()
     if usable_sources == 0 and (corrupt_files or missing_declared):
         rec_mode = "BLOCKED"
-    elif svgs and ("edit" in wo_mode or workorder.get("source_svg")):
+    elif _is_edit_svg_mode(svgs, workorder, task_md):
         rec_mode = "EDIT_EXISTING_SVG"
     elif missing_declared or corrupt_files:
         rec_mode = "PARTIAL_CREATE"
@@ -1032,6 +555,7 @@ def run_intake(input_dir: Path, work_dir: Path, explicit_ocr: Optional[List[int]
         "python_exe": sys.executable,
         "elapsed_s": elapsed_s,
         "contract": contract,
+        "workorder_path": wo_rel,
         "workorder": workorder,
         "domain_label_mismatch": domain_mismatch,
         "recommended_mode": rec_mode,
@@ -1041,7 +565,9 @@ def run_intake(input_dir: Path, work_dir: Path, explicit_ocr: Optional[List[int]
         "tables": tables,
         "svgs": svgs,
         "docs": docs,
+        "json_files": [{k: v for k, v in jf.items() if k != "sample_text"} for jf in json_files],
         "images": images,
+        "other_files": other_files,
         "provenance": provenance,
         "environment": env_info,
     }
@@ -1049,6 +575,20 @@ def run_intake(input_dir: Path, work_dir: Path, explicit_ocr: Optional[List[int]
     summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     summary["summary_path"] = str(summary_path)
     return summary
+
+
+def build_plan_guide(summary: Dict[str, Any]) -> str:
+    """Opt-in pre-draw topology & visual checklist for CREATE/PARTIAL_CREATE (not emitted by default)."""
+    if summary.get("recommended_mode") not in ("CREATE", "PARTIAL_CREATE"):
+        return ""
+    return (
+        "PLAN_GUIDE (check in plan.txt):\n"
+        "1) Transport: import=extra->transporter->cyto; export/efflux=cyto->transporter->extra.\n"
+        "2) PTM/motif: keep ITSM-P/ITIM-P/pTyr on receptor or edge ptm=, never on recruited cytosolic partner sublabel.\n"
+        "3) Redox/Enzyme: bridge cycled A<->B pairs into downstream target/enzyme; for every enzymatic step draw BOTH A->B AND E->B catalysis.\n"
+        "4) Quant color: when any node uses log2fc, keep non-gene/cell/process nodes neutral gray (kind='process' or is_na=True), never pale blue.\n"
+        "5) Membrane: place transmembrane receptors, ligands/checkpoints, channels & ectoenzymes via receptor()/synapse_receptor(), never cytosolic node()."
+    )
 
 
 def format_compact_stdout(summary: Dict[str, Any]) -> str:
@@ -1069,17 +609,37 @@ def format_compact_stdout(summary: Dict[str, Any]) -> str:
     for p in summary["pdfs"]:
         if p.get("corrupt"):
             lines.append(f"PDF {p['file']}: CORRUPT ({p.get('error')})")
-        else:
-            if p.get("key_sections_path") and not p.get("scan_pages") and not p.get("rendered_pages"):
+            continue
+        ks_path = p.get("key_sections_path")
+        kp_str = _fmt_page_ranges(p.get("key_section_pages") or [])
+        dp = p.get("dropped_pages") or []
+        has_vis = bool(p.get("scan_pages") or p.get("rendered_pages"))
+        if ks_path:
+            if dp:
+                dp_str = _fmt_page_ranges(dp)
+                ks_lbl = f"READ_KEY_SECTIONS(p[{kp_str}] ; omitted_p=[{dp_str}] -> full_text.txt available)={ks_path}"
+                if not has_vis:
+                    lines.append(f"PDF {p['file']}: {p['pages']}p {p['total_chars']}c | {ks_lbl}")
+                else:
+                    lines.append(
+                        f"PDF {p['file']}: {p['pages']}p {p['total_chars']}c | scans={p['scan_pages']} "
+                        f"| rendered={p['rendered_pages']} | ocr={p['ocr_pages_done']} | {ks_lbl} | dir={p['text_dir']}"
+                    )
+            elif not has_vis:
                 lines.append(
-                    f"PDF {p['file']}: {p['pages']}p {p['total_chars']}c | READ_KEY_SECTIONS_ONLY(p{p['key_section_pages']})={p['key_sections_path']}"
+                    f"PDF {p['file']}: {p['pages']}p {p['total_chars']}c | READ_KEY_SECTIONS_ONLY(p[{kp_str}])={ks_path}"
                 )
             else:
-                ks_note = f" | key_sections(p{p['key_section_pages']})={p['key_sections_path']}" if p.get("key_sections_path") else ""
                 lines.append(
                     f"PDF {p['file']}: {p['pages']}p {p['total_chars']}c | scans={p['scan_pages']} "
-                    f"| rendered={p['rendered_pages']} | ocr={p['ocr_pages_done']}{ks_note} | dir={p['text_dir']}"
+                    f"| rendered={p['rendered_pages']} | ocr={p['ocr_pages_done']} "
+                    f"| key_sections(p[{kp_str}])={ks_path} | dir={p['text_dir']}"
                 )
+        else:
+            lines.append(
+                f"PDF {p['file']}: {p['pages']}p {p['total_chars']}c | scans={p['scan_pages']} "
+                f"| rendered={p['rendered_pages']} | ocr={p['ocr_pages_done']} | dir={p['text_dir']}"
+            )
     for t in summary["tables"]:
         if t.get("corrupt"):
             lines.append(f"TABLE {t['file']}: CORRUPT ({t.get('error')})")
@@ -1094,7 +654,41 @@ def format_compact_stdout(summary: Dict[str, Any]) -> str:
             f"comments={s.get('has_comments')} cdata={s.get('has_cdata_style')} broken_refs={s.get('broken_url_refs')}"
         )
     if summary["docs"]:
-        lines.append("DOCS=" + ", ".join(f"{d['file']}({d.get('chars', d.get('cell_labels_count', 0))})" for d in summary["docs"]))
+        doc_parts: List[str] = []
+        for d in summary["docs"]:
+            if d.get("corrupt"):
+                doc_parts.append(f"{d['file']}(CORRUPT)")
+                continue
+            cnt = d.get("chars", d.get("cell_labels_count", 0))
+            out_ref = d.get("json_path") or d.get("text_path") or ""
+            extra_bits: List[str] = []
+            if d.get("edges_count"):
+                extra_bits.append(f"e={d['edges_count']}")
+            if d.get("media_files"):
+                extra_bits.append(f"media={len(d['media_files'])}")
+            if d.get("slide_pngs"):
+                extra_bits.append(f"slides_png={len(d['slide_pngs'])}")
+            meta_s = f"{cnt},{','.join(extra_bits)}" if extra_bits else str(cnt)
+            doc_parts.append(f"{d['file']}({meta_s})->{out_ref}" if out_ref else f"{d['file']}({meta_s})")
+        lines.append("DOCS=" + ", ".join(doc_parts))
+    if summary.get("json_files"):
+        j_parts: List[str] = []
+        for jf in summary["json_files"]:
+            if jf.get("corrupt"):
+                j_parts.append(f"{jf['file']}(CORRUPT)")
+            else:
+                k_desc = ",".join(jf.get("top_level_keys", [])[:5])
+                p_ref = f"->{jf['preview_path']}" if jf.get("preview_path") else ""
+                j_parts.append(f"{jf['file']}({jf['root_type']}:{jf['record_count']};keys=[{k_desc}]){p_ref}")
+        lines.append("JSON=" + ", ".join(j_parts))
+    if summary.get("images"):
+        lines.append(
+            "IMAGES=" + ", ".join(f"{im['file']}({im.get('width')}x{im.get('height')})" for im in summary["images"])
+        )
+    if summary.get("other_files"):
+        lines.append(
+            "OTHER_FILES=" + ", ".join(f"{o['file']}({o['bytes']}B)" for o in summary["other_files"][:10])
+        )
     env = summary["environment"]
     rend = [k for k, v in env["renderers"].items() if v]
     cjk_names = [Path(f).stem for f in env.get("cjk_font_files") or []][:2]
@@ -1110,7 +704,12 @@ def format_compact_stdout(summary: Dict[str, Any]) -> str:
         lines.append("NEXT_STEP: Write apply_edit.py (bc.load_svg/edit_text/set_edge_polarity/save_svg) & run audit_export.py --mode checkpoint --diff-source <orig> --edit-log <log> by Step 6 (DO NOT inspect scripts/*.py!).")
     else:
         st_flag = " --status partial --exception \"...\"" if mode == "PARTIAL_CREATE" else ""
-        lines.append(f"NEXT_STEP: MANDATORY 2-TURN SPLIT (prevents 16K length crash!) -> Turn A: write ONLY a 12-18 line /app/work/plan.txt (ZERO Python code!); Turn B: translate plan.txt 1-to-1 into /app/work/build_figure.py (bc.AutoPathway) & run audit_export.py --run-script /app/work/build_figure.py --mode checkpoint{st_flag} --preview (DO NOT inspect scripts/*.py!).")
+        lines.append(
+            f"NEXT_STEP: Turn A: 12-18L /app/work/plan.txt; Turn B: /app/work/build_figure.py "
+            f"(1 bc.AutoPathway; 2-state >=3-cell: 1 layout='multi_cell' with 6 cells (3 Untreated+3 Treated -> auto 2-row), never 2 SVGs) "
+            f"& audit_export.py --run-script /app/work/build_figure.py --mode checkpoint{st_flag} --preview; "
+            f"inspect preview_inspect.png once (read_image) before --mode final --preview-checked (no scripts/*.py reads)."
+        )
     lines.append(f"SUMMARY_JSON={summary['summary_path']}")
     out = "\n".join(lines)
     if len(out) > STD_STDOUT_LIMIT:
@@ -1119,7 +718,7 @@ def format_compact_stdout(summary: Dict[str, Any]) -> str:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Multi-format biological intake & environment probe (<=20s, <=2500c).")
+    ap = argparse.ArgumentParser(description="Multi-format biological intake & environment probe (<=24s, <=2500c).")
     ap.add_argument("input_dir", type=Path)
     ap.add_argument("work_dir", type=Path)
     ap.add_argument("--ocr", type=str, default="", help="Comma-separated 1-based PDF page numbers for extra OCR.")

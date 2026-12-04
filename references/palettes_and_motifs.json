@@ -1,7 +1,7 @@
 {
   "schema_version": "bio-pathway-palette/v2.0",
   "font_stack": {
-    "latin_first_cjk_fallback": "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'Microsoft YaHei', 'SimHei', sans-serif",
+    "latin_first_cjk_fallback": "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Noto Sans CJK JP', 'Noto Sans SC', 'Droid Sans Fallback', 'Microsoft YaHei', 'SimHei', sans-serif",
     "mono": "'DejaVu Sans Mono', 'Consolas', monospace"
   },
   "typography_px_at_1200w": {
