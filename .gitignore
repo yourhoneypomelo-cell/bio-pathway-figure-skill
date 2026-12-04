@@ -1,0 +1,25 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Local secrets & credentials
+.env
+.env.*
+*.pem
+*.key
+
+# Local runs, build artifacts, traces & scratch
+local_runs/
+build/
+.tmp/
+docs/chats/
+*.jsonl
+result.json
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
