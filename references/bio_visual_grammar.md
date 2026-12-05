@@ -11,9 +11,9 @@ Separate **polarity**, **directness**, and **PTM/LOF** onto independent visual a
 | `activation` | Solid pointed arrow | Positive regulation, stimulation, induction |
 | `inhibition` | Blunt T-bar | Repression, blockade, detoxification |
 | `catalysis` | Open circle / dot | Enzyme action aimed at reaction edge midpoint |
-| `conversion` | Solid reaction head | Stoichiometric substrate-to-product step |
+| `conversion` | Solid reaction head | Stoichiometric substrate-to-product step (never enzyme/gene -> metabolite) |
 | `reversible` | Double-headed arrow | Bidirectional equilibrium or exchange |
-| `binding` | Diamond contact | Non-covalent assembly or receptor engagement |
+| `binding` | Filled circle / dot contact | Non-covalent assembly or receptor engagement |
 | `recruitment` | Open chevron | Relocation of a partner to a motif/scaffold |
 | `translocation` | Solid transport arrow | Movement of an unchanged entity across boundaries |
 | `cleavage` | Split break | Proteolytic or nucleolytic processing |
@@ -26,13 +26,14 @@ Separate **polarity**, **directness**, and **PTM/LOF** onto independent visual a
 
 ## 2. Conversion vs. Reaction-Midpoint Catalysis
 
-1. Draw **substrate -> product** first with `polarity="conversion"`: `eid, _ = c.add_edge("sub", "prod", polarity="conversion")`.
+1. Draw **substrate -> product** first with `polarity="conversion"`: `eid, _ = c.add_edge("sub", "prod", polarity="conversion")`. **Never** draw `enzyme -> metabolite` or `gene -> metabolite` with `polarity="conversion"`.
 2. Anchor the enzyme onto `eid`'s **midpoint** via `c.add_catalysis_to_edge("enz", eid)`. Never draw `substrate -> enzyme -> product`.
 3. Draw sequential irreversible steps (`M1 -> M2 -> M3`) in series with one enzyme per step, not fanned in parallel.
+4. For coupled redox reactions catalyzed by one enzyme (`A -> B` + `C -> D`), attach the enzyme via `add_catalysis_to_edge` to the primary conversion (`A -> B`) and couple the co-reactant via `add_cofactor_arc(eid, "C", "D", side="auto")`.
 
 ## 3. Coupled Cofactor Semi-Loops
 
-Attach stoichiometric cofactors/co-reactants (e.g., `ATP -> ADP`, `NADH -> NAD+`, `Cosubstrate -> Coproduct`) tangent to the reaction midpoint via `add_cofactor_arc(eid, substrate, product, side="auto", radius=26.0)` to keep cofactors visually subordinate to the core backbone.
+Attach stoichiometric cofactors/co-reactants (e.g., `ATP -> ADP`, `NADH -> NAD+`, `Cosubstrate -> Coproduct`) tangent to the reaction midpoint via `add_cofactor_arc(eid, substrate_label, product_label, side="auto", radius=26.0)` (passing label strings, not node IDs; `side="auto"` avoids overlaps) to keep cofactors visually subordinate to the core backbone.
 
 ## 4. Species Nomenclature & Italicization
 
@@ -71,4 +72,4 @@ Preserve exact case across species orthologs. Merge protein synonyms into ONE ca
 ## 8. 60-30-10 Color Restraint & Zero-Crossing Layout
 
 - **60%** white background & light tinted compartments; **30%** muted structural strokes, membranes & resting nodes; **10%** high-contrast regulatory strokes, T-bars (`#B91C1C`), PTMs & quantitative fills.
-- Plan with `bc.layout_grid(...)`, margins `>= 24 px`, and one bottom `add_auto_legend`. Align paired dual-state rows at matching `y` coordinates; use `port_src`/`port_dst`, `curve`, or `via` waypoints to prevent crossings.
+- Plan with `bc.layout_grid(...)`, `bc.distribute_row(...)`, `bc.distribute_col(...)`, `c.place_ring_enzymes(...)`, margins `>= 24 px`, and one bottom `add_auto_legend`. Align paired dual-state rows at matching `y` coordinates; `add_edge` auto-curves around intervening nodes, and `port_src`/`port_dst`, `curve`, or `via` waypoints handle tight custom routes.

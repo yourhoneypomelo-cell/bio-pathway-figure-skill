@@ -19,7 +19,7 @@ _MKS = {
   "inhibition": ("10", "14", "5", "7", "path", "M5,1 L5,13"),
   "catalysis": ("10", "10", "5", "5", "circle", "3.8"),
   "binding": ("10", "10", "5", "5", "circle", "3.6"),
-  "unspecified": ("12", "10", "6", "5", "polygon", "6,1 11,5 6,9 1,5"),
+  "unspecified": None,
   "activation": ("10", "10", "9", "5", "path", "M0,1 L10,5 L0,9 Z"),
 }
 _ln = lambda t: (t.split("}", 1)[1] if "}" in t else t) if isinstance(t, str) else ""
@@ -108,9 +108,9 @@ def set_text(elem, new_text, italic_tokens=None):
     if (elem.text or "").strip(): elem.text = ""
     return elem
   for c in cts: elem.remove(c)
+  if fx and not elem.get("x"): elem.set("x", fx)
+  if fy and not elem.get("y"): elem.set("y", fy)
   if len(lns) == 1:
-    if fx and not elem.get("x"): elem.set("x", fx)
-    if fy and not elem.get("y"): elem.set("y", fy)
     _fit(elem, lns[0], toks) if toks else setattr(elem, "text", lns[0])
     return elem
   elem.text, xa = None, elem.get("x") or fx or "0"
@@ -123,13 +123,14 @@ def set_text(elem, new_text, italic_tokens=None):
 def ensure_marker(root, mid, kind="inhibition", color="#B91C1C"):
   r = _rt(root)
   if (ex := find_by_id(r, mid)) is not None: return ex
+  kl = kind.strip().lower()
+  k = "inhibition" if kl in ("inhibition", "tbar", "blunt", "block", "repress") else ("catalysis" if kl in ("catalysis", "circle", "open_circle") else ("binding" if kl in ("binding", "filled_circle", "dot") else ("unspecified" if kl in ("unspecified", "plain", "none", "headless") else "activation")))
+  if (sp := _MKS[k]) is None: return None
   defs = next((c for c in r if _ln(c.tag) == "defs"), None)
   if defs is None: defs = _ET.Element(_st("defs")); r.insert(0, defs)
-  kl = kind.strip().lower()
-  k = "inhibition" if kl in ("inhibition", "tbar", "blunt", "block", "repress") else ("catalysis" if kl in ("catalysis", "circle", "open_circle") else ("binding" if kl in ("binding", "filled_circle", "dot") else ("unspecified" if kl in ("unspecified", "diamond") else "activation")))
-  mw, mh, rx, ry, ct, geo = _MKS[k]
+  mw, mh, rx, ry, ct, geo = sp
   mk = _ET.SubElement(defs, _st("marker"), id=mid, markerWidth=mw, markerHeight=mh, refX=rx, refY=ry, orient="auto", markerUnits="userSpaceOnUse")
-  ca = {"d": geo, "stroke": color, "stroke-width": "2.6", "stroke-linecap": "round"} if k == "inhibition" else ({"cx": "5", "cy": "5", "r": geo, "fill": "#FFF" if k == "catalysis" else color, **({"stroke": color, "stroke-width": "1.8"} if k == "catalysis" else {})} if ct == "circle" else ({"points": geo, "fill": "#FFF", "stroke": color, "stroke-width": "1.6"} if ct == "polygon" else {"d": geo, "fill": color}))
+  ca = {"d": geo, "stroke": color, "stroke-width": "2.6", "stroke-linecap": "round"} if k == "inhibition" else ({"cx": "5", "cy": "5", "r": geo, "fill": "#FFF" if k == "catalysis" else color, **({"stroke": color, "stroke-width": "1.8"} if k == "catalysis" else {})} if ct == "circle" else {"d": geo, "fill": color})
   _ET.SubElement(mk, _st(ct), **ca)
   return mk
 def set_edge_marker(root, edge_elem, marker_end=None, marker_start=None, stroke=None, dasharray=None):
@@ -139,19 +140,20 @@ def set_edge_marker(root, edge_elem, marker_end=None, marker_start=None, stroke=
   for at, sp in (("marker-end", marker_end), ("marker-start", marker_start)):
     if sp is None: continue
     s = sp.strip()
-    if not s or s.lower() == "none": upd[at] = None; continue
+    if not s or s.lower() in ("none", "unspecified", "plain", "headless"): upd[at] = None; continue
     m = re.match(r"^url\(\s*#([^)\s\"']+)\s*\)$", s)
     mid = m[1] if m else s.lstrip("#"); lo = mid.lower()
-    k = "inhibition" if any(t in lo for t in ("inh", "tbar", "blunt", "block")) else ("catalysis" if any(t in lo for t in ("cat", "circ")) else ("unspecified" if "diam" in lo else ("binding" if "bind" in lo else "activation")))
+    if "unspec" in lo: upd[at] = None; continue
+    k = "inhibition" if any(t in lo for t in ("inh", "tbar", "blunt", "block")) else ("catalysis" if any(t in lo for t in ("cat", "circ")) else ("binding" if "bind" in lo else "activation"))
     ensure_marker(r, mid, k, col or ("#B91C1C" if k == "inhibition" else "#1E293B"))
     upd[at] = f"url(#{mid})"
   return set_attr(edge_elem, **upd)
-def add_ptm_badge(root, parent, bid, text, x, y, w=None, h=20.0, fill="#FEF3C7", stroke="#D97706", text_color="#92400E", avoid_borders=None, font_size=10.5):
+def add_ptm_badge(root, parent, bid, text, x, y, w=None, h=22.0, fill="#FEF3C7", stroke="#D97706", text_color="#92400E", avoid_borders=None, font_size=10.5):
   r = _rt(root); remove_by_id(r, bid)
   tw = sum(1.02 if ord(c) > 0x2E7F else (0.72 if c.isupper() else (0.36 if c in "ilI1.,:;|! " else 0.58)) for c in text) * font_size
-  bw, bh, cx, cy = (max(28.0, round(tw + 14.0, 1)) if w is None else float(w)), float(h), float(x), float(y)
+  bw, bh, cx, cy = (max(28.0, round(tw + 16.0, 1)) if w is None else float(w)), float(h), float(x), float(y)
   ys = [float(b["y"] if isinstance(b, dict) else (b[0] if isinstance(b, (tuple, list)) else b)) for b in (avoid_borders or ())]
-  req = bh / 2 + 10.0
+  req = bh / 2 + 16.0
   if ys and not all(abs(cy - by) >= req - 1e-6 for by in ys):
     pts = re.split(r"[\s,]+", (r.get("viewBox") or "").strip())
     vb = (float(pts[1]), float(pts[1]) + float(pts[3])) if len(pts) == 4 and pts[0] else None

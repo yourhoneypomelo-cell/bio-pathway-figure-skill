@@ -8,7 +8,7 @@ Never redraw an existing diagram from scratch. Patch only requested targets via 
 
 ```python
 import sys
-sys.path.insert(0, "/skills/weekly-skill/scripts")
+sys.path.insert(0, "<SKILL_DIR>/scripts")
 import _svg_edit as se
 
 orig = "/input/existing.svg"
@@ -20,27 +20,33 @@ se.add_ptm_badge(root, edge.getparent(), "ptm-s42", "P (Ser42)", 260, 310, avoid
 se.save_svg_and_diff(tree, orig, "work/edited.svg", "work/edit_record.json", ["Renamed lbl-beta; T-bar + Ser42"])
 ```
 
-Run checkpoint with `--diff-source /input/existing.svg`:
+Run checkpoint with `--diff-source /input/existing.svg`, inspect `work/preview_inspect.png` once, then run `SEAL_CMD` (`--mode final --preview-checked`):
 
 ```bash
-python -B /skills/weekly-skill/scripts/audit_export.py --mode checkpoint --run-script work/apply_edit.py \
+python -B <SKILL_DIR>/scripts/audit_export.py --mode checkpoint --run-script work/apply_edit.py \
   --svg work/edited.svg --diff-source /input/existing.svg --intake work/intake_summary.json --out-dir /app/output
+# After visually inspecting work/preview_inspect.png, copy-paste SEAL_CMD printed by stdout:
+python -B <SKILL_DIR>/scripts/audit_export.py --mode final --svg /app/output/edited.svg \
+  --diff-source /input/existing.svg --intake work/intake_summary.json --out-dir /app/output --preview-checked
 ```
 
 ## B. Honest `partial` (Conflict + Missing Supplement)
 
 If draft prose states `Gene-G` is `+2.2`, `quant.csv` reports `-1.80`, and `ptm_supp.xlsx` is missing:
 
-1. Color `Gene-G` from `quant.csv` (`-1.80`), set `conflict=True`, and place an on-canvas callout:
+1. Color `Gene-G` from `quant.csv` (`-1.80`), set `conflict=True`, and disclose the biological/data conflict on canvas (keep raw filenames and pipeline notes in `result.json` `exceptions`, never on the SVG):
 
 ```python
 c.add_conflict_callout(
     40, 720, 540,
-    ["Gene-G conflict: CSV -1.80 vs text +2.2 (mapped CSV).", "Missing ptm_supp.xlsx; PTM intensities omitted."],
+    [
+        "Gene-G discordance: primary table −1.80 vs draft text +2.20 (primary table mapped).",
+        "Supplementary phosphoproteomics dataset unavailable; PTM intensities omitted.",
+    ],
 )
 ```
 
-2. Pass `--extra-json work/extra.json`:
+2. Write `work/extra.json` with structured exceptions:
 
 ```json
 {
@@ -52,12 +58,24 @@ c.add_conflict_callout(
 }
 ```
 
+3. Run checkpoint passing **both** `--status partial` and `--extra-json work/extra.json`, inspect `work/preview_inspect.png`, and seal:
+
+```bash
+python -B <SKILL_DIR>/scripts/audit_export.py --mode checkpoint --run-script work/build_figure.py \
+  --svg work/fig.svg --manifest work/manifest.json --intake work/intake_summary.json \
+  --status partial --extra-json work/extra.json --out-dir /app/output
+# Inspect work/preview_inspect.png once, then run SEAL_CMD (<1s):
+python -B <SKILL_DIR>/scripts/audit_export.py --mode final --svg /app/output/fig.svg \
+  --manifest work/manifest.json --intake work/intake_summary.json \
+  --status partial --extra-json work/extra.json --out-dir /app/output --preview-checked
+```
+
 ## C. Honest `blocked` (Corrupt / Missing Primary Inputs)
 
 When the primary PDF is truncated/unreadable and no valid source data exist:
 
 ```bash
-python -B /skills/weekly-skill/scripts/audit_export.py --mode blocked \
+python -B <SKILL_DIR>/scripts/audit_export.py --mode blocked \
   --intake work/intake_summary.json --out-dir /app/output \
   --decision "Stopped without fabricating a figure due to unreadable primary sources."
 ```

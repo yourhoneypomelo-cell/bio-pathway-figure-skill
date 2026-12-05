@@ -124,7 +124,7 @@ def _stamp(p):
 
 def _html(txt, vw, vh):
     b = re.sub(r"^\s*<\?xml[^>]*\?>\s*", "", txt.lstrip("\ufeff"))
-    return f"<!doctype html><html><head><meta charset='utf-8'><style>@page{{size:{vw*.75:.2f}pt {vh*.75:.2f}pt;margin:0;}}html,body{{margin:0;padding:0;width:{vw}px;height:{vh}px;background:#fff;overflow:hidden;}}body>svg{{display:block;width:{vw}px;height:{vh}px;}}</style></head><body>{b}</body></html>"
+    return f"<!doctype html><html><head><meta charset='utf-8'><style>@page{{size:{vw*.75:.2f}pt {vh*.75+.5:.2f}pt;margin:0;}}html,body{{margin:0;padding:0;width:{vw}px;height:{vh}px;background:#fff;overflow:hidden;}}body>svg{{display:block;width:{vw}px;height:{vh}px;}}</style></head><body>{b}</body></html>"
 
 
 def _res(t, be, w, h, vw, vh, sc, pp, dp, psz, dom=None):
@@ -150,11 +150,12 @@ def _t1_pw(jobs, to):
     from playwright.sync_api import sync_playwright
     la = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--font-render-hinting=none"]
     tms, out = int(max(5.0, to) * 1000), {}
+    ltms = min(15000, tms)
     with _tmp("bpw_") as td, sync_playwright() as pw:
-        try: br = pw.chromium.launch(headless=True, args=la, timeout=tms)
+        try: br = pw.chromium.launch(headless=True, args=la, timeout=ltms)
         except Exception:
             if not (exe := find_playwright_browser() or find_system_browser()): raise
-            br = pw.chromium.launch(headless=True, executable_path=exe, args=la, timeout=tms)
+            br = pw.chromium.launch(headless=True, executable_path=exe, args=la, timeout=ltms)
         try:
             for i, j in enumerate(jobs):
                 st = Path(j["svg_path"]).read_text("utf-8", "replace"); w, h = parse_svg_dimensions(st)
@@ -186,7 +187,8 @@ def _t1_pw(jobs, to):
 def _t2_cli(sp, pp, dp, sc, to):
     if not (exe := find_system_browser()): raise RuntimeError("no browser CLI")
     st = sp.read_text("utf-8", "replace"); w, h = parse_svg_dimensions(st); vw, vh, dpr = _vp_dpr(w, h, sc)
-    ds, pl = f"{dpr:.3f}".rstrip("0").rstrip("."), _PLEG.get(exe, "headless" in Path(exe).name.lower())
+    dleg = ("headless" in Path(exe).name.lower()) or (sys.platform.startswith("linux") and not os.environ.get("DISPLAY"))
+    ds, pl = f"{dpr:.3f}".rstrip("0").rstrip("."), _PLEG.get(exe, dleg)
     with _tmp("bcli_") as td:
         hp = td / "f.html"; hp.write_text(_html(st, vw, vh), "utf-8"); uri = hp.resolve().as_uri()
         def _exp(kd, op, fm, fl):
@@ -234,21 +236,26 @@ def _t4_rsvg(sp, pp, dp, sc, to):
     es = min(max(0.5, sc), MAX_FB / max(w, h, 1.0))
     dim = ["-w", str(max(16, min(MAX_FB, round(w * es))))] if w >= h else ["-h", str(max(16, min(MAX_FB, round(h * es))))]
     psz = _run_exp([rs, "-f", "png", "-b", "white", *dim, "-o", str(pp), str(sp)], pp, "png", to, tag="rsvg") if pp else None
-    if dp: _run_exp([rs, "-f", "pdf", "-b", "white", "-o", str(dp), str(sp)], dp, "pdf", to, tag="rsvg")
+    if dp: _run_exp([rs, "-f", "pdf", "-d", "96", "-p", "96", "-b", "white", "-o", str(dp), str(sp)], dp, "pdf", to, tag="rsvg")
     return _res(4, "rsvg_convert", w, h, math.ceil(w), math.ceil(h), round(es, 3), pp, dp, psz)
 
 
+_CAIRO_SC = (
+    "import sys,cairosvg;from pathlib import Path\n"
+    "sp,op,kd,es=sys.argv[1],sys.argv[2],sys.argv[3],float(sys.argv[4])\n"
+    "raw=Path(sp).read_bytes();fn=cairosvg.svg2png if kd=='png' else cairosvg.svg2pdf;kw={'scale':es} if kd=='png' else {}\n"
+    "try: fn(bytestring=raw,write_to=op,background_color='white',**kw)\n"
+    "except TypeError: fn(bytestring=raw,write_to=op,**kw)\n"
+)
+
+
 def _t5_cairo(sp, pp, dp, sc, to):
-    import cairosvg  # type: ignore
-    raw = sp.read_bytes(); w, h = parse_svg_dimensions(raw.decode("utf-8", "replace"))
+    w, h = parse_svg_dimensions(sp.read_text("utf-8", "replace"))
     es, psz = round(min(max(0.5, sc), MAX_FB / max(w, h, 1.0)), 3), None
-    for out, kd, fn, kw in ((pp, "png", cairosvg.svg2png, {"scale": es}), (dp, "pdf", cairosvg.svg2pdf, {})):
+    for out, kd in ((pp, "png"), (dp, "pdf")):
         if not out: continue
-        out.parent.mkdir(parents=True, exist_ok=True)
-        try: fn(bytestring=raw, write_to=str(out), background_color="white", **kw)
-        except TypeError: fn(bytestring=raw, write_to=str(out), **kw)
-        if not _ok(out, kd): raise RuntimeError(f"cairosvg {kd} failed")
-        if kd == "png": psz = _stamp(out)
+        r = _run_exp([sys.executable, "-B", "-c", _CAIRO_SC, str(sp), str(out), kd, str(es)], out, kd, to, tag="cairosvg")
+        if kd == "png": psz = r
     return _res(5, "cairosvg", w, h, math.ceil(w), math.ceil(h), es, pp, dp, psz)
 
 
@@ -298,11 +305,14 @@ def export_pdf_from_svg_or_png(svg_path, pdf_path, png_path=None, timeout_s=DEFA
 
 def probe_backends():
     """Probe available rendering tiers and helper binaries."""
-    import importlib.util as _iu
+    import importlib, importlib.util as _iu
     def _has(m):
         try: return _iu.find_spec(m) is not None
         except Exception: return False
-    pw, cairo, pwe, sb, ink, rs, dis = _has("playwright"), _has("cairosvg"), find_playwright_browser(), find_system_browser(), shutil.which("inkscape"), shutil.which("rsvg-convert"), _dis()
+    def _imp_ok(m):
+        try: importlib.import_module(m); return True
+        except Exception: return False
+    pw, cairo, pwe, sb, ink, rs, dis = _has("playwright"), _imp_ok("cairosvg"), find_playwright_browser(), find_system_browser(), shutil.which("inkscape"), shutil.which("rsvg-convert"), _dis()
     av = [{"tier": t, "name": n} for t, n, ok in ((1, "playwright", pw and bool(pwe or sb)), (2, "browser_cli", bool(sb)), (3, "inkscape", bool(ink)), (4, "rsvg", bool(rs)), (5, "cairosvg", cairo)) if ok and not (dis & {"all", n})]
     return {"playwright_pkg": pw, "playwright_browser": pwe, "browser_cli": sb, "inkscape": ink, "rsvg_convert": rs, "cairosvg": cairo, "pil": Image is not None, "pymupdf": fitz is not None, "pdftoppm": shutil.which("pdftoppm"), "pdffonts": shutil.which("pdffonts"), "disabled_env": sorted(dis), "available_tiers": av, "best_tier": av[0]["tier"] if av else 6}
 

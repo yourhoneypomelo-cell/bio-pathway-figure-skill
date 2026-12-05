@@ -16,7 +16,7 @@ Regulator-N,NA,Cytosol
 ## 2. Intake
 
 ```bash
-python -B /skills/weekly-skill/scripts/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
+python -B <SKILL_DIR>/scripts/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
 ```
 
 Read `work/intake_summary.json`, `/input/case.json`, `/input/task.md`, and `/input/artifacts/figure-workorder.json`.
@@ -25,7 +25,7 @@ Read `work/intake_summary.json`, `/input/case.json`, `/input/task.md`, and `/inp
 
 ```python
 import csv, sys
-sys.path.insert(0, "/skills/weekly-skill/scripts")
+sys.path.insert(0, "<SKILL_DIR>/scripts")
 import bio_canvas as bc
 
 q = {}
@@ -64,10 +64,10 @@ c.save("work/fig.svg", manifest_path="work/manifest.json")
 ## 4. Checkpoint, Visual Inspect & Seal
 
 ```bash
-python -B /skills/weekly-skill/scripts/audit_export.py --mode checkpoint --run-script work/build_figure.py \
+python -B <SKILL_DIR>/scripts/audit_export.py --mode checkpoint --run-script work/build_figure.py \
   --svg work/fig.svg --manifest work/manifest.json --intake work/intake_summary.json --out-dir /app/output
 # Inspect work/preview_inspect.png (confirm zero overlaps & NA hatch on Regulator-N), then seal:
-python -B /skills/weekly-skill/scripts/audit_export.py --mode final --svg work/fig.svg \
+python -B <SKILL_DIR>/scripts/audit_export.py --mode final --svg work/fig.svg \
   --manifest work/manifest.json --intake work/intake_summary.json --out-dir /app/output --preview-checked
 ```
 
