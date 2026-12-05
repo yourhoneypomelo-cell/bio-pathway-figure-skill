@@ -1,45 +1,54 @@
-# Bio-Pathway Figure Skill (`v5.4`)
+# Bio-Pathway Figure Skill (`v6.0`)
 
 A reusable agent skill for constructing and surgically editing publication-grade biological pathway diagrams, quantitative composites, and editable vector outputs from papers, tables, third-party SVGs, and `.drawio` XML files.
 
-## What's New in `v5.4`
+## What's New in `v6.0`
 
-- **Geometric compartment auto-inference & provenance verification:** Omitting `compartment=` automatically infers the enclosing organelle, cell, compartment, or membrane; entity and edge `source_ref` provenance (or `Canvas(..., default_source_ref=...)`) is tracked and verified against CSV/PDF inputs.
-- **4-channel quantitative encoding:** Orthogonal data mapping across zero-centered `RdBu_r` color (`log2fc`), node size / edge stroke width (`weight`), statistical significance badges (`significance`), and explicit `NA` diagonal hatch (`is_na=True`).
-- **Standalone `.drawio` vector preview & true `.drawio` diff:** Standalone `.drawio` diagrams auto-render vector SVG->PNG/PDF previews via `audit_export.py`, while `--edited-drawio` (or auto-detected edited `.drawio` in `/app/output/`) emits exact cell-level `diff_source_proof`.
-- **`resources.yaml` awareness:** Multi-format `intake.py` incorporates `resources.yaml` metadata alongside `case.json`, `task.md`, `figure-workorder.json`, 15-30p PDFs, and multi-tab merged-header `.xlsx` workbooks.
-- **Non-blocking `--mode final` & persisted `--status partial`:** `<1s` fast-seal (`SEAL_CMD`) locks outputs cleanly without stalling on advisory warnings, preserves `--status partial` across checkpoint/polish/final runs, and emits explicit `[FINAL_LOCKED_STOP_NOW]` stop signals.
+- **Publication-grade sleek typography & visual precision (`1400x900` default canvas):** Crisp *Nature Reviews*-style font hierarchy, WCAG/APCA-calibrated text contrast on zero-centered `RdBu_r` fills, collision-free deferred membrane labels, proper vertical transmembrane (`orientation="v"`) receptor geometry, frameless nested charts, and calm obstacle-only curve routing.
+- **Compact declarative batch helpers & crash-proof ergonomics:** `add_nodes(specs)` and `add_edges(specs)` reduce dense pathway scripts by ~40% while defensive guards normalize edge-tuple arguments, 2/3-tuple domain sites, and non-coordinate `via` inputs cleanly.
+- **3-call checkpoint -> polish -> fast-seal state machine (`DEF_ATT=3`):** Separating `checkpoint` v1, optional `<=1` visual polish, and `<1s` `--mode final --preview-checked` fast-seal guarantees multimodal preview verification, accurate `before -> after` `repair_delta` tracking, automatic `conflict_notes` mirroring into `exceptions`/`uncertainty`/`human_confirmation_items`, and edit-mode per-element `source_ref` provenance.
+- **1-command synthetic self-verification (`scripts/self_check.py`):** Zero-config reproducible verifier testing Create + Quant, SVG Edit, `.drawio` Edit, Partial persistence, Blocked fail-closed handling, and `SKILL.md` hygiene in an isolated temporary directory.
 
 ## Purpose
 
 - **Source-grounded honesty:** Every entity, PTM, compartment, polarity, and value comes from `/input/`. Contradictions and missing auxiliary tables are disclosed on canvas and in `exceptions`; corrupt or absent primary inputs exit cleanly as `blocked`.
-- **Compact Python layouts:** Short builder scripts (~80-160 lines) compose compartments, bilayers, cells, organelles, metabolic rings (`add_cycle_nodes` + `place_ring_enzymes`), domain bars, evenly spaced rows/columns (`distribute_row`/`distribute_col`), and embedded `matplotlib` plots without fragile raw SVG XML strings.
+- **Compact Python layouts:** Short builder scripts (~70-130 lines) compose compartments, bilayers, cells, organelles, metabolic rings (`add_cycle_nodes` + `place_ring_enzymes`), domain bars, evenly spaced rows/columns (`distribute_row`/`distribute_col`), declarative node/edge batches (`add_nodes`/`add_edges`), and embedded `matplotlib` plots without fragile raw SVG XML strings.
 - **Orthogonal visual grammar:** Polarity, directness, and PTM/LOF overlays occupy separate channels; enzymes catalyze substrate-to-product conversion midpoints, and cofactors couple via tangent arcs (including 1-sided half-arcs).
 - **Source-preserving edits:** Existing `.svg` and `.drawio` diagrams are patched in place, keeping untouched IDs, coordinates, XML comments, namespaces, CDATA/Illustrator CSS, affine transforms, and styles intact.
+
+## Method & Engineering Boundaries
+
+| Mechanism | What This Skill Handles Cleanly | Honest Engineering Boundary |
+| --- | --- | --- |
+| **3-Axis Biological Grammar + Midpoint Catalysis** | Separates polarity (marker + color), directness (solid/dashed/dotted), and PTM/LOF overlays; connects enzymes to conversion edge midpoints (`add_catalysis_to_edge`) and cofactors via tangent arcs (`add_cofactor_arc`) instead of anti-pattern `substrate -> enzyme -> product` chains. | Built for 2D mechanistic pathways, metabolic cycles, domain bars, cell-cell schematics, and chart insets; **does not** render 3D atomic structures, protein ribbons, or molecular surfaces. |
+| **4-Channel Quantitative Encoding & Table Fidelity** | Maps numeric tables to zero-centered `RdBu_r` (`log2fc`), node scale / edge width (`weight`/`size_scale`), and explicit diagonal hatch (`is_na=True`, never imputed to `0`), cross-checking mapped values against parsed CSV/XLSX tables (`TABLE_VALUE_MISMATCH`) and mirroring on-canvas `add_conflict_callout` items into `exceptions`/`uncertainty`/`human_confirmation_items`. | Quantitative fidelity requires machine-readable tables (`.csv`/`.tsv`/`.xlsx`) or explicit numeric prose; quantitative values embedded only inside low-resolution raster plots cannot be reliably digitized without source data. |
+| **Geometric Compartment Inference & Dual-Format Surgical Editing** | Auto-infers `compartment` from enclosing organelle/cell/compartment/membrane geometry; patches existing `.svg` (CSS/CDATA/matrix) and `.drawio` (plain/compressed `mxGraphModel`) in place with element/cell-level `diff_source_proof` and per-element `source_ref` stamping. | Scanned or flattened raster figures (`.png`/`.jpg`/scanned `.pdf`) cannot be edited as native vectors; OCR accuracy on scanned pages depends on scan DPI and installed Tesseract language packs, and illegible text is flagged rather than guessed. |
+| **Closed-Loop DOM + Pixel + PDF + Edit-Probe Verification** | Audits rendered DOM `getBoundingClientRect()` (clipping, text overlaps, edge crossings, contrast), raster ink/DPI, 1-page PDF text recall & roundtrip visual fidelity, and single-character `edit_probe` mutation stability across a 5-tier renderer cascade. | Selectable CJK glyphs in vector PDF require an installed host CJK font; if all 5 vector/headless render backends are unavailable in a locked-down sandbox, the pipeline degrades transparently to Tier-6 honest `partial` rather than fabricating PNG/PDF parity. Corrupt or missing primary inputs fail closed as `blocked`. |
 
 ## Architecture
 
 ```text
 bio-pathway-figure/
-├── SKILL.md                           # Agent workflow & inline v5.4 API quick-card
-├── README.md                          # Overview, setup, CLI reference & self-check
+├── SKILL.md                           # Agent workflow, draft-fast discipline & inline v6.0 API quick-card
+├── README.md                          # Overview, method boundaries, setup, CLI reference & compatibility
 ├── GITHUB_URL.txt                     # Canonical repository URL
 ├── scripts/
 │   ├── intake.py                      # PDF (text/pages/OCR), CSV/XLSX, DOCX/PPTX, resources.yaml, SVG, draw.io
-│   ├── bio_canvas.py                  # Explicit 2D biological SVG canvas, auto-compartments & 4-channel encoding
+│   ├── bio_canvas.py                  # Explicit 2D biological SVG canvas, batch helpers & 4-channel encoding
 │   ├── _svg_edit.py                   # Surgical SVG & draw.io XML editor + diff log
 │   ├── _render_backends.py            # 5-tier SVG->PNG/PDF renderer cascade + Tier-6 partial
-│   └── audit_export.py                # Build, audit, .drawio vector preview, render cascade & atomic seal
+│   ├── audit_export.py                # Build, audit, .drawio vector preview, render cascade & atomic seal
+│   └── self_check.py                  # 1-command zero-config synthetic 6-scenario verification suite
 ├── references/
 │   ├── palettes_and_motifs.json       # Okabe-Ito tokens, 9-stop RdBu_r, font stacks
 │   ├── bio_visual_grammar.md          # Visual grammar & species nomenclature
 │   └── layout_recipes.md              # 6 runnable Python recipes across topologies
 └── examples/
-    ├── create_and_quant_example.md    # Synthetic create + quantitative walkthrough
+    ├── create_and_quant_example.md    # Synthetic create + quantitative walkthrough & expected JSON schemas
     └── edit_and_partial_example.md    # Synthetic edit, partial & blocked walkthrough
 ```
 
-Walkthroughs: see [examples/create_and_quant_example.md](examples/create_and_quant_example.md) (create + `log2FC`/`NA` mapping + `source_ref` provenance) and [examples/edit_and_partial_example.md](examples/edit_and_partial_example.md) (surgical `.svg`/`.drawio` edit, honest `partial`, and `blocked`).
+Walkthroughs: see [examples/create_and_quant_example.md](examples/create_and_quant_example.md) (create + `log2FC`/`NA` mapping + `source_ref` provenance + synthetic output schemas) and [examples/edit_and_partial_example.md](examples/edit_and_partial_example.md) (surgical `.svg`/`.drawio` edit, honest `partial`, and `blocked`).
 
 ## Installation & Dependencies
 
@@ -61,15 +70,19 @@ python -m playwright install chromium
 
 ## Self-Check / Verification
 
-Run this 3-line check from the skill root (e.g., `/skills/weekly-skill` or local checkout) to verify intake, provenance-tagged vector synthesis, audit, and export end-to-end:
+Run the built-in 1-command synthetic verification suite from the skill root (uses only stdlib + local `scripts/` inside an auto-cleaned temporary directory, zero domain hardcoding):
 
 ```bash
-mkdir -p /tmp/bio_check/in /tmp/bio_check/out && printf "entity,log2FC\nKinase-K,2.1\nRegulator-N,NA\n" > /tmp/bio_check/in/quant.csv
-python -B scripts/intake.py --input-dir /tmp/bio_check/in --out /tmp/bio_check/work/intake_summary.json
-python -B -c "import sys; sys.path.insert(0,'scripts'); import bio_canvas as bc; c=bc.Canvas(title='Self-Check',default_source_ref='quant.csv'); c.add_node('a','Kinase-K',300,260,kind='kinase',log2fc=2.1,source_ref='quant.csv'); c.add_node('b','Regulator-N',580,260,is_na=True,source_ref='quant.csv'); c.add_edge('a','b',source_ref='quant.csv'); c.add_auto_legend(); c.save('/tmp/bio_check/work/fig.svg','/tmp/bio_check/work/manifest.json')" && python -B scripts/audit_export.py --mode final --svg /tmp/bio_check/work/fig.svg --manifest /tmp/bio_check/work/manifest.json --intake /tmp/bio_check/work/intake_summary.json --work /tmp/bio_check/work --out-dir /tmp/bio_check/out --preview-checked
+python -B scripts/self_check.py
 ```
 
-Expected outputs: exit code `0`, stdout ending in `[VERIFIED_OUTPUTS]` + `[FINAL_LOCKED_STOP_NOW]`, and `/tmp/bio_check/out/` containing `fig.svg`, `fig.png`, `fig.pdf` (when a Tier 1-5 renderer is available; otherwise honest `status: "partial"`), `edit_record.json`, and `result.json` with `defect_score: 0`.
+The verifier executes 6 isolated synthetic checks and prints a pass/fail summary table:
+1. **Create + Quant:** `Canvas(1400, 900)`, `add_nodes`/`add_edges`, vertical `add_receptor(orientation="v")`, `add_diverging_bar_panel`, `add_conflict_callout`, `checkpoint -> final --preview-checked` (`status == "complete"`, `multimodal_preview_checked == True`, 7 root keys, 100% `source_ref`, mirrored `conflict_notes`).
+2. **Edit SVG:** Surgical `_svg_edit` patch + `save_svg_and_diff` + `audit_export` (`conserved_elements > 0`, edit-mode `source_ref` stamped).
+3. **Edit `.drawio`:** Synthetic `mxGraphModel` cell patch + `audit_export` (vector SVG preview rendered, cell-level `diff_source_proof`).
+4. **Partial Status:** `--status partial` persisted cleanly across `--mode final --preview-checked`.
+5. **Blocked Status:** `--mode blocked` emits clean `content_map` with zero host temp-path leaks.
+6. **Preflight Hygiene:** Verifies `SKILL.md` byte cap (`<= 7,680 B`), pure-ASCII frontmatter description (`<= 460` chars), Quick-Card line cap (`<= 42` lines), and LF-only UTF-8 endings.
 
 ## Quickstart
 
@@ -79,11 +92,11 @@ Commands below use the standard container path `/skills/weekly-skill/scripts` (s
 # 1. Scan source inputs & render key PDF pages
 python -B /skills/weekly-skill/scripts/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
 
-# 2. Build, audit & export checkpoint (+ work/preview_inspect.png)
+# 2. Build, audit & export v1 checkpoint (+ work/preview_inspect.png)
 python -B /skills/weekly-skill/scripts/audit_export.py --mode checkpoint --run-script work/build_figure.py \
   --svg work/fig.svg --manifest work/manifest.json --intake work/intake_summary.json --out-dir /app/output
 
-# 3. Inspect work/preview_inspect.png once; optionally run POLISH_CMD/REPAIR_CMD (--mode fast), then copy-paste SEAL_CMD (<1s)
+# 3. Inspect work/preview_inspect.png; optionally run <=1 surgical polish (POLISH_CMD/REPAIR_CMD), then ALWAYS run SEAL_CMD (<1s)
 python -B /skills/weekly-skill/scripts/audit_export.py --mode final --svg /app/output/fig.svg \
   --manifest work/manifest.json --intake work/intake_summary.json --out-dir /app/output --preview-checked
 
@@ -97,15 +110,23 @@ python -B /skills/weekly-skill/scripts/audit_export.py --mode blocked --intake w
 - **`audit_export.py`:**
   - Core: `--mode {checkpoint,fast,final,blocked}` (required), `--svg PATH`, `--work PATH` (default `work`), `--out-dir PATH` (default `/app/output`), `--run-script PATH`, `--stem NAME`, `--manifest PATH`, `--intake PATH`, `--diff-source PATH`, `--edited-drawio PATH`, `--edit-log PATH`.
   - Contract & provenance: `--case-json PATH`, `--case-id ID`, `--status {complete,partial,blocked}`, `--extra-json PATH_OR_JSON`, repeatable `--exception TEXT`, `--uncertainty TEXT`, `--confirm-item TEXT`, `--decision TEXT`.
-  - Iteration & preview: `--max-attempts N` (default `2`), `--preview`, `--preview-checked`.
+  - Iteration & preview: `--max-attempts N` (default `3`), `--preview`, `--preview-checked`.
   - Exit codes: `0` = completed/sealed (including clean `--mode blocked` emission); `2` = missing `--svg` or `--run-script` file; non-zero = propagated exit code when `--run-script` fails.
 
 ## Output Contract
 
 - **Editable source:** Primary `.svg` (and `.drawio` for draw.io edits) with named `<g>` layers and real selectable `<text>`.
 - **Exports:** 300 DPI `.png`, 1-page vector `.pdf` (selectable text; also auto-rendered for standalone `.drawio`), and `work/preview_inspect.png`.
-- **`edit_record.json`:** Design decisions, XML/cell-level diffs (`diff_source_proof`), conserved vs. modified IDs.
-- **`result.json`:** Root keys strictly matching `case.json` `output_contract` (`case_id`, `status`, `editable_source`, `export_artifact`, `content_map`, `compliance_checks`, `exceptions`). Status is `complete`, `partial` (missing auxiliary source, unresolved conflict, or fallback renderer — persisted across fast-seal), or `blocked` (primary sources missing/corrupt; zero fabricated figures).
+- **`edit_record.json`:** Design decisions, structured operations, XML/cell-level diffs (`diff_source_proof`), `edit_probe`, and before/after `repair_delta`.
+- **`result.json`:** Root keys strictly matching `case.json` `output_contract` (`case_id`, `status`, `editable_source`, `export_artifact`, `content_map`, `compliance_checks`, `exceptions`). Status is `complete`, `partial` (missing auxiliary source, unresolved conflict, or fallback renderer -- persisted across fast-seal), or `blocked` (primary sources missing/corrupt; zero fabricated figures).
+
+## Maintenance & Schema Compatibility
+
+- **`result.json` 7-key + runtime extra-key forwarding:** Emits the canonical 7-key root contract by default (`case_id`, `status`, `editable_source`, `export_artifact`, `content_map`, `compliance_checks`, `exceptions`) and dynamically forwards any additional root keys declared in a case's `output_contract` (e.g., `edit_record`, `change_records`, `sources`, `uncertainty`, `organizer_supplied_scope`, `additional_figures`) without breaking downstream parsers.
+- **`edit_record.json` & manifest schema stability:** Preserves backward-compatible schema fields (`schema_version`, `case_id`, `version`, `timestamp_utc`, `mode`, `operations`, `design_decisions`, `iteration_history`, `diff_source_proof`, `edit_probe`, `repair_delta`) and automatically ingests both dict and list edit logs (`save_svg_and_diff`, `edit_drawio`, or custom JSON lists).
+- **Linux / Windows cross-backend stability:** Enforces UTF-8 LF-only serialization (`newline="\n"`), `python -B` (no `__pycache__` clutter), writable temporary `MPLCONFIGDIR`, relative-path `SEAL_CMD` emission when under `cwd`, and deterministic fallback across all 5 rendering tiers plus stdlib XML/XLSX readers.
+- **Clean-room zero-domain-hardcoding contract:** Contains zero hardcoded gene, protein, disease, or pathway lookup tables; all biological identifiers, directions, compartments, and quantitative values are parsed exclusively from caller-supplied `/input/` artifacts.
+- **Versioning & regression checks:** Semantic versioning (`v6.0`); validate any local modification by running `python -B scripts/self_check.py`.
 
 ## 6-Topology Real-Paper Recipe Matrix
 
@@ -118,28 +139,20 @@ See [references/layout_recipes.md](references/layout_recipes.md) for runnable Py
 | 3 | [Dual-State Aligned Multi-Cell Comparison](references/layout_recipes.md#3-dual-state-aligned-multi-cell-comparison) | `layout_grid`, `add_panel`, `add_cell`, `add_receptor(orientation="v")` | Baseline vs. perturbation/blockade across interacting sender and effector cells |
 | 4 | [Multi-Panel Quantitative Composite (`A/B/C/D`)](references/layout_recipes.md#4-4-panel-abcd-composite-domain-bar--matplotlib--callout) | `add_domain_bar`, `add_diverging_bar_panel`, `add_matplotlib_panel`, `add_conflict_callout` | Domain architecture bars, regulatory motifs, enrichment bars, dose-response plots, and conflict notes |
 | 5 | [Surgical `.svg` & `.drawio` Edit](references/layout_recipes.md#5-surgical-svg--drawio-edit) | `_svg_edit.load_svg`, `set_text`, `set_edge_marker`, `add_ptm_badge`, `edit_drawio` | Source-preserving text, edge polarity, CSS/matrix style, and PTM badge patches with XML/cell diffs |
-| 6 | [Source-Data Grouped Assay Chart](references/layout_recipes.md#6-real-source-data-csv--xlsx-grouped-bar-chart) | `work/intake/tables/*.json` / `csv.DictReader`, `matplotlib` (`figsize=(ew/96, eh/96)`), `add_matplotlib_panel` | English or bilingual grouped mean ± SEM bar charts with significance brackets from tabular source data |
+| 6 | [Source-Data Grouped Assay Chart](references/layout_recipes.md#6-real-source-data-csv--xlsx-grouped-bar-chart) | `work/intake/tables/*.json` / `csv.DictReader`, `matplotlib` (`figsize=(ew/96, eh/96)`), `add_matplotlib_panel` | English or bilingual grouped mean +/- SEM bar charts with significance brackets from tabular source data |
 
 ## Supported Formats
 
 | Role | Formats | Notes |
 | --- | --- | --- |
-| Input | `.pdf` | 15-30p text/section triage, page PNG rendering, optional Tesseract OCR |
+| Input | `.pdf` | 15-30p text/section triage, automatic page PNG rendering (including 1-2p supplements), optional Tesseract OCR |
 | Input | `.md`, `.txt`, `.json`, `.yaml` | Narratives, contracts, `figure-workorder.json`, `resources.yaml` |
 | Input | `.docx`, `.pptx` | Word paragraphs/tables/headers/footnotes & slide text/notes (+ optional LibreOffice slide PNGs) |
 | Input | `.csv`, `.tsv`, `.xlsx` | Multi-tab/merged-header quantitative overlays, error bars, explicit `NA` |
 | Input | `.svg`, `.drawio` | Plain/Illustrator CSS+matrix SVG & plain/compressed `mxfile` XML, in-place DOM patching & cell-level diff |
 | Output | `.svg`, `.drawio`, `.png`, `.pdf` | Editable source + 300 DPI PNG + 1-page vector PDF (including standalone `.drawio` vector preview) |
-| Output | `edit_record.json`, `result.json` | Provenance (`source_ref`), compliance checks, and structured exceptions |
-
-## Limitations & Honest Failure Modes
-
-- **2D schematic scope:** Built for mechanistic schematics, rings, domain bars, timelines, and chart insets—not atomic 3D molecular surfaces.
-- **Degraded scans:** OCR quality depends on scan DPI and installed Tesseract language packs; illegible text is flagged rather than guessed.
-- **Locked-down sandboxes:** If all vector renderers are missing, the pipeline refuses to fake PNG/PDF parity and reports `partial` with environment diagnostics.
-- **CJK PDF fonts:** Selectable CJK glyphs require an installed CJK font on the host; missing glyphs are flagged during export audit.
-- **Corrupt inputs:** Truncated PDFs or invalid XML fail closed as `blocked` with file-level diagnostics.
+| Output | `edit_record.json`, `result.json` | Provenance (`source_ref`), compliance checks, before/after `repair_delta`, and structured exceptions |
 
 ## License
 
-MIT License — `https://github.com/yourhoneypomelo-cell/bio-pathway-figure-skill`.
+MIT License -- `https://github.com/yourhoneypomelo-cell/bio-pathway-figure-skill`.

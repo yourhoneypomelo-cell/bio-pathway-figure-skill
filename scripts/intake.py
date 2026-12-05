@@ -347,12 +347,12 @@ def _parse_pdf(p,wd,rdir,hints,eocr,max_p,t0,bud,rel):
    if isc:scans.append(pn)
    cp=_caps(txt,ht)
    hf=bool((cp and _match_fig("\n".join(cp),ht)) or (ht and (ni or nd>=25 or cp) and _match_fig(txt,ht)))
-   rk=0 if (pn in hp or hf) else (1 if cp and any(VIS_RE.search(c) for c in cp) else (2 if cp else (3 if isc else (4 if ni or nd>=25 else 9))))
+   rk=0 if (pn in hp or hf) else (1 if cp and any(VIS_RE.search(c) for c in cp) else (2 if cp else (3 if isc else (4 if ni or nd>=25 else (5 if pn==1 and np<=2 else 9)))))
    if rk<9:cands.append((rk,pn))
    meta.append({"page":pn,"chars":len(txt),"images":ni,"suspected_scan":isc,"captions":cp,"matches_hint_fig":hf,"text":txt,"ocr_text":"","rendered_png":None})
    chunks.append(f"=== PAGE {pn} ===\n{txt}")
   is_scanned=sum(len(m["text"].strip()) for m in meta)<max(80,np*40) or len(scans)==np
-  chosen=list(dict.fromkeys([pn for pn in eocr if 1<=pn<=np]+[pn for _,pn in sorted(cands)]))[:max_p]
+  chosen=(list(dict.fromkeys([pn for pn in eocr if 1<=pn<=np]+[pn for _,pn in sorted(cands)])) or [1])[:max_p]
   _mk(rdir);oc_n,oc_lg,rpngs=0,"",[]
   for pn in chosen:
    if _el()>bud:break

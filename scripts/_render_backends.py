@@ -154,7 +154,7 @@ def _t1_pw(jobs, to):
     from playwright.sync_api import sync_playwright
     la = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--font-render-hinting=none"]
     tms, out = int(max(5.0, to) * 1000), {}
-    ltms = min(35000, tms)
+    ltms = tms
     with _tmp("bpw_") as td, sync_playwright() as pw:
         try: br = pw.chromium.launch(headless=True, args=la, timeout=ltms)
         except Exception:
