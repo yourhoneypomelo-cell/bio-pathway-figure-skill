@@ -92,6 +92,63 @@ _FORMULA_RE = re.compile(
     r")"
 )
 _ATTR_FS_RE = re.compile(r'\s+font-size="[^"]*"')
+_URL_OR_FILE_RE = re.compile(
+    r"(https?://\S+|[A-Za-z]:\\\S+|/(?:usr|home|tmp|var|app|data)/\S+|\b[A-Za-z0-9_\-]+\.(?:py|svg|png|pdf|csv|xlsx|xls|tsv|json|md|txt|drawio|docx|pptx|yaml|yml)\b)",
+    re.I,
+)
+_SNAKE_PHRASE_RE = re.compile(
+    r"(?<![A-Za-z0-9/\\\.])([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)(?![A-Za-z0-9/\\\.])"
+)
+_EN_DASH_RE = re.compile(r"(?<=[A-Za-z0-9\u4e00-\u9fff])--(?=[A-Za-z0-9\u4e00-\u9fff])")
+
+
+def _clean_human_phrase(raw_text: str) -> str:
+    """Humanize raw colormap names (RdBu_r -> diverging) and snake_case phrases outside URLs/filenames."""
+    s = str(raw_text or "")
+    if not s:
+        return s
+    chunks = _URL_OR_FILE_RE.split(s)
+    for idx in range(0, len(chunks), 2):
+        seg = chunks[idx]
+        if not seg:
+            continue
+        seg = re.sub(r"\bdiverging\s+RdBu_r\b", "diverging", seg)
+        seg = re.sub(r"\bRdBu_r\s+diverging\b", "diverging", seg)
+        seg = re.sub(r"\bRdBu_r\b", "diverging", seg)
+
+        def _repl_snake(m: re.Match) -> str:
+            tok = m.group(1)
+            if re.match(r"^L\d+_", tok):
+                return tok
+            parts_t = tok.split("_")
+            if "_vs_" in tok or len(parts_t) >= 3 or (len(parts_t) == 2 and min(len(p) for p in parts_t) >= 3):
+                return " ".join(parts_t)
+            return tok
+
+        chunks[idx] = _SNAKE_PHRASE_RE.sub(_repl_snake, seg)
+    return "".join(chunks)
+
+
+def _format_plain_sci_text(raw_text: str) -> str:
+    """Single-string Arial/Liberation-safe scientific typography (NO sibling <tspan> splitting)."""
+    s = str(raw_text or "")
+    if not s:
+        return s
+    chunks = _URL_OR_FILE_RE.split(s)
+    for idx in range(0, len(chunks), 2):
+        seg = chunks[idx]
+        if not seg:
+            continue
+        for pat, repl in _GREEK_SUBS:
+            seg = pat.sub(repl, seg)
+        seg = seg.replace("+/-", "±").replace("<->", "↔").replace("->", "→").replace(" -- ", " – ")
+        seg = _EN_DASH_RE.sub("–", seg)
+        for src_u, dst_a in _RAW_SUBSUP_NORM:
+            if src_u in seg:
+                seg = seg.replace(src_u, dst_a)
+        seg = _clean_human_phrase(seg)
+        chunks[idx] = seg
+    return "".join(chunks)
 
 
 def _tokenize_bio_text(raw_text: str) -> Tuple[str, Optional[List[Tuple[str, Optional[str]]]]]:
@@ -202,6 +259,8 @@ _ZH_LEGEND_MAP = {
     "Gene": "基因",
     "Drug": "药物",
     "Cytokine": "细胞因子",
+    "Ligand": "配体",
+    "Cell": "细胞",
     "Process": "生物学过程",
 }
 
@@ -232,7 +291,9 @@ def _build_canvas_legend(
     pairs = canvas._used_edge_pairs or {(p, "direct") for p in canvas._used_polarities}
     edge_slot_w = round(48.0 * sc_l, 1)
     edge_txt_off = round(44.0 * sc_l, 1)
-    gap_item = round(20.0 * sc_l, 1)
+    gap_item = round(24.0 * sc_l, 1)
+    ind_dash = _bc._DIR_DASH["indirect"]
+    hyp_dash = _bc._DIR_DASH["hypothetical"]
     merged_ind_pols: set[str] = {"inhibition"}
     merged_hyp_pols: set[str] = set()
 
@@ -249,23 +310,23 @@ def _build_canvas_legend(
             if ("inhibition", "indirect") in pairs:
                 lbl_i = _loc("Indirect Inhibition")
                 px, ri = _next_pos(edge_slot_w + _estimate_text_px(lbl_i, it_fs) + gap_item)
-                placed.append((ri, "edge", (px, pol, cfg, lbl_i, "6,4")))
+                placed.append((ri, "edge", (px, pol, cfg, lbl_i, ind_dash)))
                 canvas.legend_items.append({"kind": "edge", "polarity": pol, "directness": "indirect", "color": cfg["color"]})
             if ("inhibition", "direct") not in pairs and ("inhibition", "indirect") not in pairs:
                 merged_hyp_pols.add("inhibition")
                 lbl_h = _loc("Inhibition")
                 px, ri = _next_pos(edge_slot_w + _estimate_text_px(lbl_h, it_fs) + gap_item)
-                placed.append((ri, "edge", (px, pol, cfg, lbl_h, "2,3")))
+                placed.append((ri, "edge", (px, pol, cfg, lbl_h, hyp_dash)))
                 canvas.legend_items.append({"kind": "edge", "polarity": pol, "color": cfg["color"]})
             continue
         lbl = _loc(pol.replace("_", " ").title())
         p_dirs = {d for p, d in pairs if p == pol}
         u_dash: Optional[str] = None
         if p_dirs == {"indirect"}:
-            u_dash = "6,4"
+            u_dash = ind_dash
             merged_ind_pols.add(pol)
         elif p_dirs == {"hypothetical"}:
-            u_dash = "2,3"
+            u_dash = hyp_dash
             merged_hyp_pols.add(pol)
         px, ri = _next_pos(edge_slot_w + _estimate_text_px(lbl, it_fs) + gap_item)
         placed.append((ri, "edge", (px, pol, cfg, lbl, u_dash)))
@@ -274,11 +335,11 @@ def _build_canvas_legend(
     if any(d == "indirect" and p not in merged_ind_pols for p, d in pairs):
         lbl_ind = _loc("Indirect")
         px, ri = _next_pos(edge_slot_w + _estimate_text_px(lbl_ind, it_fs) + gap_item)
-        placed.append((ri, "edge_style", (px, lbl_ind, "6,4")))
+        placed.append((ri, "edge_style", (px, lbl_ind, ind_dash)))
     if any(d == "hypothetical" and p not in merged_hyp_pols for p, d in pairs):
         lbl_hyp = _loc("Hypothetical")
         px, ri = _next_pos(edge_slot_w + _estimate_text_px(lbl_hyp, it_fs) + gap_item)
-        placed.append((ri, "edge_style", (px, lbl_hyp, "2,3")))
+        placed.append((ri, "edge_style", (px, lbl_hyp, hyp_dash)))
 
     show_rdbu = canvas._used_rdbu if include_rdbu is None else include_rdbu
     show_na = canvas._used_na if include_na is None else include_na
@@ -301,7 +362,7 @@ def _build_canvas_legend(
         unm_lbl = _loc("Unmeasured")
         px, ri = _next_pos(round(28.0 * sc_l, 1) + _estimate_text_px(unm_lbl, it_fs) + 18.0)
         placed.append((ri, "unmeasured", (px, unm_lbl)))
-        canvas.legend_items.append({"kind": "unmeasured", "fill": "#F8FAFC", "stroke": "#64748B"})
+        canvas.legend_items.append({"kind": "unmeasured", "fill": "#F1F5F9", "stroke": "#64748B"})
     if canvas._used_lof:
         lof_lbl = _loc("LOF / Knockdown")
         px, ri = _next_pos(round(26.0 * sc_l, 1) + _estimate_text_px(lof_lbl, it_fs) + 18.0)
@@ -329,29 +390,34 @@ def _build_canvas_legend(
         canvas.legend_items.append({"kind": "question_badge"})
     if canvas._used_dna:
         dna_lbl = _loc("Cis-motif / TSS")
-        px, ri = _next_pos(round(46.0 * sc_l, 1) + _estimate_text_px(dna_lbl, it_fs) + 18.0)
+        px, ri = _next_pos(round(50.0 * sc_l, 1) + _estimate_text_px(dna_lbl, it_fs) + 18.0)
         placed.append((ri, "dna", (px, dna_lbl)))
         canvas.legend_items.append({"kind": "dna_tss"})
     if canvas._used_node_kinds:
         ok_nodes, shown_k = canvas.palette["okabe_ito_nodes"], 0
         nk_specs = (
-            (("metabolite", "Metabolite"), ("process", "Process"), ("complex", "Complex"), ("drug", "Drug"), ("cytokine", "Cytokine"), ("gene", "Gene"))
+            (("cell", "Cell"), ("ligand", "Ligand"), ("metabolite", "Metabolite"), ("process", "Process"), ("complex", "Complex"), ("drug", "Drug"), ("cytokine", "Cytokine"), ("gene", "Gene"))
             if show_rdbu
             else (
-                ("protein", "Protein"), ("kinase", "Kinase"), ("complex", "Complex"), ("family", "Family"),
+                ("cell", "Cell"), ("ligand", "Ligand"), ("protein", "Protein"), ("kinase", "Kinase"), ("complex", "Complex"), ("family", "Family"),
                 ("metabolite", "Metabolite"), ("tf", "TF"), ("gene", "Gene"), ("drug", "Drug"), ("cytokine", "Cytokine"), ("process", "Process"),
             )
         )
         for nk, nlbl_en in nk_specs:
-            if nk in canvas._used_node_kinds and nk in ok_nodes and shown_k < 7:
+            if nk in canvas._used_node_kinds and (nk in ok_nodes or nk in ("cell", "ligand")) and shown_k < 9:
                 if nk == "metabolite" and show_rdbu:
                     st_n = {"fill": "#F0FDF4", "stroke": "#0D9488"}
                 elif nk == "process":
                     st_n = {"fill": "#E2E8F0", "stroke": "#475569"}
+                elif nk == "cell":
+                    st_n = {"fill": "#FEF3C7", "stroke": "#B45309"}
+                elif nk == "ligand":
+                    st_n = {"fill": "#E8F5E9", "stroke": "#2E7D32"}
                 else:
                     st_n = ok_nodes[nk]
                 nlbl = _loc(nlbl_en)
-                px, ri = _next_pos(round(26.0 * sc_l, 1) + _estimate_text_px(nlbl, it_fs) + 18.0)
+                nk_w = round((26.0 if nk == "process" else 18.0) * sc_l, 1)
+                px, ri = _next_pos(nk_w + 8.0 + _estimate_text_px(nlbl, it_fs) + 18.0)
                 placed.append((ri, "node_kind", (px, nk, st_n, nlbl)))
                 canvas.legend_items.append({"kind": "node_kind", "node_kind": nk, "fill": st_n["fill"], "stroke": st_n["stroke"]})
                 shown_k += 1
@@ -363,14 +429,43 @@ def _build_canvas_legend(
         "红色箭头", "蓝色箭头", "蓝色钝端", "红色钝端", "钝端", "实线 =", "实线=", "虚线 =", "虚线=",
         "箭头 =", "箭头=", "平头", "红=激活", "蓝=抑制",
     )
-    for _color_hex, text_lbl in (extra_items or []):
+    _up_dn_orphan_re = re.compile(
+        r"^(?:(?:上调|下调|高表达|低表达|正调|负调|up[- ]?reg(?:ulated)?|down[- ]?reg(?:ulated)?|up|down|positive|negative)"
+        r"[\s/·,，、:：()（）+\-]*)+$",
+        re.I,
+    )
+    has_hyp_drawn = "hypothetical" in canvas._used_directness
+    moved_notes = getattr(canvas, "_panel_b_moved_notes", set())
+    for color_hex, text_lbl in (extra_items or []):
         t_clean = str(text_lbl or "").strip()
-        if t_clean and not any(rk in t_clean.lower() for rk in _redundant_keys):
-            px, ri = _next_pos(_estimate_text_px(t_clean, it_fs) + 18.0)
-            placed.append((ri, "extra_note", (px, t_clean)))
+        if not t_clean or t_clean in moved_notes:
+            continue
+        if (not has_hyp_drawn) and re.search(r"\bhypothetical\b|假定|假设", t_clean, re.I):
+            continue
+        if any(rk in t_clean.lower() for rk in _redundant_keys):
+            continue
+        if _up_dn_orphan_re.match(t_clean):
+            if show_rdbu:
+                continue  # diverging log2FC colorbar already encodes up/down
+            has_u = bool(re.search(r"上调|高表达|正调|\bup\b|up[- ]?reg|\bpositive\b", t_clean, re.I))
+            has_d = bool(re.search(r"下调|低表达|负调|\bdown\b|down[- ]?reg|\bnegative\b", t_clean, re.I))
+            ch_s = str(color_hex or "").strip()
+            valid_hex = ch_s if re.match(r"^#[0-9A-Fa-f]{6}$", ch_s) and ch_s.upper() not in ("#475569", "#64748B", "#334155") else None
+            sw_cols = (["#B2182B", "#2166AC"] if (has_u and has_d) else ([valid_hex or ("#B2182B" if has_u else "#2166AC")]))
+            sq_sz = round(12.0 * sc_l, 1)
+            sw_span = len(sw_cols) * (sq_sz + 3.0) + 4.0
+            px, ri = _next_pos(sw_span + _estimate_text_px(t_clean, it_fs) + 18.0)
+            placed.append((ri, "extra_swatch", (px, sw_cols, sq_sz, t_clean)))
+            continue
+        px, ri = _next_pos(_estimate_text_px(t_clean, it_fs) + 18.0)
+        placed.append((ri, "extra_note", (px, t_clean)))
 
-    row_hs = [round(row_h + zero_fs * 0.95 + 6.0, 1) if ri in rdbu_rows else row_h for ri in range(row_idx + 1)]
-    lh = h if h is not None else max(48.0, round(20.0 + sum(row_hs), 1))
+    rdbu_need_h = round(it_fs * 0.90 + bar_h * 0.5 + 3.5 + zero_fs * 1.15 + 10.0, 1)
+    row_hs = [
+        max(round(row_h + zero_fs * 0.95 + 10.0, 1), rdbu_need_h) if ri in rdbu_rows else row_h
+        for ri in range(row_idx + 1)
+    ]
+    lh = h if h is not None else max(48.0, round(24.0 + sum(row_hs), 1))
     ly = y if y is not None else (canvas.height - lh - 18.0)
     row_tops, acc_y = [], ly + 10.0
     for rh_i in row_hs:
@@ -391,11 +486,13 @@ def _build_canvas_legend(
             me = f' marker-end="url(#{cfg["marker_end"]})"' if cfg.get("marker_end") else ""
             ms = f' marker-start="url(#{cfg["marker_start"]})"' if cfg.get("marker_start") else ""
             da = f' stroke-dasharray="{dash}"' if dash else ""
-            parts.append(f'<line x1="{px:.1f}" y1="{ry:.1f}" x2="{x2:.1f}" y2="{ry:.1f}" stroke="{cfg["color"]}" stroke-width="2.2"{da}{ms}{me}/><text x="{px + edge_txt_off:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_format_bio_svg_text(lbl, it_fs)}</text>')
+            sw_e = "2.6" if canvas.width >= 1500 else "2.2"
+            parts.append(f'<line x1="{px:.1f}" y1="{ry:.1f}" x2="{x2:.1f}" y2="{ry:.1f}" stroke="{cfg["color"]}" stroke-width="{sw_e}" stroke-linecap="round"{da}{ms}{me}/><text x="{px + edge_txt_off:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_format_bio_svg_text(lbl, it_fs)}</text>')
         elif kind == "edge_style":
             px, lbl, dash = data
             x2_s = px + round(34.0 * sc_l, 1)
-            parts.append(f'<line x1="{px:.1f}" y1="{ry:.1f}" x2="{x2_s:.1f}" y2="{ry:.1f}" stroke="#475569" stroke-width="2.0" stroke-dasharray="{dash}" marker-end="url(#mk-activation)"/><text x="{px + edge_txt_off:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_format_bio_svg_text(lbl, it_fs)}</text>')
+            sw_e = "2.6" if canvas.width >= 1500 else "2.2"
+            parts.append(f'<line x1="{px:.1f}" y1="{ry:.1f}" x2="{x2_s:.1f}" y2="{ry:.1f}" stroke="#475569" stroke-width="{sw_e}" stroke-linecap="round" stroke-dasharray="{dash}" marker-end="url(#mk-activation)"/><text x="{px + edge_txt_off:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_format_bio_svg_text(lbl, it_fs)}</text>')
         elif kind == "rdbu":
             px, _vlim, w_l, lbl_l, lbl_r = data
             bar_x = px + w_l
@@ -406,8 +503,10 @@ def _build_canvas_legend(
             parts.append(
                 f'<text x="{px:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" font-weight="600" fill="#1E293B">{_xml_escape(lbl_l)}</text>'
                 f'<rect x="{bar_x:.1f}" y="{by_top:.1f}" width="{bar_w:.1f}" height="{bar_h:.1f}" rx="3" fill="url(#grad-rdbu-r)" stroke="#475569" stroke-width="1"/>'
+                f'<line x1="{bar_x:.1f}" y1="{by_bot:.1f}" x2="{bar_x:.1f}" y2="{by_bot + 3.5:.1f}" stroke="#334155" stroke-width="1.2"/>'
                 f'<line x1="{bar_q1:.1f}" y1="{by_bot - 3.0:.1f}" x2="{bar_q1:.1f}" y2="{by_bot + 3.0:.1f}" stroke="#475569" stroke-width="1.0"/>'
                 f'<line x1="{bar_q3:.1f}" y1="{by_bot - 3.0:.1f}" x2="{bar_q3:.1f}" y2="{by_bot + 3.0:.1f}" stroke="#475569" stroke-width="1.0"/>'
+                f'<line x1="{bar_x + bar_w:.1f}" y1="{by_bot:.1f}" x2="{bar_x + bar_w:.1f}" y2="{by_bot + 3.5:.1f}" stroke="#334155" stroke-width="1.2"/>'
                 f'<line x1="{bar_mid:.1f}" y1="{by_top:.1f}" x2="{bar_mid:.1f}" y2="{by_bot + 3.5:.1f}" stroke="#334155" stroke-width="1.2"/>'
                 f'<text x="{bar_mid:.1f}" y="{by_bot + 3.5 + zero_fs * 0.90:.1f}" text-anchor="middle" font-size="{zero_fs:.1f}" font-weight="600" fill="#1E293B">0</text>'
                 f'<text x="{bar_x + bar_w + 6.0:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" font-weight="600" fill="#1E293B">{_xml_escape(lbl_r)}</text>'
@@ -418,7 +517,7 @@ def _build_canvas_legend(
             parts.append(f'<rect x="{px:.1f}" y="{ry - sw_h * 0.5:.1f}" width="{nw:.1f}" height="{sw_h:.1f}" rx="3" fill="url(#na_hatch)" stroke="#475569" stroke-width="1.2" stroke-dasharray="3,2"/><text x="{px + nw + 6.0:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_xml_escape(na_lbl)}</text>')
         elif kind == "unmeasured":
             px, unm_lbl = data
-            parts.append(f'<rect x="{px:.1f}" y="{ry - sw_h * 0.5:.1f}" width="{sw_w:.1f}" height="{sw_h:.1f}" rx="3" fill="#F8FAFC" stroke="#64748B" stroke-width="1.5"/><text x="{px + sw_w + 6.0:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_xml_escape(unm_lbl)}</text>')
+            parts.append(f'<rect x="{px:.1f}" y="{ry - sw_h * 0.5:.1f}" width="{sw_w:.1f}" height="{sw_h:.1f}" rx="3" fill="#F1F5F9" stroke="#64748B" stroke-width="1.5"/><text x="{px + sw_w + 6.0:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_xml_escape(unm_lbl)}</text>')
         elif kind == "lof":
             px, lof_lbl = data
             rad_l = round(8.0 * sc_l, 1)
@@ -448,24 +547,42 @@ def _build_canvas_legend(
         elif kind == "dna":
             px, dna_lbl = data
             by_d = ry + round(5.0 * sc_l, 1)
-            dw = round(38.0 * sc_l, 1)
+            dw = round(42.0 * sc_l, 1)
             pw_d = round(14.0 * sc_l, 1)
             ph_d = round(10.0 * sc_l, 1)
             tx_d = px + round(21.0 * sc_l, 1)
             parts.append(
                 f'<line x1="{px:.1f}" y1="{by_d:.1f}" x2="{px + dw:.1f}" y2="{by_d:.1f}" stroke="#475569" stroke-width="1.8"/>'
                 f'<rect x="{px + 2:.1f}" y="{by_d - ph_d * 0.5:.1f}" width="{pw_d:.1f}" height="{ph_d:.1f}" rx="2.5" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>'
-                f'<path d="M {tx_d:.1f} {by_d:.1f} L {tx_d:.1f} {ry - round(6.0 * sc_l, 1):.1f} L {px + round(35.0 * sc_l, 1):.1f} {ry - round(6.0 * sc_l, 1):.1f}" fill="none" stroke="#1E293B" stroke-width="1.6" marker-end="url(#mk-activation)"/>'
+                f'<path d="M {tx_d:.1f} {by_d:.1f} L {tx_d:.1f} {ry - round(6.0 * sc_l, 1):.1f} L {px + round(36.0 * sc_l, 1):.1f} {ry - round(6.0 * sc_l, 1):.1f}" fill="none" stroke="#1E293B" stroke-width="1.6" marker-end="url(#mk-activation)"/>'
                 f'<text x="{px + dw + 6.0:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_xml_escape(dna_lbl)}</text>'
             )
         elif kind == "node_kind":
             px, nk, st_n, nlbl = data
-            srx = round(sw_h * 0.5, 1) if nk in ("metabolite", "cytokine") else (round(6.0 * sc_l, 1) if nk == "process" else (round(5.0 * sc_l, 1) if nk == "complex" else round(3.0 * sc_l, 1)))
+            nw_s = round(26.0 * sc_l, 1) if nk == "process" else sw_w
+            nh_s = round(13.0 * sc_l, 1) if nk == "process" else sw_h
+            srx = (
+                round(nh_s * 0.5, 1) if nk in ("metabolite", "cytokine", "ligand")
+                else (round(5.0 * sc_l, 1) if nk == "process"
+                      else (round(5.5 * sc_l, 1) if nk == "cell"
+                            else (round(5.0 * sc_l, 1) if nk == "complex" else round(3.0 * sc_l, 1))))
+            )
             c_in = (
-                f'<rect x="{px + 2.2 * sc_l:.1f}" y="{ry - sw_h * 0.5 + 2.2 * sc_l:.1f}" width="{sw_w - 4.4 * sc_l:.1f}" height="{sw_h - 4.4 * sc_l:.1f}" rx="{max(2.0, srx - 2.0):.1f}" fill="none" stroke="{st_n["stroke"]}" stroke-width="0.9" stroke-dasharray="3,2" opacity="0.75"/>'
+                f'<rect x="{px + 2.2 * sc_l:.1f}" y="{ry - nh_s * 0.5 + 2.2 * sc_l:.1f}" width="{nw_s - 4.4 * sc_l:.1f}" height="{nh_s - 4.4 * sc_l:.1f}" rx="{max(2.0, srx - 2.0):.1f}" fill="none" stroke="{st_n["stroke"]}" stroke-width="0.9" stroke-dasharray="3,2" opacity="0.75"/>'
                 if nk == "complex" else ""
             )
-            parts.append(f'<rect x="{px:.1f}" y="{ry - sw_h * 0.5:.1f}" width="{sw_w:.1f}" height="{sw_h:.1f}" rx="{srx:.1f}" fill="{st_n["fill"]}" stroke="{st_n["stroke"]}" stroke-width="1.5"/>{c_in}<text x="{px + sw_w + 6.0:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_xml_escape(nlbl)}</text>')
+            parts.append(f'<rect x="{px:.1f}" y="{ry - nh_s * 0.5:.1f}" width="{nw_s:.1f}" height="{nh_s:.1f}" rx="{srx:.1f}" fill="{st_n["fill"]}" stroke="{st_n["stroke"]}" stroke-width="1.5"/>{c_in}<text x="{px + nw_s + 6.0:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_xml_escape(nlbl)}</text>')
+        elif kind == "extra_swatch":
+            px, sw_cols, sq_sz, text_lbl = data
+            sq_xml = []
+            sx_c = px
+            for sc_hex in sw_cols:
+                sq_xml.append(
+                    f'<rect x="{sx_c:.1f}" y="{ry - sq_sz * 0.5:.1f}" width="{sq_sz:.1f}" height="{sq_sz:.1f}" '
+                    f'rx="2.5" fill="{sc_hex}" stroke="#1E293B" stroke-width="0.9"/>'
+                )
+                sx_c += sq_sz + 3.0
+            parts.append("".join(sq_xml) + f'<text x="{sx_c + 4.0:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#1E293B">{_format_bio_svg_text(text_lbl, it_fs)}</text>')
         elif kind == "extra_note":
             px, text_lbl = data
             parts.append(f'<text x="{px:.1f}" y="{ry + it_fs * 0.35:.1f}" font-size="{it_fs:.1f}" fill="#475569">{_format_bio_svg_text(text_lbl, it_fs)}</text>')
@@ -673,6 +790,65 @@ def _edge_crossing_count(
     return cnt
 
 
+def _collinear_overlap_count(
+    pts_list: Sequence[Tuple[float, float]],
+    ex_int: Sequence[Tuple[List[Tuple[float, float]], Tuple[float, float, float, float]]],
+) -> int:
+    """Count prior edges with >=4 interior samples within <=7.0px of candidate (skipping first/last 15%)."""
+    np_ = len(pts_list)
+    if not ex_int or np_ < 6:
+        return 0
+    i0 = max(1, int(np_ * 0.15))
+    i1 = min(np_ - 1, int(math.ceil(np_ * 0.85)))
+    cand = pts_list[i0:i1:2]
+    if len(cand) < 4:
+        cand = pts_list[i0:i1]
+    if len(cand) < 4:
+        return 0
+    cxs = [p[0] for p in cand]
+    cys = [p[1] for p in cand]
+    cx0, cx1, cy0, cy1 = min(cxs), max(cxs), min(cys), max(cys)
+    co_edges = 0
+    for es_in, (ex0, ex1, ey0, ey1) in ex_int:
+        if cx1 < ex0 or ex1 < cx0 or cy1 < ey0 or ey1 < cy0:
+            continue
+        hits = 0
+        for px, py in cand:
+            if ex0 <= px <= ex1 and ey0 <= py <= ey1:
+                for qx, qy in es_in:
+                    dx_ = px - qx
+                    if -7.0 <= dx_ <= 7.0:
+                        dy_ = py - qy
+                        if dx_ * dx_ + dy_ * dy_ <= 49.0:
+                            hits += 1
+                            break
+                if hits >= 4:
+                    co_edges += 1
+                    break
+    return co_edges
+
+
+def _avoid_lof_corner(
+    pt: Tuple[float, float],
+    box: Tuple[float, float, float, float],
+    has_lof: bool,
+    margin_px: float = 28.0,
+) -> Tuple[float, float]:
+    """Shift border anchor away from top-right LOF (x) badge so arrowheads/T-bars never collide."""
+    if not has_lof:
+        return pt
+    bx, by, bw, bh = box
+    tr_x, tr_y = bx + bw, by
+    if math.hypot(pt[0] - tr_x, pt[1] - tr_y) >= margin_px:
+        return pt
+    px, py = pt
+    if abs(py - by) <= 1.5:
+        return (max(bx + 6.0, tr_x - margin_px), by)
+    if abs(px - tr_x) <= 1.5:
+        return (tr_x, min(by + bh - 6.0, by + margin_px))
+    return pt
+
+
 def _route_edge_geometry(
     canvas: Canvas,
     src_id: str,
@@ -699,7 +875,7 @@ def _route_edge_geometry(
             svx, svy = target0[0] - ps0[0], target0[1] - ps0[1]
             vlen_s = math.hypot(svx, svy)
             if vlen_s > 1e-6:
-                pull_s = min(pol_cfg.get("pullback", 8.0) * 0.85, vlen_s * 0.25)
+                pull_s = min(_bc._marker_pullback(pol_cfg, "start"), vlen_s * 0.25)
                 return (ps0[0] + svx / vlen_s * pull_s, ps0[1] + svy / vlen_s * pull_s)
         return ps0
 
@@ -709,18 +885,18 @@ def _route_edge_geometry(
         if prom_anc:
             lo_p = wpts[-1] if wpts else ((float(tss_anc[0]), float(tss_anc[1])) if use_tss else sc)
             if lo_p[1] < float(prom_anc[1]):
-                pe_target = (float(prom_anc[0]), float(prom_anc[1]) - 3.0)
+                pe_target = (float(prom_anc[0]), float(prom_anc[1]) - _bc._marker_pullback(pol_cfg, "end"))
                 ft_p = wpts[0] if wpts else pe_target
                 use_tss_p = bool(upward_tss and ft_p[1] <= float(tss_anc[1]) + 2.0)
                 ps_p = (float(tss_anc[0]), float(tss_anc[1])) if use_tss_p else _box_border_pt(sb, ft_p)
                 return _pull_start(ps_p, ft_p, use_tss_p), pe_target
-        ps = (float(tss_anc[0]), float(tss_anc[1])) if use_tss else _box_border_pt(sb, ft)
+        ps = (float(tss_anc[0]), float(tss_anc[1])) if use_tss else _avoid_lof_corner(_box_border_pt(sb, ft), sb, bool(src_ent.get("lof")))
         ps = _pull_start(ps, ft, use_tss)
         lo = wpts[-1] if wpts else (ps if use_tss else sc)
-        pe_raw = _box_border_pt(db, lo)
+        pe_raw = _avoid_lof_corner(_box_border_pt(db, lo), db, bool(dst_ent.get("lof")))
         vx, vy = pe_raw[0] - lo[0], pe_raw[1] - lo[1]
         vlen = max(1e-6, math.hypot(vx, vy))
-        pull = min(pol_cfg.get("pullback", 8.0), vlen * 0.35)
+        pull = min(_bc._marker_pullback(pol_cfg, "end"), vlen * 0.35)
         return ps, (pe_raw[0] - vx / vlen * pull, pe_raw[1] - vy / vlen * pull)
 
     p_start, p_end = _endpoints(waypoints)
@@ -742,12 +918,21 @@ def _route_edge_geometry(
     badge_obstacles = [ob for ob in canvas._placed_badges if ob not in hdr_set]
 
     existing_sub: List[Tuple[List[Tuple[float, float]], Tuple[float, float, float, float]]] = []
+    existing_interior: List[Tuple[List[Tuple[float, float]], Tuple[float, float, float, float]]] = []
     for es in canvas._edge_samples:
         if len(es) >= 2:
             sub_e = _subsample_16(es)
             exs = [p[0] for p in sub_e]
             eys = [p[1] for p in sub_e]
             existing_sub.append((sub_e, (min(exs), max(exs), min(eys), max(eys))))
+        if len(es) >= 6:
+            ei0 = max(1, int(len(es) * 0.15))
+            ei1 = min(len(es) - 1, int(math.ceil(len(es) * 0.85)))
+            if ei1 > ei0:
+                es_in = es[ei0:ei1:2]
+                ixs = [p[0] for p in es_in]
+                iys = [p[1] for p in es_in]
+                existing_interior.append((es_in, (min(ixs) - 7.5, max(ixs) + 7.5, min(iys) - 7.5, max(iys) + 7.5)))
 
     used_v = getattr(canvas, "_used_v_channels", None)
     if used_v is None:
@@ -758,8 +943,17 @@ def _route_edge_geometry(
         used_h = []
         setattr(canvas, "_used_h_channels", used_h)
 
+    def _record_channels(poly: Sequence[Tuple[float, float]]) -> None:
+        for i_r in range(len(poly) - 1):
+            rx0, ry0 = poly[i_r]
+            rx1, ry1 = poly[i_r + 1]
+            if abs(rx1 - rx0) <= 1.5 and abs(ry1 - ry0) >= 16.0:
+                used_v.append(((rx0 + rx1) * 0.5, min(ry0, ry1), max(ry0, ry1)))
+            elif abs(ry1 - ry0) <= 1.5 and abs(rx1 - rx0) >= 16.0:
+                used_h.append(((ry0 + ry1) * 0.5, min(rx0, rx1), max(rx0, rx1)))
+
     def _channel_overlap_pen(poly: Sequence[Tuple[float, float]]) -> int:
-        if len(poly) < 3:
+        if len(poly) < 2:
             return 0
         cpen = 0
         for i in range(len(poly) - 1):
@@ -767,11 +961,11 @@ def _route_edge_geometry(
             x1, y1 = poly[i + 1]
             if abs(x1 - x0) <= 1.5 and abs(y1 - y0) >= 16.0:
                 xm, ylo, yhi = (x0 + x1) * 0.5, min(y0, y1), max(y0, y1)
-                if any(abs(xm - ux) <= 7.0 and not (yhi < uy0 - 6.0 or ylo > uy1 + 6.0) for ux, uy0, uy1 in used_v):
+                if any(abs(xm - ux) <= 13.0 and (min(yhi, uy1) - max(ylo, uy0)) >= 14.0 for ux, uy0, uy1 in used_v):
                     cpen += 260
             elif abs(y1 - y0) <= 1.5 and abs(x1 - x0) >= 16.0:
                 ym, xlo, xhi = (y0 + y1) * 0.5, min(x0, x1), max(x0, x1)
-                if any(abs(ym - uy) <= 7.0 and not (xhi < ux0 - 6.0 or xlo > ux1 + 6.0) for uy, ux0, ux1 in used_h):
+                if any(abs(ym - uy) <= 13.0 and (min(xhi, ux1) - max(xlo, ux0)) >= 14.0 for uy, ux0, ux1 in used_h):
                     cpen += 260
         return cpen
 
@@ -846,6 +1040,9 @@ def _route_edge_geometry(
         cross_c = _edge_crossing_count(pts_list, existing_sub)
         if cross_c:
             pen += cross_c * 150
+        co_c = _collinear_overlap_count(pts_list, existing_interior)
+        if co_c:
+            pen += co_c * 220
         return ent_h, org_h, hdr_h, oob_h, pen, hit_obs
 
     def _emit_quad(ps: Tuple[float, float], pe: Tuple[float, float], c_val: float) -> Tuple[str, List[Tuple[float, float]]]:
@@ -874,6 +1071,8 @@ def _route_edge_geometry(
 
     s_ent, s_org, s_hdr, s_oob, s_pen, hit_obs = _count_hits(init_pts)
     if (s_ent, s_org, s_hdr, s_oob, s_pen) == (0, 0, 0, 0, 0):
+        if abs(init_curve) < 1e-3:
+            _record_channels([p_start, p_end])
         return init_d, init_pts
 
     best_key = (s_ent, s_org, s_hdr, int(s_oob > 0), s_pen, round(_path_len(init_pts) / 1000.0, 3))
@@ -881,6 +1080,85 @@ def _route_edge_geometry(
     chosen_waypoints: Optional[List[Tuple[float, float]]] = None
     best_hit_obs = list(hit_obs)
     straight_hit_obs: List[Tuple[float, float, float, float]] = list(hit_obs)
+
+    # Step A2: Vertically-aligned adjacent-band direct port priority (avoids huge lateral detours!)
+    best_direct_v: Optional[Tuple[int, float, Tuple[float, float], Tuple[float, float], List[Tuple[float, float]]]] = None
+    ov_x0, ov_x1 = max(sb[0], db[0]), min(sb[0] + sb[2], db[0] + db[2])
+    ov_w = ov_x1 - ov_x0
+    v_down = dc[1] > sc[1] and db[1] > sb[1] + sb[3] + 4.0
+    v_up = dc[1] < sc[1] and sb[1] > db[1] + db[3] + 4.0
+    if abs(init_curve) < 1e-3 and ov_w >= 24.0 and abs(dc[1] - sc[1]) > 40.0 and (v_down or v_up):
+        pad_ov = min(10.0, max(6.0, ov_w * 0.25))
+        lo_xc, hi_xc = ov_x0 + pad_ov, ov_x1 - pad_ov
+        mid_ov = 0.5 * (ov_x0 + ov_x1)
+        if upward_tss:
+            tx_a = float(tss_anc[0])
+            v_xcands = [tx_a] if (ov_x0 + 4.0 <= tx_a <= ov_x1 - 4.0) else []
+        elif prom_anc and strict_down:
+            px_a = float(prom_anc[0])
+            v_xcands = [px_a] if (ov_x0 + 4.0 <= px_a <= ov_x1 - 4.0) else []
+        else:
+            raw_xc: List[float] = [mid_ov]
+            max_off = max(mid_ov - lo_xc, hi_xc - mid_ov)
+            off = 12.0
+            while off < max_off - 1e-6:
+                if mid_ov + off <= hi_xc:
+                    raw_xc.append(mid_ov + off)
+                if mid_ov - off >= lo_xc:
+                    raw_xc.append(mid_ov - off)
+                off += 12.0
+            raw_xc.extend([hi_xc, lo_xc])
+            for h_ob in hdr_obstacles:
+                for hx_c in (h_ob[0] + h_ob[2] + 9.0, h_ob[0] - 9.0):
+                    if ov_x0 + 8.0 <= hx_c <= ov_x1 - 8.0:
+                        raw_xc.append(hx_c)
+            if v_down and dst_ent.get("lof"):
+                lof_lim = db[0] + db[2] - 28.0
+                if lo_xc <= lof_lim <= hi_xc:
+                    raw_xc.append(lof_lim)
+            raw_xc.sort(key=lambda xv: abs(xv - mid_ov))
+            v_xcands = []
+            for xc0 in raw_xc:
+                xc_cl = round(max(ov_x0 + 8.0, min(ov_x1 - 8.0, xc0)), 1)
+                if xc_cl not in v_xcands:
+                    v_xcands.append(xc_cl)
+        for xc in v_xcands:
+            if v_down and dst_ent.get("lof") and xc > db[0] + db[2] - 28.0:
+                continue
+            if v_up and src_ent.get("lof") and xc > sb[0] + sb[2] - 28.0:
+                continue
+            if v_down:
+                ys0, ye0 = sb[1] + sb[3], db[1]
+                vspan = max(1e-6, ye0 - ys0)
+                pe_pull = min(_bc._marker_pullback(pol_cfg, "end"), vspan * 0.35)
+                ps_pull = min(_bc._marker_pullback(pol_cfg, "start"), vspan * 0.25) if pol_cfg.get("marker_start") else 0.0
+                vp_s, vp_e = (xc, ys0 + ps_pull), (xc, ye0 - pe_pull)
+            else:
+                ys0 = float(tss_anc[1]) if upward_tss else sb[1]
+                ye0 = db[1] + db[3]
+                vspan = max(1e-6, ys0 - ye0)
+                pe_pull = min(_bc._marker_pullback(pol_cfg, "end"), vspan * 0.35)
+                ps_pull = min(_bc._marker_pullback(pol_cfg, "start"), vspan * 0.25) if (pol_cfg.get("marker_start") and not upward_tss) else 0.0
+                vp_s, vp_e = (xc, ys0 - ps_pull), (xc, ye0 + pe_pull)
+            v_pts = _sample_poly_pts([vp_s, vp_e], n=64)
+            veh, vorgh, vhdrh, voh, vpen, vhobs = _count_hits(v_pts)
+            vcpen = _channel_overlap_pen([vp_s, vp_e])
+            if (veh, vorgh, vhdrh, voh) == (0, 0, 0, 0) and (vpen + vcpen) == 0:
+                _record_channels([vp_s, vp_e])
+                return f"M {vp_s[0]:.1f} {vp_s[1]:.1f} L {vp_e[0]:.1f} {vp_e[1]:.1f}", v_pts
+            if (veh, vorgh, vhdrh, voh) == (0, 0, 0, 0) and vcpen == 0 and _collinear_overlap_count(v_pts, existing_interior) == 0:
+                cand_v = (vpen, abs(xc - mid_ov), vp_s, vp_e, v_pts)
+                if best_direct_v is None or cand_v[:2] < best_direct_v[:2]:
+                    best_direct_v = cand_v
+                vk = (0, 0, 0, 0, vpen, round(_path_len(v_pts) / 1000.0, 3))
+                if vk < best_key:
+                    best_key = vk
+                    p_start, p_end = vp_s, vp_e
+                    mx, my = (vp_s[0] + vp_e[0]) * 0.5, (vp_s[1] + vp_e[1]) * 0.5
+                    nx, ny = (-1.0 if vp_e[1] >= vp_s[1] else 1.0), 0.0
+                    auto_curve = 0.0
+                    chosen_waypoints = None
+                    best_hit_obs = list(vhobs)
 
     # Step B: Quadratic Bezier bow search preferring caller's curve sign (+ straight fallback), up to 265px
     if abs(init_curve) >= 1e-3:
@@ -937,10 +1215,14 @@ def _route_edge_geometry(
         dst_enter_x = float(prom_anc[0]) if (prom_anc and strict_down) else dc[0]
         in_gutters_c: List[float] = []
         if (not canvas._is_multi_cell) and a_comps:
-            g_l, g_r = comp_min_x + 14.0, comp_max_x - 14.0
+            l_lanes = [comp_min_x + 12.0 + k * 16.0 for k in range(4)]
+            r_lanes = [comp_max_x - 12.0 - k * 16.0 for k in range(4)]
             in_gutters_c = sorted(
-                [gx for gx in (g_l, g_r) if 10.0 <= gx <= max_edge_x],
-                key=lambda gx: abs(gx - mid_x),
+                [gx for gx in (l_lanes + r_lanes) if 10.0 <= gx <= max_edge_x],
+                key=lambda gx: (
+                    1 if any(abs(gx - ux) <= 13.0 for ux, _, _ in used_v) else 0,
+                    abs(gx - mid_x),
+                ),
             )
         for _exp_pass in range(2):
             if (not obs_set) and _exp_pass > 0:
@@ -962,7 +1244,7 @@ def _route_edge_geometry(
                 obs_x1 = max(o[0] + o[2] for o in obs_set)
                 obs_y0 = min(o[1] for o in obs_set)
                 obs_y1 = max(o[1] + o[3] for o in obs_set)
-                for pad_c in (14.0, 24.0, 34.0):
+                for pad_c in (14.0, 30.0, 46.0):
                     min_ox, max_ox = obs_x0 - pad_c, obs_x1 + pad_c
                     min_oy, max_oy = obs_y0 - pad_c, obs_y1 + pad_c
                     ys_p = (sb[1] + sb[3] + pad_c) if going_down else (sb[1] - pad_c)
@@ -1021,15 +1303,17 @@ def _route_edge_geometry(
 
     # Step D: Inside-compartment gutter FIRST, outside-border gutter SECOND, backwards fallback LAST
     if (not canvas._is_multi_cell) and abs(dy) >= 240.0 and (best_key[:4] != (0, 0, 0, 0) or best_key[4] >= 60):
-        left_in = [lx for lx in (comp_min_x + 14.0, comp_min_x + 24.0) if 10.0 <= lx <= max_edge_x]
-        right_in = [lx for lx in (comp_max_x - 14.0, comp_max_x - 24.0) if 10.0 <= lx <= max_edge_x]
-        left_out = [lx for lx in (24.0, 18.0, 30.0, 12.0) if 10.0 <= lx < comp_min_x]
+        left_in = [lx for lx in (comp_min_x + 12.0, comp_min_x + 28.0, comp_min_x + 44.0, comp_min_x + 60.0) if 10.0 <= lx <= max_edge_x]
+        right_in = [lx for lx in (comp_max_x - 12.0, comp_max_x - 28.0, comp_max_x - 44.0, comp_max_x - 60.0) if 10.0 <= lx <= max_edge_x]
+        left_out = list(dict.fromkeys(
+            round(lx, 1) for lx in (comp_min_x - 10.0, comp_min_x - 24.0, 22.0, 10.5) if 10.0 <= lx < comp_min_x
+        ))
         if not left_out and comp_min_x > 11.0:
             left_out = [max(10.5, comp_min_x * 0.5)]
-        right_out = [
-            lx for lx in (comp_max_x + 6.0, comp_max_x + 10.0, comp_max_x + 14.0, comp_max_x + 20.0, comp_max_x + 26.0)
+        right_out = list(dict.fromkeys(
+            round(lx, 1) for lx in (comp_max_x + 8.0, comp_max_x + 22.0, comp_max_x + 14.0, comp_max_x + 36.0)
             if comp_max_x < lx <= max_edge_x
-        ]
+        ))
         if not right_out and max_edge_x > comp_max_x + 1.0:
             right_out = [(comp_max_x + max_edge_x) * 0.5]
         mean_x = (sc[0] + dc[0]) * 0.5
@@ -1046,8 +1330,8 @@ def _route_edge_geometry(
                 lane_idx = canvas._corridor_lanes[side]
                 rot = lane_idx % len(gutters)
                 ordered_gutters = gutters[rot:] + gutters[:rot]
-                rail_shift = (lane_idx % 4) * 10.0
-                sh_cands = [rail_shift] + [s for s in (0.0, 10.0, 20.0) if s != rail_shift]
+                rail_shift = (lane_idx % 4) * 14.0
+                sh_cands = [rail_shift] + [s for s in (0.0, 14.0, 28.0) if s != rail_shift]
                 for lx in ordered_gutters:
                     sx_d = float(tss_anc[0]) if upward_tss else sc[0]
                     dx_d = float(prom_anc[0]) if (prom_anc and sy_d > 0) else dc[0]
@@ -1105,26 +1389,44 @@ def _route_edge_geometry(
         if chosen_side is not None:
             canvas._corridor_lanes[chosen_side] += 1
 
+    if best_direct_v is not None and chosen_waypoints and best_direct_v[0] <= 150:
+        vp_s_b, vp_e_b, v_pts_b = best_direct_v[2], best_direct_v[3], best_direct_v[4]
+        v_span_b = abs(vp_e_b[1] - vp_s_b[1])
+        det_len_b = _path_len([p_start] + list(chosen_waypoints) + [p_end])
+        if det_len_b > max(v_span_b * 2.6, v_span_b + 220.0):
+            _record_channels([vp_s_b, vp_e_b])
+            return f"M {vp_s_b[0]:.1f} {vp_s_b[1]:.1f} L {vp_e_b[0]:.1f} {vp_e_b[1]:.1f}", v_pts_b
+
     if chosen_waypoints:
         pts_f = [p_start] + list(chosen_waypoints) + [p_end]
-        for i in range(len(pts_f) - 1):
-            x0, y0 = pts_f[i]
-            x1, y1 = pts_f[i + 1]
-            if abs(x1 - x0) <= 1.5 and abs(y1 - y0) >= 16.0:
-                used_v.append(((x0 + x1) * 0.5, min(y0, y1), max(y0, y1)))
-            elif abs(y1 - y0) <= 1.5 and abs(x1 - x0) >= 16.0:
-                used_h.append(((y0 + y1) * 0.5, min(x0, x1), max(x0, x1)))
+        _record_channels(pts_f)
+        if any(pt[0] <= comp_min_x + 64.0 for pt in chosen_waypoints):
+            canvas._corridor_lanes["left"] += 1
+        elif any(pt[0] >= comp_max_x - 64.0 for pt in chosen_waypoints):
+            canvas._corridor_lanes["right"] += 1
         return "M " + " L ".join(f"{p[0]:.1f} {p[1]:.1f}" for p in pts_f), _sample_poly_pts(pts_f, n=64)
     if abs(auto_curve) >= 1e-3:
         return _emit_quad(p_start, p_end, auto_curve)
+    _record_channels([p_start, p_end])
     return (
         f"M {p_start[0]:.1f} {p_start[1]:.1f} L {p_end[0]:.1f} {p_end[1]:.1f}",
         _sample_poly_pts([p_start, p_end], n=64),
     )
 
 
-_PTM_TARGET_RE = re.compile(r"^(?:P|Ub|Ac|Me|SUMO|OH|Gly|Ser\d+-P|Thr\d+-P|Tyr\d+-P|\?)$", re.I)
-_EXEMPT_ONLINE_RE = re.compile(r"^(?:P|Ub|Ac|Me|SUMO|OH|Gly|Ser\d+-P|\?)$", re.I)
+_PTM_TARGET_RE = re.compile(
+    r"^(?:P|Ub|Ac|Me|SUMO|OH|Gly|(?:Ser|Thr|Tyr|[STY])\d*-P|P\s*\((?:Ser|Thr|Tyr)\d+\)|\?)$",
+    re.I,
+)
+_EXEMPT_ONLINE_RE = re.compile(r"^(?:P|Ub|Ac|Me|SUMO|OH|Gly|(?:Ser|Thr|Tyr)\d*-P|\?)$", re.I)
+
+
+def _rect_rect_min_dist(
+    a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]
+) -> float:
+    dx = max(0.0, max(a[0] - (b[0] + b[2]), b[0] - (a[0] + a[2])))
+    dy = max(0.0, max(a[1] - (b[1] + b[3]), b[1] - (a[1] + a[3])))
+    return math.hypot(dx, dy)
 
 
 def _rect_pts_min_dist(r: Tuple[float, float, float, float], pts: Sequence[Tuple[float, float]]) -> float:
@@ -1187,8 +1489,9 @@ def _resolve_canvas_badges(canvas: Canvas) -> None:
 
     pair_used_side: Dict[frozenset, float] = {}
     fracs_std = (0.50, 0.38, 0.62, 0.28, 0.72, 0.20, 0.80, 0.14, 0.86)
-    fracs_ptm = (0.72, 0.62, 0.80, 0.50, 0.38, 0.28, 0.86, 0.20, 0.14)
+    fracs_ptm = (0.52, 0.44, 0.60, 0.36, 0.66, 0.28, 0.72, 0.22)
     gaps_std = (7.0, 12.0, 18.0, 26.0, 34.0)
+    gaps_ptm = (10.0, 16.0, 7.0, 22.0, 28.0)
 
     for _, it in indexed:
         eid, bw, bh, badge_fs = it["eid"], it["bw"], it["bh"], it["fs"]
@@ -1203,6 +1506,16 @@ def _resolve_canvas_badges(canvas: Canvas) -> None:
         s_end = it["samples"][0] if it["samples"] else (sc_pt or (0.0, 0.0))
         d_end = it["samples"][-1] if it["samples"] else (dc_pt or (0.0, 0.0))
         is_ptm_target = bool(_PTM_TARGET_RE.match(badge_text.strip()))
+        is_ptm_badge = bool(
+            (is_ptm_target and badge_text.strip() != "?")
+            or any(
+                re.search(rf"(?:^|[\s\-/(]){re.escape(k)}(?:$|[\s),/])", badge_text)
+                for k in canvas.palette["ptm_badges"]
+            )
+        )
+        foreign_ent_boxes = [
+            tuple(e_f["bbox"]) for eid_f, e_f in canvas.entities.items() if eid_f not in (s_id_i, d_id_i)
+        ]
         is_exempt_online = bool(_EXEMPT_ONLINE_RE.match(badge_text.strip()))
 
         foreign_orgs = [
@@ -1268,8 +1581,14 @@ def _resolve_canvas_badges(canvas: Canvas) -> None:
                             foreign_too_close = True
             if foreign_too_close:
                 pen += 1400
+            if is_ptm_badge and own_pts and foreign_ent_boxes:
+                d_own_ptm = _rect_pts_min_dist(brect, own_pts)
+                if any(_rect_rect_min_dist(brect, feb) < d_own_ptm for feb in foreign_ent_boxes):
+                    pen += 1800
             if check_own and any(_pt_in_rect(ep, brect, pad=5.0) for ep in own_pts):
-                pen += 2600 if not is_exempt_online else 220
+                pen += 2600 if not is_exempt_online else 650
+            if it["total_len"] >= 48.0 and _rect_pts_min_dist(brect, (d_end,)) < 12.0:
+                pen += 900
             for cb in comp_borders:
                 if _rect_intersects(brect, cb, pad=2.0):
                     pen += 420
@@ -1310,6 +1629,33 @@ def _resolve_canvas_badges(canvas: Canvas) -> None:
                 signs = (1.0, -1.0)
             best_pen, best_pos, best_sgn = 10**9, samples[len(samples) // 2], signs[0]
             fracs = fracs_ptm if is_ptm_target else fracs_std
+            sb_ent = canvas.entities[src_id]["bbox"] if src_id in canvas.entities else None
+            db_ent = canvas.entities[dst_id]["bbox"] if dst_id in canvas.entities else None
+            narrow_h = False
+            narrow_v = False
+            clear_perp_cands: List[float] = []
+            if sb_ent and db_ent:
+                h_gap_e = max(db_ent[0] - (sb_ent[0] + sb_ent[2]), sb_ent[0] - (db_ent[0] + db_ent[2]))
+                v_gap_e = max(db_ent[1] - (sb_ent[1] + sb_ent[3]), sb_ent[1] - (db_ent[1] + db_ent[3]))
+                v_ov_e = min(sb_ent[1] + sb_ent[3], db_ent[1] + db_ent[3]) > max(sb_ent[1], db_ent[1])
+                h_ov_e = min(sb_ent[0] + sb_ent[2], db_ent[0] + db_ent[2]) > max(sb_ent[0], db_ent[0])
+                if v_ov_e and -4.0 <= h_gap_e < bw + 12.0 and abs(d_end[1] - s_end[1]) < 24.0:
+                    narrow_h = True
+                    mid_ey = 0.5 * (s_end[1] + d_end[1])
+                    c_up = mid_ey - min(sb_ent[1], db_ent[1]) + 6.0
+                    c_dn = max(sb_ent[1] + sb_ent[3], db_ent[1] + db_ent[3]) - mid_ey + 6.0
+                    clear_perp_cands = [round(bh * 0.1 + 12.0, 1), round(c_up, 1), round(c_dn, 1)]
+                elif h_ov_e and -4.0 <= v_gap_e < bh + 12.0 and abs(d_end[0] - s_end[0]) < 24.0:
+                    narrow_v = True
+                    mid_ex = 0.5 * (s_end[0] + d_end[0])
+                    c_lt = mid_ex - min(sb_ent[0], db_ent[0]) + 6.0
+                    c_rt = max(sb_ent[0] + sb_ent[2], db_ent[0] + db_ent[2]) - mid_ex + 6.0
+                    clear_perp_cands = [round(bw * 0.1 + 12.0, 1), round(c_lt, 1), round(c_rt, 1)]
+            is_short_p = badge_text.strip().upper() == "P"
+            gaps_use: Tuple[float, ...] = ((16.0, 10.0, 7.0, 22.0, 28.0) if is_short_p else (gaps_ptm if is_ptm_target else gaps_std))
+            if narrow_h or narrow_v:
+                extra_g = [g for g in clear_perp_cands if 7.0 <= g <= 34.5]
+                gaps_use = tuple(dict.fromkeys(extra_g + list(gaps_use)))
             done_b = False
             for f_rank, frac in enumerate(fracs):
                 k = int(round(frac * n_s))
@@ -1319,15 +1665,19 @@ def _resolve_canvas_badges(canvas: Canvas) -> None:
                 tx, ty = samples[k + 1][0] - samples[k - 1][0], samples[k + 1][1] - samples[k - 1][1]
                 tlen = max(1e-6, math.hypot(tx, ty))
                 nx_b, ny_b = -ty / tlen, tx / tlen
+                is_vert_or_diag = (abs(ty) / tlen) >= 0.25
                 half_proj = abs(nx_b) * (bw * 0.5) + abs(ny_b) * (bh * 0.5)
                 dirs_cand: List[Tuple[float, float, float, int]] = [(nx_b, ny_b, half_proj, 0)]
                 if abs(nx_b) > 0.2 and abs(ny_b) > 0.2:
                     dirs_cand.append((1.0, 0.0, bw * 0.5, 4))
                     dirs_cand.append((0.0, 1.0, bh * 0.5, 4))
                 for dx_u, dy_u, h_pr, dir_pen in dirs_cand:
-                    for gap in gaps_std:
-                        dist_v = h_pr + gap
-                        gap_pen = int(gap * 2.5) + dir_pen
+                    for gap in gaps_use:
+                        dist_v = max(16.0, h_pr + gap) if (is_short_p and is_vert_or_diag) else (h_pr + gap)
+                        if is_short_p and is_vert_or_diag and gap == 16.0:
+                            gap_pen = 16 + dir_pen
+                        else:
+                            gap_pen = int(gap * 2.5) + dir_pen
                         for sgn in signs:
                             bcx_t = ax + sgn * dx_u * dist_v
                             bcy_t = ay + sgn * dy_u * dist_v
@@ -1338,7 +1688,7 @@ def _resolve_canvas_badges(canvas: Canvas) -> None:
                             pen = gap_pen + f_rank * 3 + same_pen + _base_penalty(brect, check_own=True)
                             if pen < best_pen:
                                 best_pen, best_pos, best_sgn = pen, (bcx_t, bcy_t), sgn
-                                if pen <= 17:
+                                if pen <= 25:
                                     done_b = True
                                     break
                         if done_b:
@@ -1347,9 +1697,23 @@ def _resolve_canvas_badges(canvas: Canvas) -> None:
                         break
                 if (not done_b) and is_exempt_online:
                     brect0 = (ax - bw * 0.5, ay - bh * 0.5, bw, bh)
-                    pen0 = 18 + f_rank * 3 + _base_penalty(brect0, check_own=False)
+                    pen0 = 420 + f_rank * 3 + _base_penalty(brect0, check_own=False)
                     if pen0 < best_pen:
                         best_pen, best_pos, best_sgn = pen0, (ax, ay), signs[0]
+            if best_pen >= 2800 and (narrow_h or narrow_v) and clear_perp_cands and n_s >= 2:
+                k_m = max(1, min(n_s - 1, n_s // 2))
+                ax, ay = samples[k_m]
+                dx_n, dy_n, h_pr_n = (0.0, 1.0, bh * 0.5) if narrow_h else (1.0, 0.0, bw * 0.5)
+                for cg in sorted(set(clear_perp_cands + [g + 4.0 for g in clear_perp_cands])):
+                    if cg > 54.0:
+                        continue
+                    dist_n = h_pr_n + max(12.0, cg)
+                    for sgn in (-1.0, 1.0):
+                        bcx_t, bcy_t = ax + sgn * dx_n * dist_n, ay + sgn * dy_n * dist_n
+                        brect = (bcx_t - bw * 0.5, bcy_t - bh * 0.5, bw, bh)
+                        pen_n = int(cg * 2.5) + _base_penalty(brect, check_own=True)
+                        if pen_n < best_pen:
+                            best_pen, best_pos, best_sgn = pen_n, (bcx_t, bcy_t), sgn
             if best_pen >= 2400 and n_s >= 2:
                 for rf in (0.50, 0.35, 0.65, 0.22, 0.78):
                     k_r = max(1, min(n_s - 1, int(round(rf * n_s))))
@@ -1381,10 +1745,13 @@ def _resolve_canvas_badges(canvas: Canvas) -> None:
                     )
                     lines2 = [" ".join(b_words[:k_sp]), " ".join(b_words[k_sp:])]
                 else:
-                    m_op = re.search(r"(->|→|↔|/)", badge_text.strip())
-                    if m_op and 1 <= m_op.start() and m_op.end() < len(badge_text.strip()):
-                        bt_s = badge_text.strip()
+                    bt_s = badge_text.strip()
+                    m_op = re.search(r"(->|→|↔|/)", bt_s)
+                    if m_op and 1 <= m_op.start() and m_op.end() < len(bt_s):
                         lines2 = [bt_s[: m_op.end()], bt_s[m_op.end():]]
+                    elif len(bt_s) >= 4 and sum(1 for ch in bt_s if "\u4e00" <= ch <= "\u9fff") >= 4:
+                        mid_c = (len(bt_s) + 1) // 2
+                        lines2 = [bt_s[:mid_c], bt_s[mid_c:]]
                 if lines2:
                     bw2 = round(max(_estimate_text_px(ln, badge_fs) for ln in lines2) * 1.12 + 20.0, 1)
                     bh2 = round(badge_fs * 1.22 * 2.0 + 10.0, 1)
@@ -1446,10 +1813,13 @@ class AutoPathway:
         self, title: str = "", subtitle: str = "", case_id: str = "",
         source_refs: Optional[List[str]] = None, quant_vlim: Optional[float] = None,
         layout: str = "vertical_cascade",
+        footnotes: Optional[List[str]] = None, notes: Optional[List[str]] = None,
     ) -> None:
         self.title, self.subtitle, self.case_id = title, subtitle, case_id
         self.source_refs = list(source_refs or [])
         self.quant_vlim, self.layout = quant_vlim, layout
+        self.footnotes: List[str] = list(footnotes or [])
+        self.notes: List[str] = list(notes or [])
         self._bands: List[Dict[str, Any]] = []
         self._membranes, self._organelles, self._cells = [], [], []
         self._synapse_receptors, self._receptors, self._nodes = [], [], []
@@ -1536,7 +1906,7 @@ class AutoPathway:
 
     @staticmethod
     def _norm_panel_b_title(title: str) -> str:
-        t = str(title or "").strip()
+        t = _clean_human_phrase(str(title or "").strip())
         if not t:
             return "Panel B"
         m_b = re.match(r"^(?:[Pp]anel\s+[Bb](?:\s*[:：·•\-—]\s*|\s+|$)|B(?:\s*[:：·•\-—]\s*|\s+|$))(.*)$", t)
@@ -1551,8 +1921,11 @@ class AutoPathway:
         n = min(len(lbls), len(vals))
         lbls, vals = lbls[:n], vals[:n]
         errs = [abs(float(errors[i])) if i < len(errors) and errors[i] is not None else 0.0 for i in range(n)] if errors is not None else None
+        raw_cols = _extra.get("colors")
+        custom_cols = [str(c) if c else None for c in list(raw_cols)[:n]] if raw_cols is not None else None
         rec = {
-            "pid": pid, "labels": lbls, "values": vals, "errors": errs, "title": self._norm_panel_b_title(title), "xlabel": xlabel,
+            "pid": pid, "labels": lbls, "values": vals, "errors": errs, "colors": custom_cols,
+            "title": self._norm_panel_b_title(title), "xlabel": xlabel,
             "data_records": list(data_records) if data_records is not None else None,
             "source_ref": source_ref, "width_px": max(480.0, min(920.0, float(_extra.get("width_px", 640.0)))),
         }
@@ -1565,6 +1938,16 @@ class AutoPathway:
 
     def extra_legend(self, color_hex: str, label: str) -> None:
         self._extra_legend.append((color_hex, label))
+
+    def note(self, text: str) -> None:
+        t = str(text or "").strip()
+        if t:
+            self.notes.append(t)
+
+    def footnote(self, text: str) -> None:
+        t = str(text or "").strip()
+        if t:
+            self.footnotes.append(t)
 
     @staticmethod
     def _grid_w(cws: Sequence[float], lofs: Sequence[float], gap: float) -> float:
@@ -1664,9 +2047,14 @@ class AutoPathway:
 
     def _measure_item(self, it: Dict[str, Any], n_fs: float, sub_fs: float, max_box_w: float) -> Tuple[float, float]:
         if it.get("_is_dna"):
-            pw = max(42.0, _estimate_text_px(it["promoter"], sub_fs) + 14.0) if it.get("promoter") else 0.0
-            gw_t = _estimate_text_px(it["gene_label"], n_fs)
-            gw = max(46.0, gw_t + 22.0) if it.get("log2fc") is not None else (gw_t + 16.0)
+            pw = max(42.0, _estimate_text_px(it["promoter"], sub_fs) + 18.0) if it.get("promoter") else 0.0
+            gl = str(it["gene_label"])
+            fc_tok = ""
+            if it.get("log2fc") is not None and not _bc._HAS_NUM_FC_RE.search(gl):
+                fv = float(it["log2fc"])
+                fc_tok = "0.00" if abs(fv) < 1e-9 else f"{fv:+.2f}"
+            gw_t = _estimate_text_px(gl, n_fs) + (_estimate_text_px(f" {fc_tok}", n_fs * 0.84) if fc_tok else 0.0)
+            gw = (max(52.0, gw_t + 26.0) + 6.0) if it.get("log2fc") is not None else (gw_t + 16.0)
             w = max(160.0, (pw + 18.0 if it.get("promoter") else 18.0) + 38.0 + gw + 12.0)
             arrow_h = max(24.0, n_fs * 1.55)
             h = max(96.0, arrow_h + max(24.0, sub_fs * 1.9) + 24.0)
@@ -1674,15 +2062,18 @@ class AutoPathway:
         lbl = it["label"]
         if isinstance(lbl, str) and len(lbl) > 2 and lbl.startswith("*") and lbl.endswith("*") and lbl.count("*") == 2:
             lbl = lbl[1:-1].strip()
-        bw, bh, _, _ = auto_wrap_box(lbl, min_w=max(92.0, n_fs * 6.0), max_w=max_box_w, font_size=n_fs, sublabel=it.get("sublabel"), sub_font_size=max(sub_fs, round(n_fs * 0.86, 1)))
+        eff_sub = _bc._enrich_quant_sublabel(lbl, it.get("sublabel"), log2fc=it.get("log2fc"), is_na=bool(it.get("is_na")))
+        pad_x_node = 48.0 if it.get("kind") in _bc._PILL_NODE_KINDS else 36.0
+        bw, bh, _, _ = auto_wrap_box(lbl, min_w=max(92.0, n_fs * 6.0), max_w=max_box_w, font_size=n_fs, sublabel=eff_sub, sub_font_size=max(sub_fs, round(n_fs * 0.86, 1)), pad_x=pad_x_node)
         return bw, bh
 
     @staticmethod
     def _measure_synapse_receptor(sr: Dict[str, Any], r_fs: float, sub_fs: float, max_w: Optional[float] = None) -> Tuple[float, float]:
-        eff_mw = float(max_w) if max_w is not None else max(205.0, r_fs * 13.5)
-        bw, bh, _, _ = auto_wrap_box(sr["label"], min_w=max(88.0, r_fs * 5.8), max_w=eff_mw, font_size=r_fs, sublabel=sr.get("sublabel"), sub_font_size=sub_fs)
-        bw = 96.0 if 96.0 >= bw * 0.92 else max(bw, 96.0)
-        bh = 42.0 if 42.0 >= bh * 0.92 else max(bh, 42.0)
+        eff_mw = float(max_w) if max_w is not None else max(215.0, r_fs * 14.0)
+        eff_sub = _bc._enrich_quant_sublabel(sr["label"], sr.get("sublabel"), log2fc=sr.get("log2fc"), is_na=bool(sr.get("is_na")))
+        bw, bh, _, _ = auto_wrap_box(sr["label"], min_w=max(88.0, r_fs * 5.8), max_w=eff_mw, font_size=r_fs, sublabel=eff_sub, sub_font_size=sub_fs, pad_x=36.0)
+        bw = 96.0 if 96.0 >= bw * 0.98 else max(bw, 96.0)
+        bh = 42.0 if 42.0 >= bh * 0.95 else max(bh, 42.0)
         return max(bw, 60.0), bh
 
     @staticmethod
@@ -1720,7 +2111,7 @@ class AutoPathway:
             return []
         n_fs = canvas._px(node_pt)
         sub_fs = max(canvas._px(6.0 if max_box_w is not None else 6.1), round(n_fs * 0.86, 1))
-        eff_max_bw = float(max_box_w) if max_box_w is not None else max(230.0, n_fs * 14.8)
+        eff_max_bw = float(max_box_w) if max_box_w is not None else max(240.0, n_fs * 15.2)
         ncols, nrows, slot_map, col_ws, row_hs = self._measure_container_grid(items, max_cols, n_fs, sub_fs, eff_max_bw, row_gap)
         lof_r = self._col_lof_margins(items, slot_map, ncols)
         zx, zy, zw, zh = zone
@@ -1802,7 +2193,7 @@ class AutoPathway:
                 nf, ns = it.get("fill"), it.get("stroke")
                 if getattr(self, "_neutral_unmapped", False) and it.get("log2fc") is None and not it.get("is_na") and not nf:
                     if it.get("kind") in _NEUTRAL_KINDS:
-                        nf, ns = "#F8FAFC", "#64748B"
+                        nf, ns = "#F1F5F9", "#64748B"
                         canvas._used_unmeasured = True
                     elif it.get("kind") == "metabolite":
                         nf, ns = "#F0FDF4", "#0D9488"
@@ -1829,6 +2220,54 @@ class AutoPathway:
                 lines.append(cur)
                 return lines
         return _wrap_plain_lines(s, lbl_fs, wrap_lim)
+
+    @staticmethod
+    def _is_pure_gene_symbol(lbl: str, is_log2fc_panel: bool = False, is_lin_pos: bool = False) -> bool:
+        s = str(lbl or "").strip()
+        if not s or not re.match(r"^[A-Za-z][A-Za-z0-9\-]{1,10}$", s):
+            return False
+        _non_gene = {
+            "oxphos", "glycolysis", "normoxia", "hypoxia", "control", "ctrl", "treated", "untreated",
+            "baseline", "vehicle", "fibrosis", "apoptosis", "autophagy", "ferroptosis", "necroptosis",
+            "pyroptosis", "inflammation", "metabolism", "angiogenesis", "proliferation", "metastasis",
+            "senescence", "emt", "ros", "mtros", "atp", "adp", "amp", "camp", "gsh", "gssg", "nadph",
+            "nadp", "ecm", "tca", "ppp", "fao", "nes", "fdr", "sem", "cell", "mock", "sham", "tumor",
+            "liver", "mouse", "human", "total", "other", "ratio", "score", "index", "model", "group",
+            "state", "stage", "phase", "early", "late", "high", "low", "wt", "ko", "het", "lof", "gof",
+        }
+        if s.lower() in _non_gene:
+            return False
+        if re.match(r"^[A-Z][A-Z0-9\-]{1,9}$", s):
+            return True
+        if re.match(r"^[A-Z][a-z]{1,6}[0-9][a-z0-9\-]{0,3}$", s):
+            return True
+        if is_log2fc_panel and not is_lin_pos and re.match(r"^[A-Z][a-z]{2,6}$", s):
+            return True
+        return False
+
+    @staticmethod
+    def _canon_deg_symbol(label: str) -> str:
+        """Canonical lowercase gene/protein symbol for DEG deduplication (PPARG == Pparg == PPARG (NR1C3))."""
+        s = re.sub(r"\s*[\(（].*?[\)）]", "", str(label or "")).strip()
+        s = re.sub(r"\s+(?:gene|protein|mrna|蛋白|基因|配体|受体)$", "", s, flags=re.I).strip()
+        return s.strip("*").strip().lower()
+
+    @classmethod
+    def _dedup_entities_by_symbol(
+        cls, ents: Sequence[Dict[str, Any]], by_abs_fc: bool = False
+    ) -> List[Dict[str, Any]]:
+        seen: Dict[str, Dict[str, Any]] = {}
+        order: List[str] = []
+        for e_o in ents:
+            key = cls._canon_deg_symbol(str(e_o.get("label", ""))) or str(e_o.get("id", "")).lower()
+            if key not in seen:
+                seen[key] = e_o
+                order.append(key)
+            elif by_abs_fc and e_o.get("log2fc") is not None:
+                prev_fc = seen[key].get("log2fc")
+                if prev_fc is None or abs(float(e_o["log2fc"])) > abs(float(prev_fc)):
+                    seen[key] = e_o
+        return [seen[k] for k in order]
 
     @staticmethod
     def _is_linear_pos_barh(bp: Dict[str, Any]) -> bool:
@@ -1860,10 +2299,10 @@ class AutoPathway:
         left_val_pad = (max_neg_w + 16.0) if (not is_lin and max_neg_w > 0.0) else 0.0
         right_val_pad = (max_pos_w + 18.0) if (is_lin or max_pos_w > 0.0) else 14.0
         val_need = left_val_pad + right_val_pad
-        want_span = max(240.0, total_w * 0.155)
-        k_req = want_span + val_need + 34.0
-        l_req = min(max(130.0, raw_lbl + 20.0), max(160.0, total_w * 0.14))
-        need_iw = min(k_req + l_req, k_req / 0.64)
+        want_span = max(264.0, total_w * 0.168)
+        k_req = want_span + val_need + 30.0
+        l_req = min(max(124.0, raw_lbl + 16.0), max(156.0, total_w * 0.135))
+        need_iw = min(k_req + l_req, k_req / 0.68)
         need_pw = round(need_iw + 28.0, 1)
         cap_w = min(980.0, max(780.0, round(total_w * 0.46, 1)))
         return min(cap_w, max(title_w, need_pw))
@@ -1882,8 +2321,8 @@ class AutoPathway:
         title_h = (t_fs + 26.0) + max(0, n_tl - 1) * round(t_fs * 1.25, 1)
         lbl_fs = math.ceil(max(13.22, 6.15 * total_w / 510.24) * 10.0) / 10.0
         iw = max(240.0, panel_w - 16.0)
-        raw_lbl = max((_estimate_text_px(lb, lbl_fs) * 1.08 for lb in lbls[:n]), default=80.0)
-        wrap_lim = max(68.0, (min(iw * 0.36, raw_lbl + 12.0) - 8.0) / 1.08)
+        raw_lbl = max((_estimate_text_px(lb, lbl_fs) * 1.04 for lb in lbls[:n]), default=80.0)
+        wrap_lim = max(64.0, (min(iw * 0.285, max(78.0, raw_lbl + 8.0)) - 6.0) / 1.04)
         max_lines = max((len(self._wrap_barh_label(lb, lbl_fs, wrap_lim)) for lb in lbls[:n]), default=1)
         if self._is_linear_pos_barh(bp):
             leg_w = 58.0 + (_estimate_text_px("Elevated (>1.0)", lbl_fs) + _estimate_text_px("Baseline (1.0)", lbl_fs)) * 1.1
@@ -1914,11 +2353,13 @@ class AutoPathway:
         lbl_fs, parts = canvas._px(6.15), []
         is_zh = _is_zh_figure(canvas)
         is_lin_pos = self._is_linear_pos_barh(bp)
+        hdr_blob = f"{bp_title} {bp.get('xlabel', '')}"
         is_log2fc_panel = (
             (not is_lin_pos)
             and bool(canvas._used_rdbu or getattr(self, "_neutral_unmapped", False))
-            and bool(re.search(r"log2|log\s*2\s*fc|\blfc\b", f"{bp_title} {bp.get('xlabel', '')}", re.I))
+            and bool(re.search(r"log[2₂]|log\s*[2₂]\s*fc|\blfc\b|差异表达|differential\s+expr|\bdeg", hdr_blob, re.I))
         )
+        custom_cols: Optional[List[Optional[str]]] = bp.get("colors")
         ref_val = (1.0 if (min(values[:n]) <= 1.05 <= max(values[:n])) else 0.0) if is_lin_pos else 0.0
         if is_lin_pos:
             leg_specs: List[Tuple[str, str, str, str, str]] = []
@@ -1942,7 +2383,8 @@ class AutoPathway:
         cur_lx, leg_row = ix + 8.0, 0
         for kind_l, col_f, col_s, ltxt, lid in leg_specs:
             icon_w = 22.0 if kind_l == "errbar" else 14.0
-            item_w = icon_w + 6.0 + _estimate_text_px(ltxt, lbl_fs) * 1.10 + 18.0
+            txt_gap = 9.0 if kind_l == "errbar" else 7.0
+            item_w = icon_w + txt_gap + _estimate_text_px(ltxt, lbl_fs) * 1.06 + 18.0
             if cur_lx + item_w - 18.0 > ix + iw - 6.0 and cur_lx > ix + 10.0:
                 cur_lx, leg_row = ix + 8.0, leg_row + 1
             cy_l = iy + 6.0 + leg_row * leg_row_h + leg_row_h * 0.5
@@ -1950,57 +2392,113 @@ class AutoPathway:
                 parts.append(f'<rect x="{cur_lx:.1f}" y="{cy_l - 7:.1f}" width="14" height="14" rx="3" fill="{col_f}" stroke="{col_s}" stroke-width="0.9"/>')
             else:
                 parts.append(f'<path d="M {cur_lx + 1:.1f} {cy_l:.1f} L {cur_lx + 21:.1f} {cy_l:.1f} M {cur_lx + 1:.1f} {cy_l - 5:.1f} L {cur_lx + 1:.1f} {cy_l + 5:.1f} M {cur_lx + 21:.1f} {cy_l - 5:.1f} L {cur_lx + 21:.1f} {cy_l + 5:.1f}" fill="none" stroke="{col_s}" stroke-width="1.8" stroke-linecap="round"/>')
-            parts.append(f'<text id="{lid}" x="{cur_lx + icon_w + 6:.1f}" y="{cy_l + lbl_fs * 0.35:.1f}" font-size="{lbl_fs:.1f}" font-weight="600" fill="#1E293B">{_format_bio_svg_text(ltxt, lbl_fs)}</text>')
+            parts.append(f'<text id="{lid}" x="{cur_lx + icon_w + txt_gap:.1f}" y="{cy_l + lbl_fs * 0.35:.1f}" font-size="{lbl_fs:.1f}" font-weight="600" fill="#1E293B">{_format_bio_svg_text(ltxt, lbl_fs)}</text>')
             cur_lx += item_w
 
         leg_bottom = iy + 10.0 + (leg_row + 1) * leg_row_h
         parts.append(f'<line x1="{ix + 6:.1f}" y1="{leg_bottom:.1f}" x2="{ix + iw - 6:.1f}" y2="{leg_bottom:.1f}" stroke="#E2E8F0" stroke-width="1.0"/>')
         plot_top = leg_bottom + 12.0
 
+        # 3. Tight data-driven xlim FIRST so exact interior slack reclaims wide plot axis (>=52-58% of card!)
         if is_lin_pos:
+            max_pos = max(0.4, max(values[i] + (errs[i] if errs is not None else 0.0) for i in range(n)))
+            xlim = max(max_pos * 1.06, math.ceil((max_pos * 1.15 - (0.04 if max_pos >= 1.5 else 0.0)) * 2.0) / 2.0)
             val_strs = [f"{values[i]:.2f}" + (f" ± {errs[i]:.2f}" if errs is not None else "") for i in range(n)]
         else:
+            max_abs = max(0.4, max(abs(values[i]) + (errs[i] if errs is not None else 0.0) for i in range(n)))
+            xlim = max(max_abs * 1.06, math.ceil((max_abs * 1.12 - (0.04 if max_abs >= 1.5 else 0.0)) * 2.0) / 2.0)
             val_strs = [f"{('0.00' if abs(values[i]) < 1e-9 else f'{values[i]:+.2f}')}" + (f" ± {errs[i]:.2f}" if errs is not None else "") for i in range(n)]
         val_ws = [_estimate_text_px(s, lbl_fs) * 1.04 for s in val_strs]
-        max_pos_w = max((val_ws[i] for i in range(n) if values[i] >= 0.0), default=0.0)
-        max_neg_w = max((val_ws[i] for i in range(n) if values[i] < 0.0), default=0.0)
-        left_val_pad = (max_neg_w + 16.0) if (not is_lin_pos and max_neg_w > 0.0) else 0.0
-        right_val_pad = (max_pos_w + 18.0) if (is_lin_pos or max_pos_w > 0.0) else 14.0
 
-        want_span_r = max(240.0, canvas.width * 0.15)
-        lbl_budget = max(96.0, iw - 30.0 - left_val_pad - right_val_pad - want_span_r)
-        raw_max_lbl = max(_estimate_text_px(lb, lbl_fs) * 1.08 for lb in labels)
-        max_lbl_w = min(iw * 0.36, raw_max_lbl + 12.0, lbl_budget)
-        wrapped_lbls = [self._wrap_barh_label(lb, lbl_fs, max(68.0, (max_lbl_w - 8.0) / 1.08)) for lb in labels]
-        actual_lbl_w = max(_estimate_text_px(ln, lbl_fs) * 1.08 for wls in wrapped_lbls for ln in wls)
-        lbl_right_x = ix + 6.0 + min(max(iw * 0.37, actual_lbl_w + 8.0), max(64.0, min(lbl_budget, actual_lbl_w + 8.0)))
+        raw_max_lbl = max(_estimate_text_px(lb, lbl_fs) * 1.04 for lb in labels[:n])
+        max_lbl_cap = min(iw * 0.285, max(78.0, raw_max_lbl + 8.0))
+        wrapped_lbls = [self._wrap_barh_label(lb, lbl_fs, max(64.0, (max_lbl_cap - 6.0) / 1.04)) for lb in labels[:n]]
+        actual_lbl_w = max(_estimate_text_px(ln, lbl_fs) * 1.04 for wls in wrapped_lbls for ln in wls)
+        lbl_right_x = ix + 8.0 + min(max_lbl_cap, actual_lbl_w + 4.0)
 
-        base_left = lbl_right_x + 16.0
-        avail_w_raw = max(140.0, (ix + iw - 8.0) - base_left)
-        if left_val_pad + right_val_pad > max(0.0, avail_w_raw - 140.0):
-            s_pad = max(0.0, avail_w_raw - 140.0) / max(1.0, left_val_pad + right_val_pad)
-            left_val_pad *= s_pad
-            right_val_pad *= s_pad
+        base_left = lbl_right_x + 12.0
+        avail_w_raw = max(140.0, (ix + iw - 10.0) - base_left)
+        if is_lin_pos:
+            def _lin_rpad(span_c: float) -> float:
+                rp = 6.0
+                for ii in range(n):
+                    ri = (values[ii] + (errs[ii] if errs is not None else 0.0)) / max(1e-6, xlim)
+                    rp = max(rp, val_ws[ii] + 12.0 - max(0.0, 1.0 - ri) * span_c)
+                return rp
+            lo_s, hi_s = 120.0, avail_w_raw
+            if lo_s + _lin_rpad(lo_s) > avail_w_raw:
+                axis_span = max(120.0, avail_w_raw - min(avail_w_raw * 0.35, _lin_rpad(lo_s)))
+                left_val_pad = 0.0
+                right_val_pad = max(4.0, avail_w_raw - axis_span)
+            else:
+                for _ in range(14):
+                    mid_s = 0.5 * (lo_s + hi_s)
+                    if mid_s + _lin_rpad(mid_s) <= avail_w_raw:
+                        lo_s = mid_s
+                    else:
+                        hi_s = mid_s
+                axis_span = lo_s
+                left_val_pad = 0.0
+                right_val_pad = max(6.0, avail_w_raw - axis_span)
+            half_span = axis_span * 0.5
+        else:
+            def _div_pads(hs_c: float) -> Tuple[float, float]:
+                lp, rp = 0.0, 6.0
+                for ii in range(n):
+                    ei = errs[ii] if errs is not None else 0.0
+                    vi = values[ii]
+                    if vi < 0.0:
+                        rn = (abs(vi) + ei) / max(1e-6, xlim)
+                        lp = max(lp, val_ws[ii] + 12.0 - max(0.0, 1.0 - rn) * hs_c)
+                    else:
+                        rp_i = (vi + ei) / max(1e-6, xlim)
+                        rp = max(rp, val_ws[ii] + 12.0 - max(0.0, 1.0 - rp_i) * hs_c)
+                return lp, rp
+            lo_h, hi_h = 60.0, avail_w_raw * 0.5
+            lp0, rp0 = _div_pads(lo_h)
+            if lp0 + 2.0 * lo_h + rp0 > avail_w_raw:
+                s_pad = max(0.0, avail_w_raw - 120.0) / max(1.0, lp0 + rp0)
+                left_val_pad, right_val_pad = lp0 * s_pad, rp0 * s_pad
+                axis_span = max(120.0, avail_w_raw - left_val_pad - right_val_pad)
+                half_span = axis_span * 0.5
+            else:
+                for _ in range(14):
+                    mid_h = 0.5 * (lo_h + hi_h)
+                    lpm, rpm = _div_pads(mid_h)
+                    if lpm + 2.0 * mid_h + rpm <= avail_w_raw:
+                        lo_h = mid_h
+                    else:
+                        hi_h = mid_h
+                half_span = lo_h
+                left_val_pad, right_val_pad = _div_pads(half_span)
+                axis_span = 2.0 * half_span
         plot_left = base_left + left_val_pad
-        plot_x_max = ix + iw - 8.0 - right_val_pad
-        axis_span = max(120.0, plot_x_max - plot_left)
-        half_span = axis_span / 2.0
+        plot_x_max = plot_left + axis_span
         x_zero = plot_left if is_lin_pos else (plot_left + half_span)
         xlabel_cx = plot_left + half_span
 
-        # 4. Vertical axis & capped bar pitch (>= 10px below ticks, zero bottom clip!)
+        # 4. Vertical axis: compact pitch for sparse charts (n<8); full comfortable height for dense charts (n>=8)
         tick_h = lbl_fs * 1.15
-        bottom_axis_h = 28.0 + 2.30 * lbl_fs
-        max_row_h = max(64.0, round(lbl_fs * 3.8, 1))
-        avail_plot_h = max(n * 34.0, (iy + ih - bottom_axis_h) - plot_top)
-        row_h = min(max_row_h, max(40.0, avail_plot_h) / n)
+        bottom_axis_h = 30.0 + 2.30 * lbl_fs
+        max_lbl_lines = max((len(wls) for wls in wrapped_lbls), default=1)
+        min_safe_row_h = max(lbl_fs * 1.65, max_lbl_lines * (lbl_fs * 1.24) + 10.0)
+        avail_plot_h = max(n * min_safe_row_h, (iy + ih - bottom_axis_h) - plot_top)
+        if n >= 8:
+            has_notes_b = bool(getattr(self, "notes", None) or getattr(self, "footnotes", None))
+            sum_res = (
+                210.0 if (has_notes_b and avail_plot_h > n * 52.0 + 210.0)
+                else (165.0 if avail_plot_h > n * 58.0 + 165.0 else 0.0)
+            )
+            max_row_h = max(min_safe_row_h, max(46.0, min(68.0, (avail_plot_h - sum_res) / n)))
+        else:
+            cap_stride = 52.0 if n <= 6 else 48.0
+            max_row_h = max(min_safe_row_h, min(cap_stride, round(lbl_fs * 2.55, 1)))
+        row_h = min(max_row_h, avail_plot_h / n)
         plot_bottom = plot_top + n * row_h
-        bar_h = min(44.0, max(18.0, row_h * 0.62))
+        bar_h = min(30.0 if n >= 8 else 28.0, max(16.0, row_h * 0.56))
 
-        # 5. Linear [0, max*1.25] (positive ratio/fold-change) OR symmetric diverging x-axis
+        # 5. Integer ticks & subtle dashed vertical gridlines
         if is_lin_pos:
-            max_pos = max(0.4, max(values[i] + (errs[i] if errs is not None else 0.0) for i in range(n)))
-            xlim = math.ceil((max_pos * 1.25) * 2.0) / 2.0
             if xlim < 1.0:
                 ticks = [0.0, round(xlim * 0.5, 2), xlim]
             else:
@@ -2015,8 +2513,6 @@ class AutoPathway:
                 ticks = [float(t) for t in range(0, max_int + 1) if t % chosen_step == 0]
             px_scale = axis_span / xlim
         else:
-            max_abs = max(0.4, max(abs(values[i]) + (errs[i] if errs is not None else 0.0) for i in range(n)))
-            xlim = math.ceil((max_abs * 1.22) * 2.0) / 2.0
             if xlim < 1.0:
                 ticks = [-xlim, 0.0, xlim]
             else:
@@ -2044,55 +2540,67 @@ class AutoPathway:
             parts.append(f'<line id="{panel_id}-ref-axis" x1="{x_ref:.1f}" y1="{plot_top:.1f}" x2="{x_ref:.1f}" y2="{plot_bottom:.1f}" stroke="#475569" stroke-width="1.6" stroke-dasharray="5,3"/>')
         parts.append(f'<line id="{panel_id}-xaxis" x1="{plot_left:.1f}" y1="{plot_bottom:.1f}" x2="{plot_x_max:.1f}" y2="{plot_bottom:.1f}" stroke="#64748B" stroke-width="1.4"/>')
 
-        tick_lbl_y = plot_bottom + 6.0 + lbl_fs * 0.92
+        tick_lbl_y = plot_bottom + 7.0 + lbl_fs * 0.92
         for k, tv in enumerate(ticks):
             tx_g = _x(tv)
             t_txt = "0" if abs(tv) < 1e-9 else f"{tv:g}"
             parts.append(f'<line x1="{tx_g:.1f}" y1="{plot_bottom:.1f}" x2="{tx_g:.1f}" y2="{plot_bottom + 5:.1f}" stroke="#64748B" stroke-width="1.3"/>')
             parts.append(f'<text id="{panel_id}-xtick-{k}" x="{tx_g:.1f}" y="{tick_lbl_y:.1f}" text-anchor="middle" font-size="{lbl_fs:.1f}" fill="#334155">{_xml_escape(t_txt)}</text>')
 
-        raw_xl = str(bp.get("xlabel") or "").strip()
+        raw_xl = _clean_human_phrase(str(bp.get("xlabel") or "").strip())
         if raw_xl:
             if errs is None and ("±" in raw_xl or "+/-" in raw_xl):
                 raw_xl = re.sub(r"\s*\(?\s*(?:±|\+/-)\s*.*$", "", raw_xl).strip() or "log2FC"
             xlabel_y = plot_bottom + 18.0 + tick_h + lbl_fs * 0.92
             parts.append(f'<text id="{panel_id}-xlabel" x="{xlabel_cx:.1f}" y="{xlabel_y:.1f}" text-anchor="middle" font-size="{lbl_fs:.1f}" font-weight="600" fill="#0F172A">{_format_bio_svg_text(raw_xl, lbl_fs)}</text>')
+            axis_bottom_y = xlabel_y + lbl_fs * 0.35
+        else:
+            axis_bottom_y = tick_lbl_y + lbl_fs * 0.35
 
-        # 6. Bars, error bars, right-aligned y-labels, and zero-collision value annotations
+        # 6. Bars, error bars, right-aligned y-labels (auto-italic pure gene symbols), and zero-collision value labels
         line_h = lbl_fs * 1.24
-        cap_h = min(10.0, bar_h * 0.42)
-        rdbu_lim = canvas.quant_vlim or 3.5
+        cap_h = min(10.0, bar_h * 0.46)
+        bar_vlim = (
+            (canvas.quant_vlim or 3.5)
+            if (is_log2fc_panel or (canvas._used_rdbu and canvas.quant_vlim and max(abs(x) for x in values[:n]) <= canvas.quant_vlim * 1.35))
+            else max(0.4, max(abs(x) for x in values[:n]) * 1.05)
+        )
         for i in range(n):
             cy = plot_top + (i + 0.5) * row_h
             v, e = values[i], (errs[i] if errs is not None else 0.0)
             x_val, err_px = _x(v), e * px_scale
 
             wlines = wrapped_lbls[i]
+            is_gene_lbl = len(wlines) == 1 and self._is_pure_gene_symbol(wlines[0], is_log2fc_panel=is_log2fc_panel, is_lin_pos=is_lin_pos)
+            it_attr = ' font-style="italic"' if is_gene_lbl else ""
             fy_l = cy - (len(wlines) - 1) * line_h / 2.0 + lbl_fs * 0.35
             tspans = "".join(_format_svg_line_tspans(ls, lbl_fs, lbl_right_x, fy_l + li * line_h) for li, ls in enumerate(wlines))
-            parts.append(f'<text id="{panel_id}-ylbl-{i}" text-anchor="end" font-size="{lbl_fs:.1f}" font-weight="600" fill="#0F172A">{tspans}</text>')
+            parts.append(f'<text id="{panel_id}-ylbl-{i}" text-anchor="end" font-size="{lbl_fs:.1f}"{it_attr} font-weight="600" fill="#0F172A">{tspans}</text>')
 
+            c_override = custom_cols[i] if (custom_cols and i < len(custom_cols) and custom_cols[i]) else None
             if is_lin_pos:
                 if ref_val == 1.0 and abs(v - 1.0) <= 1e-6:
-                    bfill, bstroke, vcol = "#64748B", "#334155", "#334155"
+                    bfill, bstroke, vcol = c_override or "#64748B", "#334155", "#334155"
                 elif ref_val == 1.0 and v < 1.0 - 1e-6:
-                    bfill, bstroke, vcol = "#2166AC", "#1E3A8A", "#1E3A8A"
+                    bfill, bstroke, vcol = c_override or "#2166AC", "#1E3A8A", "#1E3A8A"
                 else:
-                    bfill, bstroke, vcol = "#0F766E", "#115E59", "#115E59"
+                    bfill, bstroke, vcol = c_override or "#0F766E", "#115E59", "#115E59"
                 bx, bw = x_zero, max(1.5, x_val - x_zero)
             elif v >= 0.0:
                 bx, bw = x_zero, max(1.5, x_val - x_zero)
-                bfill = _bc.map_rdbu_r(v, rdbu_lim, canvas.palette)[0] if is_log2fc_panel else "#B2182B"
+                bfill = c_override or _bc.map_rdbu_r(v, bar_vlim, canvas.palette)[0]
                 bstroke, vcol = "#7F1D1D", "#7F1D1D"
             else:
                 bx, bw = x_val, max(1.5, x_zero - x_val)
-                bfill = _bc.map_rdbu_r(v, rdbu_lim, canvas.palette)[0] if is_log2fc_panel else "#2166AC"
+                bfill = c_override or _bc.map_rdbu_r(v, bar_vlim, canvas.palette)[0]
                 bstroke, vcol = "#1E3A8A", "#1E3A8A"
             parts.append(f'<rect id="{panel_id}-bar-{i}" x="{bx:.1f}" y="{cy - bar_h / 2:.1f}" width="{bw:.1f}" height="{bar_h:.1f}" rx="3" fill="{bfill}" stroke="{bstroke}" stroke-width="0.9"/>')
 
+            eff_lo, eff_hi = x_val, x_val
             if errs is not None and e > 1e-9:
                 x_lo = max(plot_left + 2.0, x_val - err_px)
                 x_hi = min(plot_x_max - 2.0, x_val + err_px)
+                eff_lo, eff_hi = min(x_lo, x_val - err_px), max(x_hi, x_val + err_px)
                 d_err = (
                     f"M {x_lo:.1f} {cy:.1f} L {x_hi:.1f} {cy:.1f} "
                     f"M {x_lo:.1f} {cy - cap_h / 2:.1f} L {x_lo:.1f} {cy + cap_h / 2:.1f} "
@@ -2102,18 +2610,200 @@ class AutoPathway:
                 parts.append(f'<path id="{panel_id}-err-{i}" d="{d_err}" fill="none" stroke="#0F172A" stroke-width="1.8" stroke-linecap="round"/>')
 
             if is_lin_pos or v >= 0.0:
-                v_tx, v_anch = x_val + err_px + 12.0, "start"
+                v_tx, v_anch = eff_hi + 10.0, "start"
             else:
-                v_tx, v_anch = x_val - err_px - 10.0, "end"
+                v_tx, v_anch = eff_lo - 10.0, "end"
             parts.append(f'<text id="{panel_id}-val-{i}" x="{v_tx:.1f}" y="{cy + lbl_fs * 0.35:.1f}" text-anchor="{v_anch}" font-size="{lbl_fs:.1f}" font-weight="600" fill="{vcol}">{_xml_escape(val_strs[i])}</text>')
 
-        canvas.raw("layer-panels", f'<g id="{panel_id}">{"".join(parts)}</g>')
         records = bp.get("data_records")
         if records is None:
             records = [
                 ({"label": labels[i], "value": values[i], "error": errs[i]} if errs is not None else {"label": labels[i], "value": values[i]})
                 for i in range(n)
             ]
+
+        # 7. Publication-style Quantitative & Pathway Summary when leftover vertical space >= 120px
+        leftover_h = (iy + ih) - axis_bottom_y
+        if leftover_h >= 120.0:
+            sum_fs = canvas._px(6.1)
+            hdr_s_fs = canvas._px(6.25)
+            div_y = round(axis_bottom_y + 16.0, 1)
+            box_x, box_w = ix + 8.0, max(120.0, iw - 16.0)
+            box_y = round(div_y + 12.0, 1)
+            box_h = round(max(84.0, (iy + ih - 4.0) - box_y), 1)
+            parts.append(f'<line id="{panel_id}-summary-div" x1="{box_x:.1f}" y1="{div_y:.1f}" x2="{box_x + box_w:.1f}" y2="{div_y:.1f}" stroke="#E2E8F0" stroke-width="1.2"/>')
+            parts.append(f'<rect id="{panel_id}-summary-box" x="{box_x:.1f}" y="{box_y:.1f}" width="{box_w:.1f}" height="{box_h:.1f}" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.0"/>')
+            sum_title = "定量与通路摘要" if is_zh else "Quantitative & Pathway Summary"
+            cur_sy = box_y + hdr_s_fs + 12.0
+            parts.append(f'<text id="{panel_id}-summary-title" x="{box_x + 14.0:.1f}" y="{cur_sy:.1f}" font-size="{hdr_s_fs:.1f}" font-weight="700" fill="#0F172A">{_xml_escape(sum_title)}</text>')
+            cur_sy += 10.0
+
+            n_up = sum(1 for v_i in values[:n] if (v_i > ref_val + 1e-6 if is_lin_pos else v_i > 1e-9))
+            n_dn = sum(1 for v_i in values[:n] if (v_i < ref_val - 1e-6 if is_lin_pos else v_i < -1e-9))
+            n_eq = n - n_up - n_dn
+            # Deduplicate pathway entities by canonical symbol so PPARG + Pparg count as 1 unique DEG!
+            p_meas = self._dedup_entities_by_symbol(
+                [e_o for e_o in canvas.entities.values() if e_o.get("log2fc") is not None], by_abs_fc=True
+            )
+            p_na = self._dedup_entities_by_symbol([e_o for e_o in canvas.entities.values() if e_o.get("is_na")])
+            p_unm = self._dedup_entities_by_symbol([
+                e_o for e_o in canvas.entities.values()
+                if e_o.get("log2fc") is None and not e_o.get("is_na") and e_o.get("kind") in _NEUTRAL_KINDS
+            ])
+            p_lof = self._dedup_entities_by_symbol([e_o for e_o in canvas.entities.values() if e_o.get("lof")])
+
+            # Labeled compact data-driven stacked proportion bar (never an unlabeled decorative bar!)
+            if (n_up + n_dn) > 0 and box_h >= 150.0:
+                pb_x, pb_w, pb_h = box_x + 14.0, max(60.0, box_w - 28.0), 10.0
+                na_seg = len(p_na) if is_log2fc_panel else n_eq
+                tot_seg = max(1, n_up + n_dn + na_seg)
+                w_up = pb_w * (n_up / tot_seg)
+                w_dn = pb_w * (n_dn / tot_seg)
+                w_na = max(0.0, pb_w - w_up - w_dn)
+                c_up = "#0F766E" if is_lin_pos else "#B2182B"
+                if is_lin_pos:
+                    pb_lbl = (f"分布: {n_up} 升高 / {n_eq} 基线 / {n_dn} 降低" if is_zh else f"Chart balance: {n_up} elev / {n_eq} base / {n_dn} low")
+                elif is_log2fc_panel:
+                    na_suf = f" / {len(p_na)} NA" if p_na else ""
+                    pb_lbl = (f"分布: {n_up} 上调 / {n_dn} 下调{na_suf}" if is_zh else f"Chart balance: {n_up} up / {n_dn} down{na_suf}")
+                else:
+                    pb_lbl = (f"分布: {n_up} 正向 / {n_dn} 负向" if is_zh else f"Chart balance: {n_up} pos / {n_dn} neg")
+                bl_fs = canvas._px(6.0)
+                cur_sy += bl_fs * 0.85
+                parts.append(f'<text id="{panel_id}-summary-barlbl" x="{pb_x:.1f}" y="{cur_sy:.1f}" font-size="{bl_fs:.1f}" font-weight="600" fill="#475569">{_xml_escape(pb_lbl)}</text>')
+                cur_sy += 6.0
+                parts.append(f'<rect x="{pb_x:.1f}" y="{cur_sy:.1f}" width="{pb_w:.1f}" height="{pb_h:.1f}" rx="4" fill="#E2E8F0"/>')
+                if w_up > 0.5:
+                    parts.append(f'<rect x="{pb_x:.1f}" y="{cur_sy:.1f}" width="{w_up:.1f}" height="{pb_h:.1f}" rx="3" fill="{c_up}"/>')
+                if w_dn > 0.5:
+                    parts.append(f'<rect x="{pb_x + w_up:.1f}" y="{cur_sy:.1f}" width="{w_dn:.1f}" height="{pb_h:.1f}" rx="3" fill="#2166AC"/>')
+                if w_na > 0.5:
+                    parts.append(f'<rect x="{pb_x + w_up + w_dn:.1f}" y="{cur_sy:.1f}" width="{w_na:.1f}" height="{pb_h:.1f}" rx="3" fill="#94A3B8"/>')
+                cur_sy += pb_h + 10.0
+
+            def _short_lbl(s_lb: str) -> str:
+                s_c = _format_plain_sci_text(str(s_lb or "").strip())
+                return (s_c[:22] + "…") if len(s_c) > 23 else s_c
+
+            def _fmt_v(val_x: float) -> str:
+                return f"{val_x:.2f}" if is_lin_pos else f"{val_x:+.2f}"
+
+            sum_bullets: List[Tuple[str, Optional[str]]] = []
+            # Priority 1: Concise deduplicated unique counts
+            if is_lin_pos:
+                sum_bullets.append((f"定量条目 (n={n}): 升高 {n_up}, 基线 {n_eq}, 降低 {n_dn}" if is_zh else f"Measured entries (n={n}): {n_up} elevated, {n_eq} baseline, {n_dn} reduced", None))
+            elif is_log2fc_panel:
+                deg_note = ""
+                if p_meas and len(p_meas) != n:
+                    pm_up = sum(1 for e_o in p_meas if float(e_o["log2fc"]) > 1e-9)
+                    pm_dn = sum(1 for e_o in p_meas if float(e_o["log2fc"]) < -1e-9)
+                    deg_note = (f" | 通路去重 DEG: {len(p_meas)} ({pm_up}↑/{pm_dn}↓)" if is_zh else f" | Pathway unique DEGs: {len(p_meas)} ({pm_up} up, {pm_dn} down)")
+                sum_bullets.append((
+                    (f"定量标志物 (n={n}): 上调 {n_up}, 下调 {n_dn}{deg_note}" if is_zh else f"Measured markers (n={n}): {n_up} up, {n_dn} down{deg_note}"),
+                    None,
+                ))
+            else:
+                if p_meas:
+                    pm_up = sum(1 for e_o in p_meas if float(e_o["log2fc"]) > 1e-9)
+                    pm_dn = sum(1 for e_o in p_meas if float(e_o["log2fc"]) < -1e-9)
+                    sum_bullets.append((
+                        f"通路唯一 DEG (n={len(p_meas)}): 上调 {pm_up}, 下调 {pm_dn}" if is_zh
+                        else f"Pathway unique DEGs (n={len(p_meas)}): {pm_up} up, {pm_dn} down",
+                        None,
+                    ))
+                else:
+                    sum_bullets.append((f"图表条目 (n={n}): 正向 {n_up}, 负向 {n_dn}" if is_zh else f"Chart entries (n={n}): {n_up} pos, {n_dn} neg", None))
+
+            # Priority 2: Deduplicated NA / Unmeasured / LOF status
+            status_bits: List[str] = []
+            if p_na:
+                na_names = ", ".join(_short_lbl(str(e_o["label"])) for e_o in p_na[:3])
+                status_bits.append(f"NA: {len(p_na)} ({na_names})" if len(p_na) <= 3 else f"NA: {len(p_na)} ({na_names}…)")
+            if p_unm:
+                status_bits.append(f"未测蛋白: {len(p_unm)}" if is_zh else f"Unmeasured: {len(p_unm)}")
+            if p_lof:
+                lof_names = ", ".join(_short_lbl(str(e_o["label"])) for e_o in p_lof[:3])
+                status_bits.append(f"LOF: {len(p_lof)} ({lof_names})" if len(p_lof) <= 3 else f"LOF: {len(p_lof)} ({lof_names}…)")
+            if status_bits:
+                sum_bullets.append(("; ".join(status_bits), None))
+
+            # Priority 3: Optional FDR / padj range if present in data_records
+            q_vals: List[float] = []
+            q_key_lbl = "FDR q"
+            for dr in records:
+                if not isinstance(dr, dict):
+                    continue
+                for qk, ql in (("FDR_q", "FDR q"), ("fdr_q", "FDR q"), ("fdr", "FDR"), ("padj", "padj"), ("pvalue", "p")):
+                    qv = dr.get(qk)
+                    if isinstance(qv, (int, float)) and not math.isnan(float(qv)):
+                        q_vals.append(float(qv))
+                        q_key_lbl = ql
+                        break
+            if q_vals:
+                q_lo, q_hi = min(q_vals), max(q_vals)
+                sum_bullets.append((f"{q_key_lbl} (n={len(q_vals)}): {q_lo:.4g}–{q_hi:.4g}", None))
+
+            # Priority 4: Explicit footnotes/notes & conflict/missing disclosures
+            for fn_txt in list(getattr(self, "notes", [])) + list(getattr(self, "footnotes", [])):
+                fn_c = _format_plain_sci_text(str(fn_txt or "").strip())
+                if fn_c:
+                    sum_bullets.append((fn_c, None))
+
+            _note_kw = re.compile(r"conflict|contradict|missing|caveat|source|note[:：]|矛盾|冲突|缺失|注[:：]|未提供|采信", re.I)
+            moved_set = getattr(canvas, "_panel_b_moved_notes", None)
+            if moved_set is None:
+                moved_set = set()
+                setattr(canvas, "_panel_b_moved_notes", moved_set)
+            for _chx, raw_el in self._extra_legend:
+                el_c = str(raw_el or "").strip()
+                if el_c and el_c not in moved_set and (len(el_c) >= 34 or _note_kw.search(el_c)):
+                    sum_bullets.append((_format_plain_sci_text(el_c), el_c))
+
+            # Priority 5: Compact single-line range ONLY when chart is sparse & room is generous (avoid repeating bar labels!)
+            if n <= 6 and box_h >= 210.0 and len(sum_bullets) < 5:
+                if is_lin_pos:
+                    top_hi = max(zip(values[:n], labels[:n]), default=None)
+                    if top_hi:
+                        sum_bullets.append(((f"最高值: {_short_lbl(top_hi[1])} ({_fmt_v(top_hi[0])})" if is_zh else f"Peak: {_short_lbl(top_hi[1])} ({_fmt_v(top_hi[0])})"), None))
+                else:
+                    src_pairs = (
+                        [(float(e_o["log2fc"]), str(e_o["label"])) for e_o in p_meas]
+                        if (p_meas and not is_log2fc_panel)
+                        else [(values[i], labels[i]) for i in range(n)]
+                    )
+                    max_p = max((pr for pr in src_pairs if pr[0] > 1e-9), default=None)
+                    min_p = min((pr for pr in src_pairs if pr[0] < -1e-9), default=None)
+                    r_bits = []
+                    if max_p:
+                        r_bits.append(f"{_short_lbl(max_p[1])} ({max_p[0]:+.2f})")
+                    if min_p:
+                        r_bits.append(f"{_short_lbl(min_p[1])} ({min_p[0]:+.2f})")
+                    if r_bits:
+                        sum_bullets.append(((("极值: " if is_zh else "Range: ") + " / ".join(r_bits)), None))
+
+            lh_s = round(sum_fs * 1.40, 1)
+            max_sum_w = max(80.0, (box_w - 28.0) / 1.08)
+            max_sy = box_y + box_h - 10.0
+            cur_sy += sum_fs * 0.85
+            s_idx = 0
+            for bul_txt, orig_extra in sum_bullets:
+                if s_idx >= 5:
+                    break
+                wls_s = _wrap_plain_lines(f"• {bul_txt}", sum_fs, max_sum_w)
+                need_y = cur_sy + (len(wls_s) - 1) * lh_s + sum_fs * 0.30
+                if need_y > max_sy:
+                    continue
+                tsp_s = "".join(
+                    f'<tspan x="{box_x + 14.0:.1f}" y="{cur_sy + li * lh_s:.1f}">{_xml_escape(ln)}</tspan>'
+                    for li, ln in enumerate(wls_s)
+                )
+                parts.append(f'<text id="{panel_id}-summary-{s_idx}" font-size="{sum_fs:.1f}" fill="#334155">{tsp_s}</text>')
+                cur_sy += len(wls_s) * lh_s + 4.0
+                s_idx += 1
+                if orig_extra is not None:
+                    moved_set.add(orig_extra)
+
+        canvas.raw("layer-panels", f'<g id="{panel_id}">{"".join(parts)}</g>')
         canvas.panels.append({"id": panel_id, "kind": "pure_svg_barh", "title": bp_title, "bbox": [round(fx, 1), round(fy, 1), round(fw, 1), round(fh, 1)], "data_records": records, "source_ref": bp["source_ref"]})
         return panel_id
 
@@ -2942,7 +3632,7 @@ class AutoPathway:
             for _pass in range(6):
                 n_fs = _px_est(7.15, total_w)
                 sub_fs = max(_px_est(6.1, total_w), round(n_fs * 0.86, 1))
-                v_max_box_w = min(280.0, max(210.0, round(n_fs * 11.2, 1)))
+                v_max_box_w = min(304.0, max(224.0, round(n_fs * 12.2, 1)))
                 row_gap_v = max(48.0, round(n_fs * 2.55, 1))
                 col_gap_v = max(40.0, round(n_fs * 2.1, 1))
                 o_fs = _px_est(6.0, total_w)
@@ -3029,7 +3719,8 @@ class AutoPathway:
         else:
             canvas_w = total_w
             mem_map = {m["after_band"]: m for m in self._membranes}
-            mem_gap = max(36.0, probe_canvas._px(5.6) + 24.0)
+            has_tall_rec = any(r.get("sublabel") or r.get("log2fc") is not None or r.get("is_na") for r in work_receptors)
+            mem_gap = max(46.0 if has_tall_rec else 36.0, probe_canvas._px(5.6) + (32.0 if has_tall_rec else 24.0))
             panel_a_hdr_h = round(max(26.0, probe_canvas._px(6.5) + 22.0), 1) if has_right_panel else 0.0
             total_bands_h = panel_a_hdr_h + sum(band_heights.values()) + len(self._membranes) * mem_gap + max(0, len(self._bands) - 1) * 16.0 + (12.0 if has_right_panel else 0.0)
             total_h = header_h + max(total_bands_h, min_right_h) + (state_h + 20.0 if state_h else 0.0) + legend_reserve_h + 36.0
@@ -3098,7 +3789,7 @@ class AutoPathway:
                 ry = oy + syn_top_off + int(sr["row"]) * syn_stride
                 srf, srs = None, None
                 if has_log2fc and sr.get("log2fc") is None and not sr.get("is_na") and not sr.get("fill") and sr.get("kind") in _NEUTRAL_KINDS:
-                    srf, srs = "#F8FAFC", "#64748B"
+                    srf, srs = "#F1F5F9", "#64748B"
                     canvas._used_unmeasured = True
                 canvas.add_receptor(
                     sr["id"], sr["label"], rx, ry, kind=sr["kind"], orientation="horizontal", w=96.0, h=42.0,
@@ -3125,7 +3816,8 @@ class AutoPathway:
                 canvas._placed_badges.append((margin + 10.0, header_h + 5.0, _estimate_text_px(pa_title, pa_fs) * 1.12 + 12.0, pa_fs * 1.45))
                 cur_y = header_h + round(max(26.0, pa_fs + 22.0), 1)
             mem_y_map: Dict[str, Tuple[float, float, float, str]] = {}
-            mem_gap = max(36.0, canvas._px(5.6) + 24.0)
+            has_tall_rec_r = any(r.get("sublabel") or r.get("log2fc") is not None or r.get("is_na") for r in work_receptors)
+            mem_gap = max(46.0 if has_tall_rec_r else 36.0, canvas._px(5.6) + (32.0 if has_tall_rec_r else 24.0))
 
             o_fs_v = canvas._px(6.0)
             top_pad_n = o_fs_v + 16.0
@@ -3184,7 +3876,7 @@ class AutoPathway:
                     cur_y += 8.0
 
             if has_right_panel:
-                pa_h = round((panel_a_bottom_y - header_h) + 10.0, 1)
+                pa_h = round(max(min_right_h, (panel_a_bottom_y - header_h) + 10.0), 1)
                 canvas.raw(
                     "layer-bg",
                     f'<g id="panel-frame-a"><rect id="rect-panel-a" x="{margin:.1f}" y="{header_h:.1f}" width="{main_w:.1f}" height="{pa_h:.1f}" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/></g>',
@@ -3210,7 +3902,7 @@ class AutoPathway:
                     rcx = mx + 64.0 + max(60.0, mw - 128.0) * ((c_idx + 0.5) / max(1, denom))
                     rf, rs = rec.get("fill"), rec.get("stroke")
                     if has_log2fc and rec.get("log2fc") is None and not rec.get("is_na") and not rf and rec.get("kind") in _NEUTRAL_KINDS:
-                        rf, rs = "#F8FAFC", "#64748B"
+                        rf, rs = "#F1F5F9", "#64748B"
                         canvas._used_unmeasured = True
                     rid = canvas.add_receptor(rec["id"], rec["label"], rcx, my, kind=rec["kind"], orientation="vertical", fill=rf, stroke=rs, log2fc=rec.get("log2fc"), is_na=rec.get("is_na", False), sublabel=rec.get("sublabel"), lof=rec.get("lof", False), aliases=rec.get("aliases"), source_ref=rec["source_ref"])
                     rb = canvas.entities[rid]["bbox"]
@@ -3234,16 +3926,8 @@ class AutoPathway:
 
         if right_specs:
             px, avail_ph = margin + main_w + 20.0, max(min_right_h, panel_a_bottom_y - header_h)
-            if len(right_specs) == 1 and right_specs[0][0] == "barh":
-                spec0 = right_specs[0][1]
-                nat_min_h = self._estimate_barh_min_h(spec0, right_panel_w, total_w)
-                lbl_fs_r = _px_est(6.15, total_w)
-                n_bars = max(1, min(len(spec0["labels"]), len(spec0["values"])))
-                ideal_row_h = max(48.0, round(lbl_fs_r * 2.8, 1))
-                nat_ideal_h = round(nat_min_h + n_bars * max(0.0, ideal_row_h - lbl_fs_r * 1.75) + 24.0, 1)
-                heights_r = [round(min(avail_ph, max(nat_min_h, nat_ideal_h)), 1)]
-            elif len(right_specs) == 1:
-                heights_r = [avail_ph]
+            if len(right_specs) == 1:
+                heights_r = [round(avail_ph, 1)]
             else:
                 base_hs = [(self._estimate_barh_min_h(spec, right_panel_w, total_w) if rkind == "barh" else 360.0) for rkind, spec in right_specs]
                 extra_ph = max(0.0, avail_ph - sum(base_hs) - 14.0 * (len(base_hs) - 1))

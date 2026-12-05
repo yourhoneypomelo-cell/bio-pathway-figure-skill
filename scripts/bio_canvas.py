@@ -74,8 +74,94 @@ def _luminance(hex_color: str) -> float:
     return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
 
 
+_L_DARK_TEXT = _luminance("#0F172A")
+
+
+def _best_text_color(hex_color: str) -> str:
+    """Return '#FFFFFF' or '#0F172A' maximizing exact WCAG 2.x contrast ratio."""
+    lum = _luminance(hex_color)
+    cr_w = 1.05 / (lum + 0.05)
+    cr_d = (lum + 0.05) / (_L_DARK_TEXT + 0.05)
+    return "#FFFFFF" if cr_w > cr_d else "#0F172A"
+
+
+_DIR_DASH: Dict[str, Optional[str]] = {
+    "direct": None,
+    "indirect": "9,6",
+    "hypothetical": "2,5.5",
+}
+
+_MARKER_PULLBACK: Dict[str, float] = {
+    "mk-activation": 5.5,
+    "mk-inhibition": 4.5,
+    "mk-catalysis": 8.8,
+    "mk-rev-end": 5.5,
+    "mk-rev-start": 5.5,
+    "mk-binding": 8.0,
+    "mk-recruitment": 6.5,
+    "mk-translocation": 5.5,
+    "mk-cleavage": 9.5,
+    "mk-unspecified": 9.8,
+}
+
+
+def _marker_pullback(pol_cfg: Dict[str, Any], end: str = "end") -> float:
+    """Return exact pullback so 1.40x marker tips stop flush ~1.5-2.5px outside node borders."""
+    mk = pol_cfg.get("marker_end" if end == "end" else "marker_start")
+    if mk and mk in _MARKER_PULLBACK:
+        return _MARKER_PULLBACK[mk]
+    return 2.5 if end == "end" else 0.0
+
+
+_HAS_NUM_FC_RE = re.compile(r"[+\-−]?\d+\.\d+")
+_HAS_NA_TOK_RE = re.compile(r"(?:\bNA\b|\bn\.d\.?\b|缺失)", re.I)
+_PILL_NODE_KINDS = frozenset(("metabolite", "cytokine", "ligand", "process"))
+_NON_GENE_WORDS = frozenset((
+    "gene", "genes", "mrna", "rna", "dna", "protein", "proteins", "locus", "loci",
+    "promoter", "enhancer", "expression", "log2fc", "na", "ecm", "ros", "mtros",
+    "atp", "adp", "amp", "gsh", "gssg", "nadph", "nadp", "tca", "oxphos",
+))
+_PURE_GENE_TOK_RE = re.compile(r"^[A-Za-z][A-Za-z0-9\-]{1,10}$")
+_MIXED_GENE_LINE_RE = re.compile(
+    r"^([A-Za-z][A-Za-z0-9\-/, ]*?[A-Za-z0-9])"
+    r"(\s*(?:[\(（\u4e00-\u9fff]|[+\-−]?\d+\.\d+|\b(?:gene|genes|mRNA|protein|locus|promoter|log2FC|NA)\b).*)$",
+    re.I,
+)
+
+
+def _is_gene_sym_seq(text: str) -> bool:
+    toks = [t for t in re.split(r"[\s/,·]+", str(text or "").strip()) if t]
+    return bool(toks) and all(
+        bool(_PURE_GENE_TOK_RE.match(t)) and t.lower() not in _NON_GENE_WORDS for t in toks
+    )
+
+
+def _enrich_quant_sublabel(
+    label: str,
+    sublabel: Optional[str],
+    log2fc: Optional[float] = None,
+    is_na: bool = False,
+) -> Optional[str]:
+    """Append compact inline numeric log2FC ('+3.42') or 'NA' readout when absent."""
+    sub = str(sublabel).strip() if sublabel else ""
+    combined = f"{label or ''} {sub}"
+    if is_na:
+        if not _HAS_NA_TOK_RE.search(combined):
+            if not sub:
+                return "NA"
+            return f"{sub} · NA" if _estimate_text_px(sub, 12.0) <= 88.0 else f"{sub}\nNA"
+        return sublabel
+    if log2fc is not None and not _HAS_NUM_FC_RE.search(combined):
+        fv = float(log2fc)
+        val_tok = "0.00" if abs(fv) < 1e-9 else f"{fv:+.2f}"
+        if not sub:
+            return val_tok
+        return f"{sub} · {val_tok}" if _estimate_text_px(sub, 12.0) <= 88.0 else f"{sub}\nlog2FC {val_tok}"
+    return sublabel
+
+
 def map_rdbu_r(val: float, vlim: float = 3.5, palette: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
-    """Map numeric value to zero-centered RdBu_r fill hex + contrasting text hex."""
+    """Map numeric value to zero-centered RdBu_r fill hex + WCAG-optimal contrasting text hex."""
     pal = palette or load_palette()
     stops = pal["rdbu_r_diverging"]["stops"]
     norm = max(-1.0, min(1.0, float(val) / max(1e-6, abs(float(vlim)))))
@@ -87,27 +173,30 @@ def map_rdbu_r(val: float, vlim: float = 3.5, palette: Optional[Dict[str, Any]] 
             r0, g0, b0 = _hex_to_rgb(c0)
             r1, g1, b1 = _hex_to_rgb(c1)
             fill = _rgb_to_hex(int(round(r0 + f * (r1 - r0))), int(round(g0 + f * (g1 - g0))), int(round(b0 + f * (b1 - b0))))
-            txt = "#FFFFFF" if _luminance(fill) < 0.20 else "#0F172A"
-            return fill, txt
+            return fill, _best_text_color(fill)
     fill = stops[-1][1] if norm >= 0 else stops[0][1]
-    return fill, ("#FFFFFF" if _luminance(fill) < 0.20 else "#0F172A")
+    return fill, _best_text_color(fill)
 
 
 def _estimate_text_px(text: str, font_size: float) -> float:
     w = 0.0
     for ch in text:
         if "\u4e00" <= ch <= "\u9fff" or "\u3000" <= ch <= "\u303f" or "\uff00" <= ch <= "\uffef":
-            w += font_size * 1.02
+            w += font_size * 1.08
         elif ch in "MW@#%&":
-            w += font_size * 0.78
-        elif ch in "ilI1.,:;|!()[] ":
+            w += font_size * 0.90
+        elif ch in "ilI.,:;|! ":
             w += font_size * 0.34
-        elif "A" <= ch <= "Z":
-            w += font_size * 0.66
-        elif "a" <= ch <= "z":
-            w += font_size * 0.56
-        else:
+        elif ch in "()[]{}":
+            w += font_size * 0.40
+        elif "0" <= ch <= "9":
             w += font_size * 0.60
+        elif "A" <= ch <= "Z":
+            w += font_size * 0.74
+        elif "a" <= ch <= "z":
+            w += font_size * 0.58
+        else:
+            w += font_size * 0.62
     return w
 
 
@@ -277,7 +366,7 @@ def auto_wrap_box(
     font_size: float = 14.0,
     sublabel: Optional[str] = None,
     sub_font_size: Optional[float] = None,
-    pad_x: float = 26.0,
+    pad_x: float = 36.0,
     pad_y: float = 16.0,
 ) -> Tuple[float, float, List[str], List[str]]:
     """Estimate Latin/CJK text width, wrap label and sublabel cleanly, return (w, h, lines, sublines)."""
@@ -288,7 +377,7 @@ def auto_wrap_box(
     max_line_w = max(_estimate_text_px(l, font_size) for l in wrapped)
     if sub_wrapped:
         max_line_w = max(max_line_w, max(_estimate_text_px(sl, sub_fs) for sl in sub_wrapped))
-    w = max(min_w, min(max_w + 48.0, max_line_w + pad_x))
+    w = max(min_w, min(max_w + max(48.0, pad_x), max_line_w + pad_x))
     h = pad_y + len(wrapped) * (font_size * 1.28) + len(sub_wrapped) * (sub_fs * 1.26) + (4.0 if sub_wrapped else 0.0)
     return round(w, 1), round(max(42.0, h), 1), wrapped, sub_wrapped
 
@@ -456,20 +545,28 @@ class Canvas:
         self._layers["layer-bg"].append(f'<rect id="bg-canvas" x="0" y="0" width="{self.width:.1f}" height="{self.height:.1f}" fill="#FFFFFF"/>')
         self.header_bottom_y = 24.0
         if title:
+            disp_title = _format_plain_sci_text(title)
             t_fs, max_hdr_w = self._px(9.2), max(320.0, self.width - 72.0)
-            t_lines = _wrap_plain_lines(title, t_fs, max_hdr_w)
+            t_lines = _wrap_plain_lines(disp_title, t_fs, max_hdr_w)
             if len(t_lines) > 2:
                 t_fs = self._px(7.8)
-                t_lines = _wrap_plain_lines(title, t_fs, max_hdr_w)
+                t_lines = _wrap_plain_lines(disp_title, t_fs, max_hdr_w)
             cur_y = 18.0 + t_fs
-            t_tspans = [_format_svg_line_tspans(ln, t_fs, 36.0, cur_y + i * t_fs * 1.24) for i, ln in enumerate(t_lines)]
+            t_tspans = [
+                f'<tspan x="36.0" y="{cur_y + i * t_fs * 1.24:.1f}">{_xml_escape(ln)}</tspan>'
+                for i, ln in enumerate(t_lines)
+            ]
             self._layers["layer-bg"].append(f'<text id="fig-title" font-size="{t_fs:.1f}" font-weight="700" fill="#0F172A">{"".join(t_tspans)}</text>')
             last_y = cur_y + (len(t_lines) - 1) * t_fs * 1.24
             if subtitle:
+                disp_sub = _format_plain_sci_text(subtitle)
                 s_fs = self._px(6.2)
-                s_lines = _wrap_plain_lines(subtitle, s_fs, max_hdr_w)
+                s_lines = _wrap_plain_lines(disp_sub, s_fs, max_hdr_w)
                 cur_y = last_y + s_fs * 1.38 + 4.0
-                s_tspans = [_format_svg_line_tspans(ln, s_fs, 36.0, cur_y + i * s_fs * 1.22) for i, ln in enumerate(s_lines)]
+                s_tspans = [
+                    f'<tspan x="36.0" y="{cur_y + i * s_fs * 1.22:.1f}">{_xml_escape(ln)}</tspan>'
+                    for i, ln in enumerate(s_lines)
+                ]
                 self._layers["layer-bg"].append(f'<text id="fig-subtitle" font-size="{s_fs:.1f}" fill="#475569">{"".join(s_tspans)}</text>')
                 last_y = cur_y + (len(s_lines) - 1) * s_fs * 1.22
             self.header_bottom_y = round(last_y + 18.0, 1)
@@ -486,31 +583,31 @@ class Canvas:
             f'  text {{ font-family: {self.font_stack}; }}',
             f']]></style>',
             f'<pattern id="na_hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
-            f'<rect width="8" height="8" fill="{na["bg"]}"/>'
-            f'<line x1="0" y1="0" x2="0" y2="8" stroke="#94A3B8" stroke-width="1.5"/>'
+            f'<rect width="8" height="8" fill="#F1F5F9"/>'
+            f'<line x1="0" y1="0" x2="0" y2="8" stroke="#64748B" stroke-width="1.7"/>'
             f'</pattern>',
-            # 3-axis orthogonal markers — ALL markerUnits="userSpaceOnUse"
-            f'<marker id="mk-activation" markerWidth="11" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<path d="M0,1 L10,5 L0,9 Z" fill="{pols["activation"]["color"]}"/></marker>',
-            f'<marker id="mk-inhibition" markerWidth="10" markerHeight="14" refX="5" refY="7" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<path d="M5,1 L5,13" stroke="{pols["inhibition"]["color"]}" stroke-width="2.8" stroke-linecap="round"/></marker>',
-            f'<marker id="mk-catalysis" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<circle cx="5" cy="5" r="3.8" fill="#FFFFFF" stroke="{pols["catalysis"]["color"]}" stroke-width="2.0"/></marker>',
-            f'<marker id="mk-rev-end" markerWidth="11" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<path d="M0,1 L10,5 L0,9 Z" fill="{pols["reversible"]["color"]}"/></marker>',
-            f'<marker id="mk-rev-start" markerWidth="11" markerHeight="10" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<path d="M10,1 L0,5 L10,9 Z" fill="{pols["reversible"]["color"]}"/></marker>',
-            f'<marker id="mk-binding" markerWidth="11" markerHeight="11" refX="5.5" refY="5.5" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<circle cx="5.5" cy="5.5" r="4.0" fill="{pols["binding"]["color"]}"/></marker>',
-            f'<marker id="mk-recruitment" markerWidth="14" markerHeight="10" refX="13" refY="5" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<path d="M0,1 L6,5 L0,9 M6,1 L12,5 L6,9" fill="none" stroke="{pols["recruitment"]["color"]}" stroke-width="2.0" stroke-linejoin="round"/></marker>',
-            f'<marker id="mk-translocation" markerWidth="11" markerHeight="10" refX="10" refY="5" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<path d="M0,1 L10,5 L0,9 L2.5,5 Z" fill="{pols["translocation"]["color"]}"/></marker>',
-            f'<marker id="mk-cleavage" markerWidth="12" markerHeight="12" refX="6" refY="6" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<circle cx="6" cy="6" r="4.2" fill="#FFFFFF" stroke="{pols["cleavage_degradation"]["color"]}" stroke-width="1.8"/>'
-            f'<line x1="2.5" y1="9.5" x2="9.5" y2="2.5" stroke="{pols["cleavage_degradation"]["color"]}" stroke-width="1.8"/></marker>',
-            f'<marker id="mk-unspecified" markerWidth="11" markerHeight="11" refX="5.5" refY="5.5" orient="auto" markerUnits="userSpaceOnUse">'
-            f'<polygon points="5.5,1 10,5.5 5.5,10 1,5.5" fill="#FFFFFF" stroke="{pols["unspecified"]["color"]}" stroke-width="1.7"/></marker>',
+            # 3-axis orthogonal markers — ALL markerUnits="userSpaceOnUse", 1.40x publication scale
+            f'<marker id="mk-activation" markerWidth="15.4" markerHeight="14" refX="11" refY="7" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<path d="M0,1.4 L14,7 L0,12.6 Z" fill="{pols["activation"]["color"]}"/></marker>',
+            f'<marker id="mk-inhibition" markerWidth="14" markerHeight="19.6" refX="7" refY="9.8" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<path d="M7,1.4 L7,18.2" stroke="{pols["inhibition"]["color"]}" stroke-width="3.6" stroke-linecap="round"/></marker>',
+            f'<marker id="mk-catalysis" markerWidth="14" markerHeight="14" refX="7" refY="7" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<circle cx="7" cy="7" r="5.2" fill="#FFFFFF" stroke="{pols["catalysis"]["color"]}" stroke-width="2.4"/></marker>',
+            f'<marker id="mk-rev-end" markerWidth="15.4" markerHeight="14" refX="11" refY="7" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<path d="M0,1.4 L14,7 L0,12.6 Z" fill="{pols["reversible"]["color"]}"/></marker>',
+            f'<marker id="mk-rev-start" markerWidth="15.4" markerHeight="14" refX="3" refY="7" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<path d="M14,1.4 L0,7 L14,12.6 Z" fill="{pols["reversible"]["color"]}"/></marker>',
+            f'<marker id="mk-binding" markerWidth="15.4" markerHeight="15.4" refX="7.7" refY="7.7" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<circle cx="7.7" cy="7.7" r="5.6" fill="{pols["binding"]["color"]}"/></marker>',
+            f'<marker id="mk-recruitment" markerWidth="19.6" markerHeight="14" refX="14.5" refY="7" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<path d="M0.8,1.4 L9.2,7 L0.8,12.6 M9.2,1.4 L17.6,7 L9.2,12.6" fill="none" stroke="{pols["recruitment"]["color"]}" stroke-width="2.5" stroke-linejoin="round"/></marker>',
+            f'<marker id="mk-translocation" markerWidth="15.4" markerHeight="14" refX="11" refY="7" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<path d="M0,1.4 L14,7 L0,12.6 L3.5,7 Z" fill="{pols["translocation"]["color"]}"/></marker>',
+            f'<marker id="mk-cleavage" markerWidth="16.8" markerHeight="16.8" refX="8.4" refY="8.4" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<circle cx="8.4" cy="8.4" r="5.8" fill="#FFFFFF" stroke="{pols["cleavage_degradation"]["color"]}" stroke-width="2.3"/>'
+            f'<line x1="3.6" y1="13.2" x2="13.2" y2="3.6" stroke="{pols["cleavage_degradation"]["color"]}" stroke-width="2.3"/></marker>',
+            f'<marker id="mk-unspecified" markerWidth="15.4" markerHeight="15.4" refX="7.7" refY="7.7" orient="auto" markerUnits="userSpaceOnUse">'
+            f'<polygon points="7.7,1.4 14,7.7 7.7,14 1.4,7.7" fill="#FFFFFF" stroke="{pols["unspecified"]["color"]}" stroke-width="2.2"/></marker>',
             '<linearGradient id="grad-rdbu-r" x1="0%" y1="0%" x2="100%" y2="0%">'
             '<stop offset="0%" stop-color="#2166AC"/><stop offset="25%" stop-color="#92C5DE"/>'
             '<stop offset="50%" stop-color="#F7F7F7"/><stop offset="75%" stop-color="#F4A582"/>'
@@ -705,23 +802,30 @@ class Canvas:
             s_col = "#1E293B"
             self._used_rdbu = True
         elif fill and fill.startswith("#") and len(fill) == 7:
-            t_col = "#FFFFFF" if _luminance(f_col) < 0.20 else "#0F172A"
-            if f_col == "#F8FAFC" and s_col == "#64748B":
+            t_col = _best_text_color(f_col)
+            if f_col in ("#F1F5F9", "#F8FAFC") and s_col == "#64748B":
                 self._used_unmeasured = True
+        elif self._has_log2fc_context and kind in ("receptor", "rtk", "gpcr", "channel", "peripheral", "inner_leaflet"):
+            f_col = "#F1F5F9"
+            s_col = _extra.get("stroke") or "#64748B"
+            t_col = "#0F172A"
+            self._used_unmeasured = True
 
         r_fs = self._px(6.2)
         sub_fs = self._px(6.0)
-        r_max_w = float(_extra["max_w"]) if _extra.get("max_w") is not None else max(205.0, r_fs * 13.5)
+        eff_sub = _enrich_quant_sublabel(label, sublabel, log2fc=log2fc, is_na=is_na)
+        r_max_w = float(_extra["max_w"]) if _extra.get("max_w") is not None else max(215.0, r_fs * 14.0)
         bw, bh, lines, sublines = auto_wrap_box(
             label,
             min_w=max(96.0, r_fs * 6.5) if orientation == "vertical" else max(88.0, r_fs * 5.8),
             max_w=r_max_w,
             font_size=r_fs,
-            sublabel=sublabel,
+            sublabel=eff_sub,
             sub_font_size=sub_fs,
+            pad_x=36.0,
         )
-        bw = w if (w is not None and w >= bw * 0.92) else max(bw, w or 0.0)
-        bh = h if (h is not None and h >= bh * 0.92) else max(bh, h or (46.0 if orientation == "vertical" else 40.0))
+        bw = w if (w is not None and w >= bw * 0.98) else max(bw, w or 0.0)
+        bh = h if (h is not None and h >= bh * 0.95) else max(bh, h or (46.0 if orientation == "vertical" else 40.0))
         if orientation == "horizontal":
             bw = max(bw, 60.0)
         is_inner = self._is_inner_leaflet(kind, label, sublabel)
@@ -779,15 +883,49 @@ class Canvas:
         cx: float, cy: float, bw: float, bh: float,
         lines: List[str], font_size: float, sublines: List[str], sub_font_size: float,
     ) -> str:
-        tw = max(
-            [_estimate_text_px(l, font_size) for l in lines]
-            + [_estimate_text_px(sl, sub_font_size) for sl in sublines]
-            or [font_size * 2.0]
-        )
-        th = len(lines) * (font_size * 1.24) + len(sublines) * (sub_font_size * 1.24)
-        rw = max(16.0, min(bw - 12.0, tw + 10.0))
-        rh = max(12.0, min(bh - 8.0, th + 4.0))
-        return f'<rect x="{cx - rw / 2.0:.1f}" y="{cy - rh / 2.0:.1f}" width="{rw:.1f}" height="{rh:.1f}" rx="4" fill="#FFFFFF" fill-opacity="0.96"/>'
+        """Emit tight slim translucent per-line text backdrops so NA diagonal stripes stay boldly visible."""
+        line_h = font_size * 1.24
+        sub_h = sub_font_size * 1.24
+        total_h = len(lines) * line_h + len(sublines) * sub_h
+        base_y = cy - total_h / 2.0 + line_h * 0.72
+        pills: List[str] = []
+        for ln in lines:
+            lw = _estimate_text_px(ln, font_size) * 0.92
+            rw = max(14.0, min(bw - 26.0, bw * 0.74, lw + 6.0))
+            rh = max(9.5, min(font_size * 1.04, bh * 0.40))
+            ly = (base_y - font_size * 0.34) - rh * 0.5
+            pills.append(
+                f'<rect x="{cx - rw / 2.0:.1f}" y="{ly:.1f}" width="{rw:.1f}" height="{rh:.1f}" '
+                f'rx="3" fill="#FFFFFF" fill-opacity="0.78"/>'
+            )
+            base_y += line_h
+        for sl in sublines:
+            sw = _estimate_text_px(sl, sub_font_size) * 0.92
+            rw = max(12.0, min(bw - 30.0, bw * 0.56, sw + 6.0))
+            rh = max(8.5, min(sub_font_size * 1.02, bh * 0.32))
+            ly = (base_y - sub_font_size * 0.34) - rh * 0.5
+            pills.append(
+                f'<rect x="{cx - rw / 2.0:.1f}" y="{ly:.1f}" width="{rw:.1f}" height="{rh:.1f}" '
+                f'rx="3" fill="#FFFFFF" fill-opacity="0.78"/>'
+            )
+            base_y += sub_h
+        return "".join(pills)
+
+    @staticmethod
+    def _flat_inline_tspans(raw_text: str, attrs: str) -> str:
+        plain, runs = _tokenize_bio_text(raw_text)
+        if not runs:
+            return f"<tspan{attrs}>{_xml_escape(plain)}</tspan>"
+        sub_attrs = re.sub(r'\s+font-size="[^"]*"', "", attrs)
+        out: List[str] = []
+        for txt, shift in runs:
+            if not txt:
+                continue
+            if shift:
+                out.append(f'<tspan{sub_attrs} baseline-shift="{shift}" font-size="84%">{_xml_escape(txt)}</tspan>')
+            else:
+                out.append(f"<tspan{attrs}>{_xml_escape(txt)}</tspan>")
+        return "".join(out)
 
     def _render_centered_lines(
         self,
@@ -809,13 +947,28 @@ class Canvas:
         sub_h = sub_fs * 1.24
         total_h = len(lines) * line_h + len(sublines) * sub_h
         cur_y = cy - total_h / 2.0 + line_h * 0.72
-        st_attr = ' font-style="italic"' if italic else ""
+        all_pure_gene = bool(italic and lines and all(_is_gene_sym_seq(ln) and not _HAS_NUM_FC_RE.search(ln) for ln in lines))
+        st_attr = ' font-style="italic"' if all_pure_gene else ""
         wt_attr = ' font-weight="700"' if bold else ' font-weight="600"'
         tspans = []
         p_attrs = f' fill="{color}"'
         s_attrs = f' font-size="{sub_fs:.1f}" font-style="normal" font-weight="400" fill="{color}" opacity="0.88"'
-        for ln in lines:
-            tspans.append(_format_svg_line_tspans(ln, font_size, cx, cur_y, p_attrs))
+        for li, ln in enumerate(lines):
+            if italic and not all_pure_gene:
+                if _is_gene_sym_seq(ln) and not _HAS_NUM_FC_RE.search(ln):
+                    tspans.append(_format_svg_line_tspans(ln, font_size, cx, cur_y, f' fill="{color}" font-style="italic"'))
+                else:
+                    m_g = _MIXED_GENE_LINE_RE.match(ln) if li == 0 else None
+                    if m_g and _is_gene_sym_seq(m_g.group(1)):
+                        g_part, r_part = m_g.group(1), m_g.group(2)
+                        tspans.append(
+                            _format_svg_line_tspans(g_part, font_size, cx, cur_y, f' fill="{color}" font-style="italic"')
+                            + self._flat_inline_tspans(r_part, f' fill="{color}" font-style="normal"')
+                        )
+                    else:
+                        tspans.append(_format_svg_line_tspans(ln, font_size, cx, cur_y, f' fill="{color}" font-style="normal"'))
+            else:
+                tspans.append(_format_svg_line_tspans(ln, font_size, cx, cur_y, p_attrs))
             cur_y += line_h
         for sl in sublines:
             tspans.append(_format_svg_line_tspans(sl, sub_fs, cx, cur_y, s_attrs))
@@ -848,9 +1001,24 @@ class Canvas:
         if kind == "process":
             f_col = fill or "#E2E8F0"
             s_col = stroke or "#475569"
+        elif kind == "cell":
+            f_col = fill or "#FEF3C7"
+            s_col = stroke or "#B45309"
+        elif kind == "ligand":
+            f_col = fill or "#E8F5E9"
+            s_col = stroke or "#2E7D32"
         elif kind == "metabolite" and (self._used_rdbu or self._has_log2fc_context):
             f_col = fill or "#F0FDF4"
             s_col = stroke or "#0D9488"
+        elif (
+            self._has_log2fc_context
+            and not is_na
+            and log2fc is None
+            and not fill
+            and kind in ("protein", "kinase", "tf", "receptor", "rtk", "gpcr", "channel", "enzyme")
+        ):
+            f_col = "#F1F5F9"
+            s_col = stroke or "#64748B"
         else:
             f_col = fill or st["fill"]
             s_col = stroke or st["stroke"]
@@ -871,9 +1039,9 @@ class Canvas:
             s_col = "#1E293B"
             self._used_rdbu = True
         else:
-            if fill and fill.startswith("#") and len(fill) == 7:
-                t_col = "#FFFFFF" if _luminance(f_col) < 0.20 else "#0F172A"
-                if f_col == "#F8FAFC" and s_col == "#64748B":
+            if f_col.startswith("#") and len(f_col) == 7:
+                t_col = _best_text_color(f_col)
+                if f_col in ("#F1F5F9", "#F8FAFC") and s_col == "#64748B":
                     self._used_unmeasured = True
             self._used_node_kinds.add(kind)
 
@@ -884,19 +1052,22 @@ class Canvas:
         if isinstance(label, str) and len(label) > 2 and label.startswith("*") and label.endswith("*") and label.count("*") == 2:
             label = label[1:-1].strip()
             is_gene = True
-        eff_max_w = float(max_w) if max_w is not None else max(230.0, n_fs * 14.8)
+        eff_sub = _enrich_quant_sublabel(label, sublabel, log2fc=log2fc, is_na=is_na)
+        pad_x_node = 48.0 if kind in _PILL_NODE_KINDS else 36.0
+        eff_max_w = float(max_w) if max_w is not None else max(240.0, n_fs * 15.2)
         bw, bh, lines, sublines = auto_wrap_box(
             label,
             min_w=max(92.0, n_fs * 6.0),
             max_w=eff_max_w,
             font_size=n_fs,
-            sublabel=sublabel,
+            sublabel=eff_sub,
             sub_font_size=sub_fs,
+            pad_x=pad_x_node,
         )
         bw = max(bw, w) if w is not None else bw
         bh = max(bh, h) if h is not None else bh
         x, y = cx - bw / 2.0, cy - bh / 2.0
-        rx = bh / 2.0 if kind in ("metabolite", "cytokine") else (min(18.0, bh / 2.0) if kind == "process" else (12.0 if kind == "complex" else 8.0))
+        rx = bh / 2.0 if kind in ("metabolite", "cytokine", "ligand") else (min(18.0, bh / 2.0) if kind == "process" else (min(14.0, bh / 2.5) if kind == "cell" else (12.0 if kind == "complex" else 8.0)))
 
         shapes: List[str] = []
         if kind == "family":
@@ -949,9 +1120,13 @@ class Canvas:
         self._used_dna = True
         p_fs = self._px(6.1)
         g_fs = self._px(6.8)
-        pw = max(42.0, _estimate_text_px(promoter, p_fs) + 14.0) if promoter else 0.0
-        gw_t = _estimate_text_px(gene_label, g_fs)
-        pill_w = max(46.0, gw_t + 16.0) if log2fc is not None else 0.0
+        pw = max(42.0, _estimate_text_px(promoter, p_fs) + 18.0) if promoter else 0.0
+        fc_tok = ""
+        if log2fc is not None and not _HAS_NUM_FC_RE.search(str(gene_label or "")):
+            fv = float(log2fc)
+            fc_tok = "0.00" if abs(fv) < 1e-9 else f"{fv:+.2f}"
+        gw_t = _estimate_text_px(gene_label, g_fs) + (_estimate_text_px(f" {fc_tok}", g_fs * 0.84) if fc_tok else 0.0)
+        pill_w = max(52.0, gw_t + 26.0) if log2fc is not None else 0.0
         gw = (pill_w + 6.0) if log2fc is not None else (gw_t + 16.0)
         min_needed_w = (pw + 18.0 if promoter else 18.0) + 38.0 + gw + 12.0
         w = max(w, min_needed_w)
@@ -994,10 +1169,18 @@ class Canvas:
                 f'<rect id="box-{gid}" x="{pill_x:.1f}" y="{pill_y:.1f}" width="{pill_w:.1f}" height="{pill_h:.1f}" '
                 f'rx="{min(8.0, pill_h / 2.0):.1f}" fill="{f_col}" stroke="#1E293B" stroke-width="1.5"/>'
             )
-            parts.append(
-                f'<text id="lbl-{gid}" x="{pill_x + pill_w / 2.0:.1f}" y="{gene_cy + g_fs * 0.36:.1f}" text-anchor="middle" '
-                f'font-size="{g_fs:.1f}" font-style="italic" font-weight="700" fill="{t_col}">{_format_bio_svg_text(gene_label, g_fs)}</text>'
-            )
+            if fc_tok:
+                g_inner = self._flat_inline_tspans(gene_label, f' fill="{t_col}" font-style="italic"')
+                fc_span = f'<tspan font-style="normal" font-weight="600" font-size="84%" fill="{t_col}" opacity="0.90"> {_xml_escape(fc_tok)}</tspan>'
+                parts.append(
+                    f'<text id="lbl-{gid}" x="{pill_x + pill_w / 2.0:.1f}" y="{gene_cy + g_fs * 0.36:.1f}" text-anchor="middle" '
+                    f'font-size="{g_fs:.1f}" font-weight="700" fill="{t_col}">{g_inner}{fc_span}</text>'
+                )
+            else:
+                parts.append(
+                    f'<text id="lbl-{gid}" x="{pill_x + pill_w / 2.0:.1f}" y="{gene_cy + g_fs * 0.36:.1f}" text-anchor="middle" '
+                    f'font-size="{g_fs:.1f}" font-style="italic" font-weight="700" fill="{t_col}">{_format_bio_svg_text(gene_label, g_fs)}</text>'
+                )
         else:
             parts.append(
                 f'<text id="lbl-{gid}" x="{tss_x + 34:.1f}" y="{gene_cy + g_fs * 0.36:.1f}" font-size="{g_fs:.1f}" font-style="italic" font-weight="700" fill="#0F172A">{_format_bio_svg_text(gene_label, g_fs)}</text>'
@@ -1085,7 +1268,7 @@ class Canvas:
         dir_cfg = self.palette["edge_directness"][eff_dir]
 
         # Translocation MUST NEVER be dashed!
-        dasharray = None if eff_pol == "translocation" else dir_cfg["dasharray"]
+        dasharray = None if eff_pol == "translocation" else _DIR_DASH.get(eff_dir, dir_cfg["dasharray"])
         vis_dir = "direct" if dasharray is None else eff_dir
         self._used_polarities.add(eff_pol)
         self._used_directness.add(vis_dir)
@@ -1142,7 +1325,7 @@ class Canvas:
         eff_dir = directness if directness in self.palette["edge_directness"] else "direct"
         pol_cfg = self.palette["edge_polarities"][eff_pol]
         dir_cfg = self.palette["edge_directness"][eff_dir]
-        dasharray = None if eff_pol == "translocation" else dir_cfg["dasharray"]
+        dasharray = None if eff_pol == "translocation" else _DIR_DASH.get(eff_dir, dir_cfg["dasharray"])
         vis_dir = "direct" if dasharray is None else eff_dir
         self._used_polarities.add(eff_pol)
         self._used_directness.add(vis_dir)
@@ -1168,8 +1351,11 @@ class Canvas:
         sgn_x = 1.0 if dc[0] >= sc[0] else -1.0
         sx, p_start_raw, s_top = _pick_riser(sb, sc, sgn_x)
         dx, p_end_raw, d_top = _pick_riser(db, dc, -sgn_x)
-        pull_e = pol_cfg.get("pullback", 8.0) if pol_cfg.get("marker_end") else 2.0
-        pull_s = pol_cfg.get("pullback", 6.0) if pol_cfg.get("marker_start") else 0.0
+        if d_top and self.entities[dst_id].get("lof") and dx > db[0] + db[2] - 28.0:
+            dx = max(db[0] + 6.0, db[0] + db[2] - 28.0)
+            p_end_raw = (dx, db[1])
+        pull_e = _marker_pullback(pol_cfg, "end")
+        pull_s = _marker_pullback(pol_cfg, "start")
         p_start = (p_start_raw[0], p_start_raw[1] - pull_s) if s_top else (p_start_raw[0] + (pull_s if sx > sc[0] else -pull_s), p_start_raw[1])
         p_end = (p_end_raw[0], p_end_raw[1] - pull_e) if d_top else (p_end_raw[0] + (pull_e if dx > dc[0] else -pull_e), p_end_raw[1])
         r, h_sgn = min(12.0, abs(dx - sx) * 0.25, max(4.0, min(p_start[1], p_end[1]) - arch_y - 4.0)), (1.0 if dx >= sx else -1.0)
@@ -1214,6 +1400,7 @@ class Canvas:
 
     # ---- Panel Frame & CSS-Scoped Editable Matplotlib Embedding ----
     def add_panel_frame(self, pid: str, title: str, x: float, y: float, w: float, h: float) -> Tuple[float, float, float, float]:
+        title = _clean_human_phrase(title)
         if x > self.width * 0.4:
             panel_lim = x - 10.0
             self._panel_a_right = min(self._panel_a_right, panel_lim) if self._panel_a_right is not None else panel_lim
@@ -1481,6 +1668,9 @@ class Canvas:
 from _auto_pathway import (  # noqa: E402, F401
     AutoPathway,
     _EXTRA_CELL_PALETTES,
+    _clean_human_phrase,
     _format_bio_svg_text,
+    _format_plain_sci_text,
     _format_svg_line_tspans,
+    _tokenize_bio_text,
 )

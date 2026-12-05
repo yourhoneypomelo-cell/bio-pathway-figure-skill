@@ -891,6 +891,8 @@ def audit_topology_integrity(
             "broken_redox_recycling": [],
             "dead_end_ligand_or_feedback_inhibitor": [],
             "missing_reaction_backbone": [],
+            "secreted_ecm_protein_in_cytosol": [],
+            "canonical_bio_polarity_and_blockade": [],
             "defect_count": 0,
             "fixes": [],
             "passed": True,
@@ -899,19 +901,33 @@ def audit_topology_integrity(
     if not isinstance(manifest, dict):
         return _unchecked()
 
-    # Single-pass lightweight SVG text extraction (all text, body-only excluding fig-title/fig-subtitle, subtitle, node labels)
+    # Single-pass lightweight SVG text & dashed-edge extraction (body-only excluding fig-title/fig-subtitle)
     svg_all_text = ""
     svg_body_text = ""
     svg_subtitle_text = ""
     svg_node_texts: Dict[str, str] = {}
     svg_node_sublabels: Dict[str, str] = {}
+    svg_dashed_edge_ids: set[str] = set()
     if svg_text:
         try:
             _sroot = _ET.fromstring(svg_text.lstrip("\ufeff").encode("utf-8"))
             all_parts: List[str] = []
             body_parts: List[str] = []
             for _el in _sroot.iter():
-                if not isinstance(_el.tag, str) or _ln(_el.tag) != "text":
+                if not isinstance(_el.tag, str):
+                    continue
+                _tag_l = _ln(_el.tag)
+                if _tag_l in ("path", "line", "polyline"):
+                    _peid = (_el.get("id") or "").strip()
+                    if _peid:
+                        _da = (_el.get("stroke-dasharray") or "").strip().lower()
+                        _st_s = (_el.get("style") or "").lower()
+                        _m_da = re.search(r"stroke-dasharray\s*:\s*([^;]+)", _st_s)
+                        _da_eff = _da or (_m_da.group(1).strip() if _m_da else "")
+                        if _da_eff and _da_eff not in ("none", "0"):
+                            svg_dashed_edge_ids.add(_peid)
+                    continue
+                if _tag_l != "text":
                     continue
                 _txt = " ".join(t.strip() for t in _el.itertext() if t and t.strip())
                 if not _txt:
@@ -947,22 +963,54 @@ def audit_topology_integrity(
                 flags=re.S | re.I,
             )
 
-    # Guard 8 (runs whenever forced_partial/has_conflicts is True in Create mode, even on small pathways)
+    # Guard 8 / (19h) (runs whenever forced_partial/has_conflicts is True in Create mode, even on small pathways)
     _disclosure_cues = (
         "missing", "conflict", "not measured", "not profiled", "unmeasured",
         "omitted", "discrepancy", "partial", "na (",
         "缺失", "冲突", "未测", "未检", "不采信", "未提供", "分歧", "矛盾",
     )
+    _conflict_disclosure_re = re.compile(
+        r"(?:conflict\w*|discrepanc\w*|contradict\w*"
+        r"|(?<![A-Za-z0-9])vs\.?(?![A-Za-z0-9])"
+        r"|(?<![A-Za-z0-9])lof(?![A-Za-z0-9])"
+        r"|(?<![A-Za-z0-9])primary(?![A-Za-z0-9])"
+        r"|冲突|矛盾|分歧|不采信|一手|优先采信)",
+        re.I,
+    )
     missing_partial_disclosure: List[Dict[str, Any]] = []
     disclosure_fixes: List[str] = []
     if forced_partial or has_conflicts:
-        low_svg = svg_all_text.lower()
-        if not any(cue in low_svg for cue in _disclosure_cues):
+        _disc_parts: List[str] = [svg_all_text, str(manifest.get("subtitle") or "")]
+        for _mk in ("notes", "extra_legend", "legend_items"):
+            _mv = manifest.get(_mk)
+            if isinstance(_mv, str):
+                _disc_parts.append(_mv)
+            elif isinstance(_mv, list):
+                for _it in _mv:
+                    if isinstance(_it, str):
+                        _disc_parts.append(_it)
+                    elif isinstance(_it, dict):
+                        for _fk in ("label", "text", "note", "detail", "title"):
+                            _fv = _it.get(_fk)
+                            if isinstance(_fv, str) and _fv.strip():
+                                _disc_parts.append(_fv)
+        _disc_corpus = " ".join(p for p in _disc_parts if p)
+        _low_disc = _disc_corpus.lower()
+        _has_partial_cue = any(cue in _low_disc for cue in _disclosure_cues)
+        _has_conflict_cue = bool(_conflict_disclosure_re.search(_disc_corpus))
+        if forced_partial and not _has_partial_cue:
             missing_partial_disclosure.append({
                 "reason": "partial_without_conflict_or_missing_disclosure",
             })
             disclosure_fixes.append(
                 "FIX missing_disclosure: task has missing/conflicting inputs (status=partial) but the figure omits any conflict/missing-data footnote; add a concise disclosure via p.extra_legend(...)!"
+            )
+        elif has_conflicts and not _has_conflict_cue:
+            missing_partial_disclosure.append({
+                "reason": "conflict_without_disclosure",
+            })
+            disclosure_fixes.append(
+                "FIX missing_disclosure (conflict_without_disclosure): intake reports source conflicts (has_conflicts=True) but legend/notes/subtitle/SVG silently omit any conflict disclosure; add a concise footnote via p.extra_legend(...)!"
             )
 
     ents = manifest.get("entities") or []
@@ -1084,9 +1132,20 @@ def audit_topology_integrity(
         1 for c in comps if "cell" in str(c.get("kind") or "").lower()
     ) >= 2
 
+    comp_by_id: Dict[str, Dict[str, Any]] = {
+        str(c.get("id") or "").strip().lower(): c
+        for c in comps
+        if str(c.get("id") or "").strip()
+    }
+
     def _resolve_comp(ent: Dict[str, Any]) -> Tuple[str, str, Optional[Dict[str, Any]]]:
-        exp = str(ent.get("compartment") or "").strip().lower()
+        exp = str(ent.get("compartment") or ent.get("in_") or "").strip().lower()
         if exp:
+            c = comp_by_id.get(exp)
+            if c is not None:
+                ckind = str(c.get("kind") or "").lower()
+                clbl = str(c.get("label") or "").lower()
+                return exp, f"{exp} {ckind} {clbl}", c
             return exp, exp, None
         ctr = ent.get("center")
         if isinstance(ctr, (list, tuple)) and len(ctr) >= 2 and comps:
@@ -1951,6 +2010,108 @@ def audit_topology_integrity(
                     )
                 break
 
+    # Invariant 15b: severed GSH -> GPX4 -> Lipid-OOH/Lipid-OH/Ferroptosis axis
+    _NUC_GENE_KINDS = {"gene", "dna", "dna_tss", "mrna", "transcript"}
+    _GPX4_NODE_PAT = re.compile(r"(?<![A-Za-z0-9])(?:gpx4|glutathione\s+peroxidase\s*4)(?![A-Za-z0-9])", re.I)
+    _GSH_NODE_PAT = re.compile(r"(?<![A-Za-z0-9])(?:gsh|glutathione)(?![A-Za-z0-9])", re.I)
+    _GSSG_NODE_PAT = re.compile(r"(?<![A-Za-z0-9])gssg(?![A-Za-z0-9])", re.I)
+    _GSR_NODE_PAT = re.compile(r"(?<![A-Za-z0-9])(?:gsr|gr|glutathione\s+reductase)(?![A-Za-z0-9])", re.I)
+    _GSH_ENZ_EXCL_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:gpx\d*|gsr|gss|gst\w*|gclc|gclm|glutathione\s+(?:reductase|peroxidase|synthetase|s-?transferase))(?![A-Za-z0-9])",
+        re.I,
+    )
+    _LIPID_TGT_PAT = re.compile(
+        r"(?:(?<![A-Za-z0-9])(?:lipid[-_\s]?ooh|pufa[-_\s]?ooh|plooh|looh|l[-_\s]?ooh|lipid[-_\s]?oh|ploh|l[-_\s]?oh|lipid\s+peroxid\w*)(?![A-Za-z0-9])|脂质过氧化)",
+        re.I,
+    )
+    _FERRO_TGT_PAT = re.compile(r"(?:(?<![A-Za-z0-9])ferroptosis(?![A-Za-z0-9])|铁死亡)", re.I)
+
+    gpx4_ids = [
+        eid for eid, blob in non_na_lbl_blobs.items()
+        if str(ent_by_id[eid].get("kind") or "").lower() not in (_NUC_GENE_KINDS | {"metabolite", "process", "drug"})
+        and _GPX4_NODE_PAT.search(blob)
+    ]
+    gsh_ids = [
+        eid for eid, blob in non_na_lbl_blobs.items()
+        if str(ent_by_id[eid].get("kind") or "").lower() not in (_NUC_GENE_KINDS | {"process", "drug", "enzyme", "kinase", "tf"})
+        and _GSH_NODE_PAT.search(blob)
+        and not _GSH_ENZ_EXCL_PAT.search(blob)
+    ]
+    lipid_only_ids = [
+        eid for eid, blob in non_na_lbl_blobs.items()
+        if str(ent_by_id[eid].get("kind") or "").lower() not in _NUC_GENE_KINDS
+        and _LIPID_TGT_PAT.search(blob)
+    ]
+    ferro_only_ids = [
+        eid for eid, blob in non_na_lbl_blobs.items()
+        if str(ent_by_id[eid].get("kind") or "").lower() not in _NUC_GENE_KINDS
+        and _FERRO_TGT_PAT.search(blob)
+    ]
+    lipid_or_ferro_ids = list(dict.fromkeys(lipid_only_ids + ferro_only_ids))
+
+    if gpx4_ids and gsh_ids and lipid_or_ferro_ids:
+        gssg_ids = [
+            eid for eid, blob in non_na_lbl_blobs.items()
+            if str(ent_by_id[eid].get("kind") or "").lower() not in (_NUC_GENE_KINDS | {"process", "drug"})
+            and _GSSG_NODE_PAT.search(blob)
+        ]
+        gsr_ids = [
+            eid for eid, blob in non_na_lbl_blobs.items()
+            if str(ent_by_id[eid].get("kind") or "").lower() not in (_NUC_GENE_KINDS | {"metabolite", "process", "drug"})
+            and _GSR_NODE_PAT.search(blob)
+        ]
+        gsh_set, gpx4_set = set(gsh_ids), set(gpx4_ids)
+        lipid_set, lf_set = set(lipid_only_ids), set(lipid_or_ferro_ids)
+        gsh_nbr_targets = gpx4_set | set(gssg_ids) | lipid_set | set(gsr_ids)
+        redox_sub_nodes = gsh_set | gpx4_set | set(gssg_ids) | set(gsr_ids) | lf_set
+        redox_adj: Dict[str, set[str]] = {n: set() for n in redox_sub_nodes}
+        for e in typed_eds:
+            if str(e.get("polarity") or "").lower() == "unspecified":
+                continue
+            es, ed = str(e["src"]), str(e["dst"])
+            if es != ed and es in redox_sub_nodes and ed in redox_sub_nodes:
+                redox_adj[es].add(ed)
+                redox_adj[ed].add(es)
+
+        def _redox_comp(starts: set[str]) -> set[str]:
+            seen_r: set[str] = set()
+            st_r = list(starts)
+            while st_r:
+                cur = st_r.pop()
+                if cur in seen_r:
+                    continue
+                seen_r.add(cur)
+                for nb in redox_adj.get(cur, ()):
+                    if nb not in seen_r:
+                        st_r.append(nb)
+            return seen_r
+
+        gsh_reach = _redox_comp(gsh_set)
+        gpx4_reach = _redox_comp(gpx4_set)
+        gsh_has_direct = any(bool(redox_adj[g] & gsh_nbr_targets) for g in gsh_set)
+        gsh_linked_core = gsh_has_direct and bool(gsh_reach & (gpx4_set | lipid_set))
+        gpx4_direct_ok = any(bool(redox_adj[gp] & (lf_set | gsh_set)) for gp in gpx4_set)
+        gpx4_linked_lipid = gpx4_direct_ok and bool(gpx4_reach & lf_set)
+
+        missing_links: List[str] = []
+        if not gsh_linked_core:
+            missing_links.append("GSH_disconnected_from_GPX4_and_Lipid_OOH")
+        if not gpx4_linked_lipid:
+            missing_links.append("GPX4_disconnected_from_Lipid_OOH_Ferroptosis")
+        if missing_links:
+            broken_redox_recycling.append({
+                "id": gsh_ids[0] if not gsh_linked_core else gpx4_ids[0],
+                "label": str(ent_by_id[gsh_ids[0]].get("label") or gsh_ids[0])[:30],
+                "gpx4": gpx4_ids[0],
+                "target": lipid_or_ferro_ids[0],
+                "missing_links": missing_links,
+                "reason": "severed_gsh_gpx4_lipid_peroxide_axis",
+            })
+            fixes.append(
+                f"FIX broken_redox_recycling: GSH -> GPX4 -> Lipid-OOH/Lipid-OH axis is severed ({', '.join(missing_links)}); "
+                f"connect '{gsh_ids[0]}' to '{gpx4_ids[0]}' (or GSH->GSSG catalyzed by '{gpx4_ids[0]}') and wire '{gpx4_ids[0]}' to '{lipid_or_ferro_ids[0]}'!"
+            )
+
     # Invariant 16: dead_end_ligand_or_feedback_inhibitor (unwired extracellular cytokine ligand OR dead-end feedback inhibitor)
     _FB_INH_PAT = re.compile(
         r"(?:inhibitory|negative\s+feedback|feedback\s+inhibit\w*|antagonist|repressor|抑制性|负反馈|反馈抑制)",
@@ -2174,6 +2335,601 @@ def audit_topology_integrity(
                         )
                     break
 
+    # Invariant 18: secreted_ecm_protein_in_cytosol (classic secreted ECM remodeling enzymes/inhibitors placed in cytosol when extracellular/ECM compartment exists)
+    _EXTRA_COMP_PAT = re.compile(
+        r"(?:(?<![A-Za-z0-9])(?:extracellular|ecm|cleft|synapse)(?![A-Za-z0-9])|胞外|细胞外|基质)",
+        re.I,
+    )
+    _MITO_COMP_PAT = re.compile(r"(?:mito|线粒体)", re.I)
+    _CYTO_COMP_PAT = re.compile(
+        r"(?:cytosol|cytoplasm|(?<![A-Za-z0-9])cyto(?![A-Za-z0-9])|胞质|细胞质|细胞浆)",
+        re.I,
+    )
+    _NON_CYTO_ORG_PAT = re.compile(
+        r"(?:nuc|mito|endoplasmic|(?<![A-Za-z0-9])er(?![A-Za-z0-9])|golgi|vesicl|secret|lyso|peroxi|核|线粒体|内质网|高尔基|囊泡|溶酶体)",
+        re.I,
+    )
+    _GENE_MRNA_LBL_PAT = re.compile(
+        r"(?:(?<![A-Za-z0-9])(?:mrna|gene|transcript|promoter|locus|cdna|sirna|shrna)(?![A-Za-z0-9])|基因|转录本|启动子)",
+        re.I,
+    )
+    _SECRETED_ECM_PAT = re.compile(
+        r"(?:"
+        r"(?<![A-Za-z0-9])mmp[-_\s]?(?:10|11|12|13|14|1|2|3|7|8|9)(?![A-Za-z0-9])"
+        r"|(?<![A-Za-z0-9])timp[-_\s]?[1-4](?![A-Za-z0-9])"
+        r"|(?<![A-Za-z0-9\-/])(?:loxl[1-4]|lox[1-4]?)(?![A-Za-z0-9])"
+        r"|(?<!not\s)(?<!un)(?<![A-Za-z0-9])secreted(?![A-Za-z0-9])"
+        r"|分泌型"
+        r")",
+        re.I,
+    )
+    _LIPOXYGENASE_EXCL_PAT = re.compile(
+        r"(?:\d+[-/\s]*lox(?![A-Za-z0-9])|(?<![A-Za-z0-9])alox\d*|lipoxygenase|脂氧合酶)",
+        re.I,
+    )
+    has_extra_ecm_comp = any(
+        _EXTRA_COMP_PAT.search(f"{c.get('id') or ''} {c.get('kind') or ''} {c.get('label') or ''}")
+        and not _MITO_COMP_PAT.search(f"{c.get('id') or ''} {c.get('kind') or ''} {c.get('label') or ''}")
+        for c in comps
+    )
+    secreted_ecm_protein_in_cytosol: List[Dict[str, Any]] = []
+    if has_extra_ecm_comp:
+        _ecm_skip_kinds = _NUC_GENE_KINDS | skip_kinds | {"process", "drug", "metabolite"}
+        for eid, ent in ent_by_id.items():
+            if ent.get("is_na") is True:
+                continue
+            kind_l = str(ent.get("kind") or "").lower()
+            if kind_l in _ecm_skip_kinds or kind_l.startswith("receptor"):
+                continue
+            if _is_membrane_node(eid) or _is_extracellular_node(eid):
+                continue
+            cid, cblob, _ = comp_cache.get(eid, ("", "", None))
+            if not cblob or not _CYTO_COMP_PAT.search(cblob) or _NON_CYTO_ORG_PAT.search(cblob):
+                continue
+            lbl = str(ent.get("label") or eid)
+            sub_lbl = _node_sublabel(eid)
+            lbl_blob = f"{lbl} {sub_lbl}".strip()
+            if _GENE_MRNA_LBL_PAT.search(lbl_blob):
+                continue
+            lbl_chk = _LIPOXYGENASE_EXCL_PAT.sub(" ", lbl_blob)
+            if _SECRETED_ECM_PAT.search(lbl_chk):
+                secreted_ecm_protein_in_cytosol.append({
+                    "id": eid,
+                    "label": lbl[:30],
+                    "compartment": cid,
+                    "reason": "secreted_ecm_protein_in_cytosol",
+                })
+                if len(secreted_ecm_protein_in_cytosol) <= 3:
+                    fixes.append(
+                        f"FIX secreted_ecm_in_cytosol: '{lbl[:24]}' (id={eid}) is in '{cid}'; place secreted ECM protein(s) in extracellular/ECM compartment (keep only nuclear genes in nucleus)."
+                    )
+
+    # Invariant 19: canonical_bio_polarity_and_blockade (19a KEAP1-|NRF2 label, 19b lipid biosynthesis polarity, 19c ATP/AMP/Ado hydrolysis, 19d antibody drug localization & blockade)
+    canonical_bio_polarity_and_blockade: List[Dict[str, Any]] = []
+    _KEAP1_PAT = re.compile(r"(?<![A-Za-z0-9])keap1(?![A-Za-z0-9])", re.I)
+    _NRF2_PAT = re.compile(r"(?<![A-Za-z0-9])(?:nrf2|nfe2l2)(?![A-Za-z0-9])", re.I)
+    _KEAP1_BAD_LBL_PAT = re.compile(
+        r"(?:cys(?:teine)?[-_\s]*oxid|oxidat|(?<![A-Za-z0-9])ros(?![A-Za-z0-9])|electrophil"
+        r"|(?<![A-Za-z0-9])modify(?![A-Za-z0-9])|cys(?:teine)?[-_\s]*modif|inactivat"
+        r"|半胱氨酸氧化|氧化失活|氧化修饰)",
+        re.I,
+    )
+    _LIPID_SYN_ENZ_PAT = re.compile(r"(?<![A-Za-z0-9])(?:acc1|acaca|acsl4|lpcat3|fasn|scd1)(?![A-Za-z0-9])", re.I)
+    _SCD1_PAT = re.compile(r"(?<![A-Za-z0-9])scd1(?![A-Za-z0-9])", re.I)
+    _LIPID_PROD_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:pufa[-_\s]?pe|pl[-_\s]?pufa|pufa|malonyl[-_\s]?coa|pe[-_\s]?aa|aa[-_\s]?coa|aa[-_\s]?pe"
+        r"|mufa(?:[-_\s]?pl)?|palmitate|fatty\s*acid\w*|lipid(?:[-_\s]?[a-z0-9]+|s)?)(?![A-Za-z0-9])",
+        re.I,
+    )
+    _SRC_LOF_TXT_PAT = re.compile(
+        r"(?:(?<![A-Za-z0-9])(?:lof|ko|kd|knockout|knockdown|inhibited|inactive|silenced|depleted|blocked)(?![A-Za-z0-9])|失活|被抑制|敲除|敲低)",
+        re.I,
+    )
+    _EDGE_BLOCKED_LBL_PAT = re.compile(
+        r"(?:(?<![A-Za-z0-9])(?:blocked|inhibited|disrupted|severed|prevented|broken|abolished|halted|interrupted)(?![A-Za-z0-9])|阻断|被抑制|受阻|中断)",
+        re.I,
+    )
+    _ATP_PAT = re.compile(r"(?<![A-Za-z0-9])e?atp(?![A-Za-z0-9])", re.I)
+    _AMP_ONLY_PAT = re.compile(r"(?<![A-Za-z0-9])e?amp(?![A-Za-z0-9])", re.I)
+    _ADP_ONLY_PAT = re.compile(r"(?<![A-Za-z0-9])e?adp(?![A-Za-z0-9])", re.I)
+    _ADO_PAT = re.compile(r"(?:(?<![A-Za-z0-9])(?:adenosine|e?ado)(?![A-Za-z0-9])|腺苷)", re.I)
+    _ECTO_ENZ_PAT = re.compile(r"(?<![A-Za-z0-9])(?:cd39|entpd1|cd73|nt5e|ectonucleotidase)(?![A-Za-z0-9])", re.I)
+    _ANTIBODY_PAT = re.compile(
+        r"(?:(?<![A-Za-z0-9])(?:"
+        r"anti-[a-z0-9][a-z0-9\-]{1,12}"
+        r"|anti[_\s](?:pd[-_\s]?l?1|ctla[-_\s]?4|lag[-_\s]?3|tim[-_\s]?3|tigit|vegf|egfr|her2|cd\d+)"
+        r"|[a-z]{3,}(?:zu|xi|tu|li|ci|vi|ki|ni|gi|si|fi|u|o)mab"
+        r"|mab|monoclonal\s+ab|antibody"
+        r"|pembrolizumab|nivolumab|ipilimumab|atezolizumab|durvalumab|avelumab|cemiplimab|tremelimumab"
+        r")(?![A-Za-z0-9])|单抗|抗体)",
+        re.I,
+    )
+    _NOT_ANTIBODY_PAT = re.compile(
+        r"(?<![A-Za-z0-9])anti[-_\s]?(?:apoptot\w*|inflammat\w*|fibrot\w*|tumo[u]?r\w*|ferroptot\w*|proliferat\w*"
+        r"|oxid\w*|cancer\w*|viral\w*|microb\w*|bacter\w*|angiogen\w*|senescen\w*|aging|coagul\w*"
+        r"|sense|porter|gen(?![A-Za-z0-9])|biotic\w*|depress\w*|histamin\w*|metastat\w*|hypertens\w*)",
+        re.I,
+    )
+    _FC_REC_EXCL_PAT = re.compile(r"(?<![A-Za-z0-9])(?:fcr|fc[-_\s]?receptor|antibody\s+receptor)(?![A-Za-z0-9])", re.I)
+    _PD1_PAT = re.compile(r"(?<![A-Za-z0-9])(?:pd[-_\s]?1|pdcd1)(?![A-Za-z0-9])", re.I)
+    _PDL1_PAT = re.compile(r"(?<![A-Za-z0-9])(?:pd[-_\s]?l1|cd274|b7[-_\s]?h1)(?![A-Za-z0-9])", re.I)
+    _STATE_A_RE = re.compile(r"(?:(?:^|_|-)(?:untreated|baseline|exhausted|ctrl|control|row0|state[-_]?a)|(?:_|-)a)$", re.I)
+    _STATE_B_RE = re.compile(r"(?:(?:^|_|-)(?:treated|blockade|block|reinvig\w*|tx|inhib|row1|state[-_]?b)|(?:_|-)b)$", re.I)
+
+    def _is_antibody_node(nid: str) -> bool:
+        ent = ent_by_id.get(nid)
+        if not ent or ent.get("is_na") is True:
+            return False
+        kl = str(ent.get("kind") or "").lower()
+        if kl in (_NUC_GENE_KINDS | skip_kinds | {"process", "metabolite", "cytokine"}):
+            return False
+        raw_blob = f"{nid} {ent.get('label') or ''} {_node_sublabel(nid)}"
+        if _FC_REC_EXCL_PAT.search(raw_blob):
+            return False
+        cleaned_blob = _NOT_ANTIBODY_PAT.sub(" ", raw_blob)
+        return bool(_ANTIBODY_PAT.search(cleaned_blob))
+
+    def _node_state_tag(nid: str) -> str:
+        cid_s = comp_cache.get(nid, ("", "", None))[0]
+        for tok in (nid, cid_s):
+            t_s = str(tok or "").strip()
+            if not t_s:
+                continue
+            if _STATE_B_RE.search(t_s):
+                return "b"
+            if _STATE_A_RE.search(t_s):
+                return "a"
+        return ""
+
+    has_ecto_enz = any(_ECTO_ENZ_PAT.search(b) for b in non_na_lbl_blobs.values())
+    inv19_fix_counts: Dict[str, int] = {}
+
+    def _add_inv19(reason: str, item: Dict[str, Any], fix_msg: str) -> None:
+        item["reason"] = reason
+        canonical_bio_polarity_and_blockade.append(item)
+        cnt = inv19_fix_counts.get(reason, 0) + 1
+        inv19_fix_counts[reason] = cnt
+        if cnt <= 2:
+            fixes.append(fix_msg)
+
+    _non_met_ecto_kinds = _NUC_GENE_KINDS | {"tf", "kinase", "protein", "enzyme", "complex", "drug", "cytokine"}
+    seen_ecto_pairs: set[Tuple[str, str]] = set()
+    for e in typed_eds:
+        s, d = str(e["src"]), str(e["dst"])
+        if s not in ent_by_id or d not in ent_by_id or s == d:
+            continue
+        src_ent, dst_ent = ent_by_id[s], ent_by_id[d]
+        if src_ent.get("is_na") is True or dst_ent.get("is_na") is True:
+            continue
+        pol = str(e.get("polarity") or "").lower()
+        s_lbl = str(src_ent.get("label") or s)
+        d_lbl = str(dst_ent.get("label") or d)
+        s_blob = f"{s} {s_lbl}"
+        d_blob = f"{d} {d_lbl}"
+        e_lbl = str(e.get("label") or "").strip()
+        e_ptm = str(e.get("ptm") or "").strip()
+        e_txt = f"{e_lbl} {e_ptm}".strip()
+
+        # (19a) Misleading KEAP1 -| NRF2 edge label (Cys oxidation inactivates KEAP1; KEAP1 represses NRF2 via Cul3-Ub)
+        if pol == "inhibition" and e_txt and _KEAP1_PAT.search(s_blob) and _NRF2_PAT.search(d_blob):
+            if _KEAP1_BAD_LBL_PAT.search(e_txt):
+                _add_inv19(
+                    "misleading_keap1_nrf2_label",
+                    {"src": s, "dst": d, "label": e_txt[:40]},
+                    f"FIX bio_polarity (misleading_keap1_nrf2_label): '{s}->{d}' (-|) is labeled '{e_txt[:28]}'; oxidation inactivates KEAP1, whereas KEAP1 represses NRF2 via Cul3-Ub/degradation! Label KEAP1-|NRF2 'Cul3-Ub / degradation' and place ROS/oxidation -| KEAP1.",
+                )
+
+        # (19b) Inverted canonical lipid biosynthesis enzyme polarity (ACC1/ACSL4/LPCAT3/FASN/SCD1 -| lipid product)
+        if pol == "inhibition" and _LIPID_SYN_ENZ_PAT.search(s_blob) and _LIPID_PROD_PAT.search(d_blob):
+            s_kind = str(src_ent.get("kind") or "").lower()
+            d_kind = str(dst_ent.get("kind") or "").lower()
+            if (
+                s_kind not in (_NUC_GENE_KINDS | {"drug", "metabolite"})
+                and d_kind not in (_NUC_GENE_KINDS | {"drug", "cytokine"})
+                and not d_kind.startswith("receptor")
+                and src_ent.get("lof") is not True
+                and not _SRC_LOF_TXT_PAT.search(f"{s_lbl} {_node_sublabel(s)}")
+                and not _EDGE_BLOCKED_LBL_PAT.search(e_lbl)
+                and not (_SCD1_PAT.search(s_blob) and re.search(r"ooh|peroxid|ferropt|ros|pufa", d_blob, re.I))
+            ):
+                _add_inv19(
+                    "inverted_biosynthetic_polarity",
+                    {"src": s, "dst": d, "src_label": s_lbl[:28], "dst_label": d_lbl[:28]},
+                    f"FIX bio_polarity (inverted_biosynthetic_polarity): biosynthetic enzyme '{s_lbl[:20]}' should promote/catalyze '{d_lbl[:22]}', not inhibit (-|); use 'activation'/'catalysis' (show upstream inhibitor -| '{s_lbl[:18]}' instead).",
+                )
+
+        # (19c) Ectonucleotidase hydrolysis (ATP -> AMP/ADP -> Adenosine) MUST NOT be reversible
+        if pol == "reversible":
+            s_kind = str(src_ent.get("kind") or "").lower()
+            d_kind = str(dst_ent.get("kind") or "").lower()
+            if (
+                s_kind not in _non_met_ecto_kinds and d_kind not in _non_met_ecto_kinds
+                and not s_kind.startswith("receptor") and not d_kind.startswith("receptor")
+                and not re.search(r"(?<![A-Za-z0-9])(?:camp|receptor|a2[ab]r|adora\w*)(?![A-Za-z0-9])", f"{s_blob} {d_blob}", re.I)
+            ):
+                pair_k = (s, d) if s <= d else (d, s)
+                is_atp_amp = (_ATP_PAT.search(s_blob) and _AMP_ONLY_PAT.search(d_blob) and not _ATP_PAT.search(d_blob)) or (
+                    _ATP_PAT.search(d_blob) and _AMP_ONLY_PAT.search(s_blob) and not _ATP_PAT.search(s_blob)
+                )
+                is_amp_ado = (_AMP_ONLY_PAT.search(s_blob) and _ADO_PAT.search(d_blob)) or (
+                    _AMP_ONLY_PAT.search(d_blob) and _ADO_PAT.search(s_blob)
+                )
+                is_atp_adp = (
+                    (has_ecto_enz or _is_extracellular_node(s) or _is_extracellular_node(d))
+                    and (
+                        (_ATP_PAT.search(s_blob) and _ADP_ONLY_PAT.search(d_blob) and not _ATP_PAT.search(d_blob))
+                        or (_ATP_PAT.search(d_blob) and _ADP_ONLY_PAT.search(s_blob) and not _ATP_PAT.search(s_blob))
+                    )
+                )
+                if (is_atp_amp or is_amp_ado or is_atp_adp) and pair_k not in seen_ecto_pairs:
+                    seen_ecto_pairs.add(pair_k)
+                    _add_inv19(
+                        "ectonucleotidase_hydrolysis_not_reversible",
+                        {"src": s, "dst": d, "src_label": s_lbl[:24], "dst_label": d_lbl[:24]},
+                        f"FIX bio_polarity (ectonucleotidase_hydrolysis_not_reversible): '{s_lbl[:18]} <-> {d_lbl[:18]}' uses 'reversible', but ATP->AMP->Adenosine hydrolysis is irreversible; use 'activation'/'conversion' (+ CD39/CD73 'catalysis').",
+                    )
+
+    # (19d-i) Soluble therapeutic antibody drug straddling plasma membrane / typed as receptor
+    antibody_ids = [eid for eid in ent_by_id if _is_antibody_node(eid)]
+    for aid in antibody_ids:
+        aent = ent_by_id[aid]
+        akind = str(aent.get("kind") or "").lower()
+        acid, acblob, _ = comp_cache.get(aid, ("", "", None))
+        in_raw = str(aent.get("in_") or aent.get("compartment") or "").strip().lower()
+        dock_raw = str(aent.get("dock") or "").strip().lower()
+        on_mem_flag = (
+            akind == "receptor"
+            or akind.startswith("receptor:")
+            or akind == "synapse_receptor"
+            or bool(aent.get("membrane_straddling"))
+            or bool(aent.get("synapse_receptor"))
+            or bool(str(aent.get("on") or "").strip())
+            or dock_raw in ("membrane", "inner_leaflet", "synapse", "transmembrane")
+            or acid == "pm"
+            or "pm" in acblob.split()
+            or any(k in f"{acblob} {in_raw}" for k in ("membrane", "bilayer", "质膜", "细胞膜"))
+        )
+        if on_mem_flag:
+            albl = str(aent.get("label") or aid)
+            _add_inv19(
+                "antibody_drug_straddling_membrane",
+                {"id": aid, "label": albl[:30], "kind": akind, "compartment": acid or in_raw},
+                f"FIX bio_polarity (antibody_drug_straddling_membrane): soluble antibody '{albl[:22]}' (id={aid}) must sit in 'extracellular'/'cleft' with kind='drug', NEVER straddling a membrane or as a receptor!",
+            )
+
+    # (19d-ii) Intact solid PD-L1--PD-1 binding edge under Anti-PD-1 / Anti-PD-L1 antibody blockade
+    inhibited_cp_targets: Dict[str, Tuple[str, str]] = {}  # target_id -> (ab_id, "pd1"|"pdl1")
+    ab_set = set(antibody_ids)
+    for e in typed_eds:
+        if str(e.get("polarity") or "").lower() != "inhibition":
+            continue
+        s, d = str(e["src"]), str(e["dst"])
+        if s not in ab_set or d not in ent_by_id or d in ab_set:
+            continue
+        d_blob = non_na_lbl_blobs.get(d, "")
+        cp_role = "pdl1" if _PDL1_PAT.search(d_blob) else ("pd1" if _PD1_PAT.search(d_blob) else "")
+        if not cp_role:
+            continue
+        st_ab, st_tgt = _node_state_tag(s), _node_state_tag(d)
+        if st_ab and st_tgt and st_ab != st_tgt:
+            continue
+        inhibited_cp_targets[d] = (s, cp_role)
+
+    seen_blocked_pairs: set[Tuple[str, str]] = set()
+    for e in typed_eds:
+        if str(e.get("polarity") or "").lower() != "binding":
+            continue
+        s, d = str(e["src"]), str(e["dst"])
+        if s not in ent_by_id or d not in ent_by_id or s == d or s in ab_set or d in ab_set:
+            continue
+        matched_tgt = ""
+        other_id = ""
+        if s in inhibited_cp_targets:
+            matched_tgt, other_id = s, d
+        elif d in inhibited_cp_targets:
+            matched_tgt, other_id = d, s
+        else:
+            continue
+        ab_id, cp_role = inhibited_cp_targets[matched_tgt]
+        other_blob = non_na_lbl_blobs.get(other_id, "")
+        partner_ok = bool(_PDL1_PAT.search(other_blob)) if cp_role == "pd1" else bool(_PD1_PAT.search(other_blob))
+        if not partner_ok:
+            continue
+        st_t, st_o = _node_state_tag(matched_tgt), _node_state_tag(other_id)
+        if st_t and st_o and st_t != st_o:
+            continue
+        direct_l = str(e.get("directness") or "direct").strip().lower()
+        eid_str = str(e.get("id") or "").strip()
+        is_dashed = (
+            direct_l in ("indirect", "hypothetical")
+            or bool(e.get("dashed"))
+            or bool(str(e.get("dasharray") or e.get("stroke_dasharray") or "").strip())
+            or (eid_str in svg_dashed_edge_ids)
+        )
+        e_lbl = str(e.get("label") or "").strip()
+        if is_dashed or _EDGE_BLOCKED_LBL_PAT.search(e_lbl):
+            continue
+        pair_k = (s, d) if s <= d else (d, s)
+        if pair_k in seen_blocked_pairs:
+            continue
+        seen_blocked_pairs.add(pair_k)
+        ab_lbl = str(ent_by_id[ab_id].get("label") or ab_id)
+        t_lbl = str(ent_by_id[matched_tgt].get("label") or matched_tgt)
+        o_lbl = str(ent_by_id[other_id].get("label") or other_id)
+        _add_inv19(
+            "intact_binding_under_blockade",
+            {"src": s, "dst": d, "antibody": ab_id, "target": matched_tgt, "partner": other_id},
+            f"FIX bio_polarity (intact_binding_under_blockade): '{ab_lbl[:18]}' inhibits '{t_lbl[:14]}', yet '{o_lbl[:14]}--{t_lbl[:14]}' has an intact solid binding edge; remove it in the blockade state, or mark it dashed ('indirect') / labeled 'blocked'!",
+        )
+
+    # (19e) GPX4 catalysis onto pro-peroxidation Lipid-OOH when detoxified Lipid-OH exists (without GPX4 -> Lipid-OH)
+    _LIPID_OOH_19E_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:lipid[-_\s]?ooh|pufa[-_\s]?ooh|pl[-_\s]?ooh|plooh|looh|l[-_\s]?ooh|pe[-_\s]?ooh|phospholipid[-_\s]?hydroperoxide)(?![A-Za-z0-9])",
+        re.I,
+    )
+    _LIPID_OH_19E_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:lipid[-_\s]?oh|pufa[-_\s]?oh|pl[-_\s]?oh|ploh|loh|l[-_\s]?oh|pe[-_\s]?oh|phospholipid[-_\s]?alcohol)(?![A-Za-z0-9])",
+        re.I,
+    )
+    _lipid_skip_kinds = _NUC_GENE_KINDS | skip_kinds | {"drug", "cytokine", "enzyme", "kinase", "tf"}
+
+    def _classify_lipid_redox(nid: str) -> str:
+        ent = ent_by_id.get(nid)
+        if not ent or ent.get("is_na") is True:
+            return ""
+        kl = str(ent.get("kind") or "").lower()
+        if kl in _lipid_skip_kinds or kl.startswith("receptor"):
+            return ""
+        lbl = str(ent.get("label") or "").strip()
+        if lbl:
+            has_oh = bool(_LIPID_OH_19E_PAT.search(lbl))
+            has_ooh = bool(_LIPID_OOH_19E_PAT.search(lbl))
+            if has_oh and has_ooh:
+                return ""
+            if has_oh:
+                return "oh"
+            if has_ooh:
+                return "ooh"
+        id_oh = bool(_LIPID_OH_19E_PAT.search(nid))
+        id_ooh = bool(_LIPID_OOH_19E_PAT.search(nid))
+        if id_oh and not id_ooh:
+            return "oh"
+        if id_ooh and not id_oh:
+            return "ooh"
+        return ""
+
+    lipid_oh_ids = [eid for eid in ent_by_id if _classify_lipid_redox(eid) == "oh"]
+    gpx4_id_set = set(gpx4_ids)
+    seen_19e_pairs: set[Tuple[str, str]] = set()
+    if gpx4_id_set and lipid_oh_ids:
+        for e in typed_eds:
+            if str(e.get("polarity") or "").lower() != "catalysis":
+                continue
+            s, d = str(e["src"]), str(e["dst"])
+            if s not in gpx4_id_set or d not in ent_by_id or s == d:
+                continue
+            if _classify_lipid_redox(d) != "ooh":
+                continue
+            if (s, d) in seen_19e_pairs:
+                continue
+            st_s = _node_state_tag(s)
+            cand_oh = [
+                oid for oid in lipid_oh_ids
+                if not (st_s and _node_state_tag(oid) and st_s != _node_state_tag(oid))
+            ]
+            if not cand_oh:
+                continue
+            cand_oh_set = set(cand_oh)
+            compat_gpx4 = [
+                gid for gid in gpx4_ids
+                if not (st_s and _node_state_tag(gid) and st_s != _node_state_tag(gid))
+            ]
+            has_gpx4_to_oh = any(
+                str(oe["dst"]) in cand_oh_set
+                and str(oe.get("polarity") or "").lower() != "unspecified"
+                for gid in compat_gpx4
+                for oe in out_edges.get(gid, [])
+            )
+            if has_gpx4_to_oh:
+                continue
+            seen_19e_pairs.add((s, d))
+            s_lbl = str(ent_by_id[s].get("label") or s)
+            d_lbl = str(ent_by_id[d].get("label") or d)
+            _add_inv19(
+                "gpx4_catalysis_wrong_target",
+                {"src": s, "dst": d, "src_label": s_lbl[:24], "dst_label": d_lbl[:24], "alcohol_node": cand_oh[0]},
+                f"FIX bio_polarity (gpx4_catalysis_wrong_target): '{s_lbl[:16]}' --o '{d_lbl[:18]}' — "
+                "GPX4 reduces Lipid-OOH -> Lipid-OH; point GPX4 catalysis to Lipid-OH (product), or inhibition to Lipid-OOH, not catalysis onto pro-peroxidation Lipid-OOH.",
+            )
+
+    # (19f) Soluble therapeutic antibody directly targeting a strictly intracellular cytosolic/nuclear protein
+    _STRICT_INTRA_PROT_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:"
+        r"shp[-_\s]?[12]|ptpn(?:6|11)"
+        r"|zap[-_\s]?70"
+        r"|lck"
+        r"|nfat(?:c?\d)?"
+        r"|ap[-_\s]?1"
+        r"|tox(?![a-z])"
+        r"|foxp3"
+        r"|akt[1-3]?"
+        r"|erk[12]?(?:/2)?"
+        r"|smad[234](?:/[234])*"
+        r"|nrf2|nfe2l2"
+        r"|hif[-_\s]?1(?:\u03b1|a|alpha)"
+        r")(?![A-Za-z0-9])",
+        re.I,
+    )
+    _SURF_REC_NAME_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:pd[-_\s]?l?1|pdcd1|cd274|ctla[-_\s]?4|lag[-_\s]?3|tim[-_\s]?3|tigit|cd28|tcr|egfr|her2|vegfr?\d*|tgfbr\d*|cd39|cd73)(?![A-Za-z0-9])",
+        re.I,
+    )
+    _seen_19f: set[Tuple[str, str]] = set()
+    if ab_set:
+        for e in typed_eds:
+            pol = str(e.get("polarity") or "").lower()
+            if pol not in ("inhibition", "binding", "activation"):
+                continue
+            direct_l = str(e.get("directness") or "direct").strip().lower()
+            eid_str = str(e.get("id") or "").strip()
+            if (
+                direct_l in ("indirect", "hypothetical")
+                or bool(e.get("dashed"))
+                or bool(str(e.get("dasharray") or e.get("stroke_dasharray") or "").strip())
+                or (eid_str in svg_dashed_edge_ids)
+            ):
+                continue
+            s, d = str(e["src"]), str(e["dst"])
+            if s not in ent_by_id or d not in ent_by_id or s == d:
+                continue
+            if s in ab_set and d not in ab_set:
+                ab_id, tgt_id = s, d
+            elif pol == "binding" and d in ab_set and s not in ab_set:
+                ab_id, tgt_id = d, s
+            else:
+                continue
+            if (ab_id, tgt_id) in _seen_19f:
+                continue
+            tgt_ent = ent_by_id[tgt_id]
+            if tgt_ent.get("is_na") is True:
+                continue
+            tgt_kind = str(tgt_ent.get("kind") or "").lower()
+            if tgt_kind.startswith("receptor") or tgt_kind in (skip_kinds | {"drug", "cytokine", "process", "metabolite"}):
+                continue
+            tgt_lbl = str(tgt_ent.get("label") or "").strip()
+            tgt_probe = tgt_lbl if tgt_lbl else tgt_id
+            if _SURF_REC_NAME_PAT.search(tgt_probe):
+                continue
+            if _STRICT_INTRA_PROT_PAT.search(tgt_probe):
+                _seen_19f.add((ab_id, tgt_id))
+                ab_lbl = str(ent_by_id[ab_id].get("label") or ab_id)
+                _add_inv19(
+                    "antibody_direct_intracellular_target",
+                    {"src": ab_id, "dst": tgt_id, "src_label": ab_lbl[:24], "dst_label": (tgt_lbl or tgt_id)[:24], "polarity": pol},
+                    f"FIX bio_polarity (antibody_direct_intracellular_target): '{ab_lbl[:18]}' -> '{(tgt_lbl or tgt_id)[:18]}' ({pol}) — "
+                    "Soluble antibody cannot cross plasma membrane to directly inhibit intracellular target; inhibit the surface receptor (e.g. PD-1) instead!",
+                )
+
+    # (19g) Missing canonical TCR-CD3 -> ZAP70 Signal-1 activation link in same state/row/cell
+    _TCR_NODE_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:tcr(?:[-_\s/]*cd3)?|cd3[-_\s/]*tcr|tcr\s*\u03b1\u03b2|tcr[-_\s]?ab)(?![A-Za-z0-9])",
+        re.I,
+    )
+    _ZAP70_NODE_PAT = re.compile(r"(?<![A-Za-z0-9])zap[-_\s]?70(?![A-Za-z0-9])", re.I)
+    _TCR_LCK_CD3_PAT = re.compile(
+        r"(?<![A-Za-z0-9])(?:tcr(?:[-_\s/]*cd3)?|cd3[edgz\u03b5\u03b4\u03b3\u03b6]?|lck)(?![A-Za-z0-9])",
+        re.I,
+    )
+    _ROW_NUM_SUFFIX_RE = re.compile(r"(?:_|-)([12]|r[01]|row[012])$", re.I)
+    _sig1_skip = _NUC_GENE_KINDS | skip_kinds | {"drug", "metabolite", "cytokine", "process"}
+
+    def _ext_state_tag(nid: str) -> str:
+        st = _node_state_tag(nid)
+        if st:
+            return st
+        ent = ent_by_id.get(nid) or {}
+        for tok in (ent.get("cell_id"), ent.get("compartment"), ent.get("in_")):
+            ts = str(tok or "").strip()
+            if not ts:
+                continue
+            if _STATE_B_RE.search(ts):
+                return "b"
+            if _STATE_A_RE.search(ts):
+                return "a"
+        return ""
+
+    def _row_num_tag(nid: str) -> str:
+        ent = ent_by_id.get(nid) or {}
+        cid_s = comp_cache.get(nid, ("", "", None))[0]
+        for tok in (nid, ent.get("cell_id"), cid_s):
+            ts = str(tok or "").strip()
+            if not ts:
+                continue
+            m = _ROW_NUM_SUFFIX_RE.search(ts)
+            if m:
+                return m.group(1).lower()
+        return ""
+
+    def _cell_owner(nid: str) -> str:
+        ent = ent_by_id.get(nid) or {}
+        ec = str(ent.get("cell_id") or "").strip().lower()
+        if ec:
+            return ec
+        cid_s, _, cobj = comp_cache.get(nid, ("", "", None))
+        if cobj is not None and "cell" in str(cobj.get("kind") or "").lower():
+            return cid_s
+        return ""
+
+    tcr_ids = [
+        eid for eid, ent in ent_by_id.items()
+        if ent.get("is_na") is not True
+        and eid not in ab_set
+        and str(ent.get("kind") or "").lower() not in _sig1_skip
+        and _TCR_NODE_PAT.search(str(ent.get("label") or "").strip() or eid)
+    ]
+    zap70_ids = [
+        eid for eid, ent in ent_by_id.items()
+        if ent.get("is_na") is not True
+        and eid not in ab_set
+        and str(ent.get("kind") or "").lower() not in _sig1_skip
+        and not str(ent.get("kind") or "").lower().startswith("receptor")
+        and _ZAP70_NODE_PAT.search(str(ent.get("label") or "").strip() or eid)
+    ]
+    if tcr_ids and zap70_ids:
+        tcr_set = set(tcr_ids)
+        _sig1_pols = {"activation", "recruitment", "catalysis"}
+        for zid in zap70_ids:
+            st_z = _ext_state_tag(zid)
+            rn_z = _row_num_tag(zid)
+            cell_z = _cell_owner(zid)
+            _, _, z_cobj = comp_cache.get(zid, ("", "", None))
+            z_bb = z_cobj.get("bbox") if (has_multi_cells and z_cobj is not None and "cell" in str(z_cobj.get("kind") or "").lower()) else None
+            has_same_st_tcr = bool(st_z and any(_ext_state_tag(tid) == st_z for tid in tcr_ids))
+            paired_tcr: Optional[str] = None
+            for tid in tcr_ids:
+                if tid == zid:
+                    continue
+                st_t = _ext_state_tag(tid)
+                if st_t and st_z and st_t != st_z:
+                    continue
+                if has_same_st_tcr and not st_t:
+                    continue
+                rn_t = _row_num_tag(tid)
+                if rn_t and rn_z and rn_t != rn_z:
+                    continue
+                cell_t = _cell_owner(tid)
+                if cell_t and cell_z and cell_t != cell_z:
+                    continue
+                if isinstance(z_bb, (list, tuple)) and len(z_bb) == 4:
+                    t_ctr = ent_by_id[tid].get("center")
+                    if isinstance(t_ctr, (list, tuple)) and len(t_ctr) >= 2:
+                        ty = float(t_ctr[1])
+                        by, bh = float(z_bb[1]), float(z_bb[3])
+                        if bh > 0 and (ty < by - 25.0 or ty > by + bh + 25.0):
+                            continue
+                paired_tcr = tid
+                break
+            if paired_tcr is None:
+                continue
+            has_sig1_in = any(
+                str(ie.get("polarity") or "").lower() in _sig1_pols
+                and str(ie["src"]) in ent_by_id
+                and (
+                    str(ie["src"]) in tcr_set
+                    or bool(_TCR_LCK_CD3_PAT.search(str(ent_by_id[str(ie["src"])].get("label") or "").strip() or str(ie["src"])))
+                )
+                for ie in in_edges.get(zid, [])
+            )
+            if not has_sig1_in:
+                z_lbl = str(ent_by_id[zid].get("label") or zid)
+                t_lbl = str(ent_by_id[paired_tcr].get("label") or paired_tcr)
+                _add_inv19(
+                    "missing_tcr_zap70_link",
+                    {"tcr": paired_tcr, "zap70": zid, "tcr_label": t_lbl[:24], "zap70_label": z_lbl[:24], "state": st_z or cell_z},
+                    f"FIX bio_polarity (missing_tcr_zap70_link): '{t_lbl[:16]}' (id={paired_tcr}) & '{z_lbl[:16]}' (id={zid}) — "
+                    "TCR-CD3 -> ZAP70 canonical signal-1 activation edge is missing.",
+                )
+
     fixes.extend(disclosure_fixes)
     defect_count = (
         len(orphan_nodes)
@@ -2193,6 +2949,8 @@ def audit_topology_integrity(
         + len(broken_redox_recycling)
         + len(dead_end_ligand_or_feedback_inhibitor)
         + len(missing_reaction_backbone)
+        + len(secreted_ecm_protein_in_cytosol)
+        + len(canonical_bio_polarity_and_blockade)
     )
     return {
         "checked": True,
@@ -2213,9 +2971,386 @@ def audit_topology_integrity(
         "broken_redox_recycling": broken_redox_recycling[:6],
         "dead_end_ligand_or_feedback_inhibitor": dead_end_ligand_or_feedback_inhibitor[:6],
         "missing_reaction_backbone": missing_reaction_backbone[:6],
+        "secreted_ecm_protein_in_cytosol": secreted_ecm_protein_in_cytosol[:6],
+        "canonical_bio_polarity_and_blockade": canonical_bio_polarity_and_blockade[:12],
         "defect_count": defect_count,
-        "fixes": fixes[:12],
+        "fixes": fixes[:16],
         "passed": defect_count == 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 6. Edit-Mode Newly-Added Badge vs Compartment-Border Collision Check
+# ---------------------------------------------------------------------------
+_SVG_NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+_SVG_TF_RE = re.compile(r"(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)")
+_SKIP_RECT_CONTAINERS = frozenset({"defs", "marker", "clipPath", "pattern", "mask", "symbol"})
+_BADGE_ID_PREFIX_RE = re.compile(r"^(?:badge|ptm|pill|callout|edge[-_]?lbl)[-_\s]", re.I)
+_TRANS_RECEPTOR_EXCL_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])(?:receptor|channel|transporter|membrane|egfr|pd[-_\s]?1|pd[-_\s]?l1|ctla[-_\s]?4|rtk|gpcr|integrin|tcr|mhc|slc\d+[a-z]\d+|cd39|cd73)(?![A-Za-z0-9])|受体|通道|转运体|质膜)",
+    re.I,
+)
+
+
+def _mat_mul(
+    m1: Tuple[float, float, float, float, float, float],
+    m2: Tuple[float, float, float, float, float, float],
+) -> Tuple[float, float, float, float, float, float]:
+    a1, b1, c1, d1, e1, f1 = m1
+    a2, b2, c2, d2, e2, f2 = m2
+    return (
+        a1 * a2 + c1 * b2,
+        b1 * a2 + d1 * b2,
+        a1 * c2 + c1 * d2,
+        b1 * c2 + d1 * d2,
+        a1 * e2 + c1 * f2 + e1,
+        b1 * e2 + d1 * f2 + f1,
+    )
+
+
+def _parse_svg_transform(raw: Optional[str]) -> Tuple[float, float, float, float, float, float]:
+    mat = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    if not raw or not raw.strip():
+        return mat
+    for fn, args_s in _SVG_TF_RE.findall(raw):
+        vals = [float(v) for v in _SVG_NUM_RE.findall(args_s)]
+        if fn == "matrix" and len(vals) == 6:
+            op = (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
+        elif fn == "translate" and len(vals) >= 1:
+            op = (1.0, 0.0, 0.0, 1.0, vals[0], vals[1] if len(vals) >= 2 else 0.0)
+        elif fn == "scale" and len(vals) >= 1:
+            sx = vals[0]
+            sy = vals[1] if len(vals) >= 2 else sx
+            op = (sx, 0.0, 0.0, sy, 0.0, 0.0)
+        elif fn == "rotate" and len(vals) >= 1:
+            rad = math.radians(vals[0])
+            ca, sa = math.cos(rad), math.sin(rad)
+            if len(vals) >= 3:
+                cx, cy = vals[1], vals[2]
+                op = _mat_mul(_mat_mul((1.0, 0.0, 0.0, 1.0, cx, cy), (ca, sa, -sa, ca, 0.0, 0.0)), (1.0, 0.0, 0.0, 1.0, -cx, -cy))
+            else:
+                op = (ca, sa, -sa, ca, 0.0, 0.0)
+        elif fn == "skewX" and len(vals) >= 1:
+            op = (1.0, 0.0, math.tan(math.radians(vals[0])), 1.0, 0.0, 0.0)
+        elif fn == "skewY" and len(vals) >= 1:
+            op = (1.0, math.tan(math.radians(vals[0])), 0.0, 1.0, 0.0, 0.0)
+        else:
+            continue
+        mat = _mat_mul(mat, op)
+    return mat
+
+
+def _parse_svg_len(val: Optional[str], default: Optional[float] = None) -> Optional[float]:
+    if val is None:
+        return default
+    s = val.strip().lower()
+    if not s or "%" in s:
+        return default
+    s = re.sub(r"(?:px|pt|mm|cm|in)$", "", s).strip()
+    try:
+        f = float(s)
+        return f if math.isfinite(f) else default
+    except ValueError:
+        return default
+
+
+def _parse_inline_style(el: Any) -> Dict[str, str]:
+    st: Dict[str, str] = {}
+    raw = el.get("style") or ""
+    for part in raw.split(";"):
+        if ":" in part:
+            k, v = part.split(":", 1)
+            st[k.strip().lower()] = v.strip().lower()
+    return st
+
+
+def _is_svg_el_hidden(el: Any, st: Dict[str, str]) -> bool:
+    disp = st.get("display") or (el.get("display") or "").strip().lower()
+    vis = st.get("visibility") or (el.get("visibility") or "").strip().lower()
+    if disp == "none" or vis == "hidden":
+        return True
+    op_raw = st.get("opacity") or el.get("opacity")
+    if op_raw is not None:
+        op_v = _parse_svg_len(op_raw)
+        if op_v is not None and op_v <= 0.01:
+            return True
+    return False
+
+
+def _svg_viewbox(root: Any) -> Tuple[float, float, float, float]:
+    vb = (root.get("viewBox") or "").strip()
+    if vb:
+        vals = [float(v) for v in _SVG_NUM_RE.findall(vb)]
+        if len(vals) == 4 and vals[2] > 1.0 and vals[3] > 1.0:
+            return vals[0], vals[1], vals[2], vals[3]
+    w = _parse_svg_len(root.get("width"), 1200.0) or 1200.0
+    h = _parse_svg_len(root.get("height"), 800.0) or 800.0
+    return 0.0, 0.0, max(1.0, w), max(1.0, h)
+
+
+def _collect_svg_rects(
+    root: Any,
+    vb: Tuple[float, float, float, float],
+    dom: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    vb_x, vb_y, vb_w, vb_h = vb
+    id_rects = (dom.get("idRects") or {}) if isinstance(dom, dict) else {}
+    vp = (dom.get("viewport") or {}) if isinstance(dom, dict) else {}
+    vp_x = float(vp.get("x") or 0.0)
+    vp_y = float(vp.get("y") or 0.0)
+    vp_w = float(vp.get("w") or 0.0)
+    vp_h = float(vp.get("h") or 0.0)
+    can_map_dom = bool(id_rects) and vp_w > 1.0 and vp_h > 1.0
+
+    out: List[Dict[str, Any]] = []
+
+    def _walk(
+        el: Any,
+        ctm: Tuple[float, float, float, float, float, float],
+        anc_g_ids: List[str],
+        parent_g: Any,
+    ) -> None:
+        if not isinstance(el.tag, str):
+            return
+        t = _ln(el.tag)
+        if t in _SKIP_RECT_CONTAINERS:
+            return
+        st = _parse_inline_style(el)
+        if _is_svg_el_hidden(el, st):
+            return
+        local_m = _parse_svg_transform(el.get("transform"))
+        cur_m = _mat_mul(ctm, local_m)
+        eid = (el.get("id") or "").strip()
+
+        if t == "rect":
+            fill_v = st.get("fill") or (el.get("fill") or "").strip().lower()
+            stroke_v = st.get("stroke") or (el.get("stroke") or "").strip().lower()
+            if fill_v in ("none", "transparent") and stroke_v in ("none", "transparent"):
+                return
+            bbox: Optional[Tuple[float, float, float, float]] = None
+            if can_map_dom and eid and eid in id_rects:
+                dr = id_rects[eid]
+                dw = float(dr.get("w") or 0.0) * (vb_w / vp_w)
+                dh = float(dr.get("h") or 0.0) * (vb_h / vp_h)
+                if dw > 0.0 and dh > 0.0:
+                    dx = vb_x + (float(dr.get("x") or 0.0) - vp_x) * (vb_w / vp_w)
+                    dy = vb_y + (float(dr.get("y") or 0.0) - vp_y) * (vb_h / vp_h)
+                    bbox = (dx, dy, dw, dh)
+            if bbox is None:
+                rx = _parse_svg_len(el.get("x"), 0.0)
+                ry = _parse_svg_len(el.get("y"), 0.0)
+                rw = _parse_svg_len(el.get("width"))
+                rh = _parse_svg_len(el.get("height"))
+                if rx is None or ry is None or rw is None or rh is None or rw <= 0.0 or rh <= 0.0:
+                    return
+                a, b, c, d, e_tx, f_ty = cur_m
+                corners = (
+                    (a * rx + c * ry + e_tx, b * rx + d * ry + f_ty),
+                    (a * (rx + rw) + c * ry + e_tx, b * (rx + rw) + d * ry + f_ty),
+                    (a * (rx + rw) + c * (ry + rh) + e_tx, b * (rx + rw) + d * (ry + rh) + f_ty),
+                    (a * rx + c * (ry + rh) + e_tx, b * rx + d * (ry + rh) + f_ty),
+                )
+                xs = [p[0] for p in corners]
+                ys = [p[1] for p in corners]
+                bbox = (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+            near_txt = ""
+            if parent_g is not None:
+                g_rects = sum(1 for ch in parent_g if isinstance(ch.tag, str) and _ln(ch.tag) == "rect")
+                g_texts = [ch for ch in parent_g if isinstance(ch.tag, str) and _ln(ch.tag) == "text"]
+                if g_rects <= 2 and 1 <= len(g_texts) <= 4:
+                    near_txt = " ".join(
+                        " ".join(s.strip() for s in gt.itertext() if s and s.strip())
+                        for gt in g_texts
+                    ).strip()
+                elif g_texts:
+                    bx0, by0, bw, bh = bbox
+                    hits_t: List[str] = []
+                    for gt in g_texts:
+                        tx = _parse_svg_len(gt.get("x"))
+                        ty = _parse_svg_len(gt.get("y"))
+                        if tx is not None and ty is not None:
+                            ga, gb, gc, gd, ge, gf = _mat_mul(ctm, _parse_svg_transform(gt.get("transform")))
+                            gx = ga * tx + gc * ty + ge
+                            gy = gb * tx + gd * ty + gf
+                            if bx0 - 4.0 <= gx <= bx0 + bw + 4.0 and by0 - 4.0 <= gy <= by0 + bh + 4.0:
+                                ts = " ".join(s.strip() for s in gt.itertext() if s and s.strip())
+                                if ts:
+                                    hits_t.append(ts)
+                    near_txt = " ".join(hits_t).strip()
+
+            out.append({
+                "id": eid,
+                "anc_g_ids": list(anc_g_ids),
+                "bbox": bbox,
+                "text": near_txt,
+            })
+            return
+
+        next_anc = anc_g_ids + ([eid] if t == "g" and eid else [])
+        next_pg = el if t == "g" else parent_g
+        for ch in el:
+            _walk(ch, cur_m, next_anc, next_pg)
+
+    _walk(root, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), [], None)
+    return out
+
+
+def audit_edit_badge_border_collisions(
+    orig_svg_text: str,
+    edited_svg_text: str,
+    orig_dom: Optional[Dict[str, Any]] = None,
+    edit_dom: Optional[Dict[str, Any]] = None,
+    min_straddle_px: float = 2.0,
+    clear_margin_px: float = 8.0,
+) -> Dict[str, Any]:
+    """Edit-mode blocking check: flag newly added small badge/label <rect>s straddling a source compartment border."""
+    if not orig_svg_text or not edited_svg_text:
+        return {"checked": False, "passed": True, "compartment_count": 0, "new_badge_count": 0, "collisions": [], "defect_count": 0, "fixes": []}
+    try:
+        o_root = _ET.fromstring(orig_svg_text.lstrip("\ufeff").encode("utf-8"))
+        e_root = _ET.fromstring(edited_svg_text.lstrip("\ufeff").encode("utf-8"))
+    except Exception as exc:
+        return {"checked": False, "passed": True, "error": str(exc), "collisions": [], "defect_count": 0, "fixes": []}
+
+    o_vb = _svg_viewbox(o_root)
+    e_vb = _svg_viewbox(e_root)
+    vb_w, vb_h = o_vb[2], o_vb[3]
+    orig_ids = {el.get("id") for el in o_root.iter() if isinstance(el.tag, str) and el.get("id")}
+    orig_rects = _collect_svg_rects(o_root, o_vb, dom=orig_dom)
+    edit_rects = _collect_svg_rects(e_root, e_vb, dom=edit_dom)
+
+    comp_rects: List[Dict[str, Any]] = []
+    for rr in orig_rects:
+        cx, cy, cw, ch = rr["bbox"]
+        if cw < 180.0 or ch < 60.0 or ch <= 45.0 or cw <= 45.0:
+            continue
+        if cw >= 0.90 * vb_w and ch >= 0.90 * vb_h:
+            continue
+        comp_rects.append(rr)
+
+    if not comp_rects:
+        return {"checked": True, "passed": True, "compartment_count": 0, "new_badge_count": 0, "collisions": [], "defect_count": 0, "fixes": []}
+
+    orig_geoms = [rr["bbox"] for rr in orig_rects]
+
+    def _geom_in_orig(bb: Tuple[float, float, float, float], tol: float = 1.5) -> bool:
+        bx, by, bw, bh = bb
+        return any(
+            abs(bx - ox) <= tol and abs(by - oy) <= tol and abs(bw - ow) <= tol and abs(bh - oh) <= tol
+            for ox, oy, ow, oh in orig_geoms
+        )
+
+    new_badges: List[Dict[str, Any]] = []
+    for er in edit_rects:
+        bx, by, bw, bh = er["bbox"]
+        if bw < 8.0 or bh < 8.0 or bw > 220.0 or bh > 64.0:
+            continue
+        rid = er["id"]
+        new_g_ids = [gid for gid in er["anc_g_ids"] if gid not in orig_ids]
+        if rid:
+            is_new = (rid not in orig_ids) or bool(new_g_ids)
+        else:
+            is_new = bool(new_g_ids) or (not _geom_in_orig(er["bbox"]))
+        if not is_new:
+            continue
+
+        badge_id = rid or (new_g_ids[-1] if new_g_ids else f"anon-rect({bx:.0f},{by:.0f})")
+        b_text = er["text"]
+        # Exclude legitimate transmembrane receptor nodes (without exempting PTM/edge badges like badge-edge-egfr-...)
+        is_explicit_badge = bool(_BADGE_ID_PREFIX_RE.match(badge_id))
+        id_check_blob = b_text if is_explicit_badge else f"{badge_id} {b_text}"
+        if id_check_blob and _TRANS_RECEPTOR_EXCL_RE.search(id_check_blob):
+            continue
+        new_badges.append({"badge_id": badge_id, "text": b_text, "bbox": (bx, by, bw, bh)})
+
+    collisions: List[Dict[str, Any]] = []
+    fixes: List[str] = []
+    seen_hits: set[Tuple[str, str, int]] = set()
+    for nb in new_badges:
+        bx0, by0, bw, bh = nb["bbox"]
+        bx1, by1 = bx0 + bw, by0 + bh
+        bid = nb["badge_id"]
+        btxt = nb["text"]
+        for cr in comp_rects:
+            cx0, cy0, cw, ch = cr["bbox"]
+            cx1, cy1 = cx0 + cw, cy0 + ch
+            cid = cr["id"] or (cr["anc_g_ids"][-1] if cr["anc_g_ids"] else "compartment")
+            # Horizontal compartment borders (top / bottom)
+            if bx1 > cx0 and bx0 < cx1:
+                for edge_name, border_y, suggest in (
+                    ("top", cy0, f"y_top >= {cy0 + clear_margin_px:.1f}"),
+                    ("bottom", cy1, f"y_bottom <= {cy1 - clear_margin_px:.1f}"),
+                ):
+                    above = border_y - by0
+                    below = by1 - border_y
+                    if by0 < border_y < by1 and above >= min_straddle_px and below >= min_straddle_px:
+                        hk = (bid, "h", int(round(border_y)))
+                        if hk in seen_hits:
+                            continue
+                        seen_hits.add(hk)
+                        lbl_hint = f" '{btxt[:22]}'" if btxt else ""
+                        fmsg = (
+                            f"FIX EDIT_BADGE_STRADDLES_COMPARTMENT_BORDER: badge '{bid}'{lbl_hint} "
+                            f"(y={by0:.1f}..{by1:.1f}) straddles '{cid}' {edge_name} border y={border_y:.1f}. "
+                            f"Shift badge cleanly inside compartment (at least {clear_margin_px:.0f}px clear of border y={border_y:.1f}, e.g. {suggest})."
+                        )
+                        collisions.append({
+                            "code": "EDIT_BADGE_STRADDLES_COMPARTMENT_BORDER",
+                            "badge_id": bid,
+                            "badge_text": btxt[:40],
+                            "badge_bbox": [round(bx0, 1), round(by0, 1), round(bw, 1), round(bh, 1)],
+                            "compartment_id": cid,
+                            "axis": "horizontal",
+                            "edge": edge_name,
+                            "border_coord": round(border_y, 1),
+                            "clearance_sides_px": [round(above, 1), round(below, 1)],
+                            "fix": fmsg,
+                        })
+                        if len(fixes) < 8:
+                            fixes.append(fmsg)
+            # Vertical compartment borders (left / right)
+            if by1 > cy0 and by0 < cy1:
+                for edge_name, border_x, suggest in (
+                    ("left", cx0, f"x_left >= {cx0 + clear_margin_px:.1f}"),
+                    ("right", cx1, f"x_right <= {cx1 - clear_margin_px:.1f}"),
+                ):
+                    left_ov = border_x - bx0
+                    right_ov = bx1 - border_x
+                    if bx0 < border_x < bx1 and left_ov >= min_straddle_px and right_ov >= min_straddle_px:
+                        hk = (bid, "v", int(round(border_x)))
+                        if hk in seen_hits:
+                            continue
+                        seen_hits.add(hk)
+                        lbl_hint = f" '{btxt[:22]}'" if btxt else ""
+                        fmsg = (
+                            f"FIX EDIT_BADGE_STRADDLES_COMPARTMENT_BORDER: badge '{bid}'{lbl_hint} "
+                            f"(x={bx0:.1f}..{bx1:.1f}) straddles '{cid}' {edge_name} border x={border_x:.1f}. "
+                            f"Shift badge cleanly inside compartment (at least {clear_margin_px:.0f}px clear of border x={border_x:.1f}, e.g. {suggest})."
+                        )
+                        collisions.append({
+                            "code": "EDIT_BADGE_STRADDLES_COMPARTMENT_BORDER",
+                            "badge_id": bid,
+                            "badge_text": btxt[:40],
+                            "badge_bbox": [round(bx0, 1), round(by0, 1), round(bw, 1), round(bh, 1)],
+                            "compartment_id": cid,
+                            "axis": "vertical",
+                            "edge": edge_name,
+                            "border_coord": round(border_x, 1),
+                            "clearance_sides_px": [round(left_ov, 1), round(right_ov, 1)],
+                            "fix": fmsg,
+                        })
+                        if len(fixes) < 8:
+                            fixes.append(fmsg)
+
+    return {
+        "checked": True,
+        "passed": len(collisions) == 0,
+        "compartment_count": len(comp_rects),
+        "new_badge_count": len(new_badges),
+        "collisions": collisions[:10],
+        "defect_count": len(collisions),
+        "fixes": fixes[:8],
     }
 
 
