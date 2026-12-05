@@ -1,13 +1,13 @@
-# Bio-Pathway Figure Skill (`v6.0`)
+# Bio-Pathway Figure Skill (`v6.1`)
 
 A reusable agent skill for constructing and surgically editing publication-grade biological pathway diagrams, quantitative composites, and editable vector outputs from papers, tables, third-party SVGs, and `.drawio` XML files.
 
-## What's New in `v6.0`
+## What's New in `v6.1`
 
-- **Publication-grade sleek typography & visual precision (`1400x900` default canvas):** Crisp *Nature Reviews*-style font hierarchy, WCAG/APCA-calibrated text contrast on zero-centered `RdBu_r` fills, collision-free deferred membrane labels, proper vertical transmembrane (`orientation="v"`) receptor geometry, frameless nested charts, and calm obstacle-only curve routing.
-- **Compact declarative batch helpers & crash-proof ergonomics:** `add_nodes(specs)` and `add_edges(specs)` reduce dense pathway scripts by ~40% while defensive guards normalize edge-tuple arguments, 2/3-tuple domain sites, and non-coordinate `via` inputs cleanly.
-- **3-call checkpoint -> polish -> fast-seal state machine (`DEF_ATT=3`):** Separating `checkpoint` v1, optional `<=1` visual polish, and `<1s` `--mode final --preview-checked` fast-seal guarantees multimodal preview verification, accurate `before -> after` `repair_delta` tracking, automatic `conflict_notes` mirroring into `exceptions`/`uncertainty`/`human_confirmation_items`, and edit-mode per-element `source_ref` provenance.
-- **1-command synthetic self-verification (`scripts/self_check.py`):** Zero-config reproducible verifier testing Create + Quant, SVG Edit, `.drawio` Edit, Partial persistence, Blocked fail-closed handling, and `SKILL.md` hygiene in an isolated temporary directory.
+- **Auto-oriented transmembrane receptors & unobstructed IgG `antibody_y` (`orientation="auto"`):** Automatically infers vertical/bottom membrane orientation (`v`, `v_left`, `h_down`) across explicit bilayers and `add_cell` walls (both straddling and flush-inside), renders soluble crimson IgG Y-silhouettes (`kind="drug"`, `compartment="extracellular"`) without label-box occlusion, and adds a dedicated mini transmembrane receptor swatch plus double-bordered `process` pills for clear categorical separation.
+- **Automatic publication typography & obstacle-detour routing:** Renders pharmacological subscripts (`IC50`/`EC50`), lineage markers, micro-units (`uM -> µM`), and promoter subscripts (`P_tet`) cleanly—including on canvas titles/subtitles—while preserving identifier tokens (`P_value`, mutant codes), pairs `dst=edge_id` targeting with midpoint pullback, and upgrades obstacle-blocked curves to rounded corridor detours.
+- **Hardened provenance, standalone `.drawio` export & intake filtering:** Filters prose sentences out of `runtime_files` in `intake._fvals()` while preserving real filenames, sanitizes `edit_record.json` paths, upgrades emergency auto-seals to `audit_mode="final"`, raises multi-line CJK Matplotlib tick spacing, and keeps inset print margins across all canvases.
+- **1-command synthetic self-verification (`scripts/self_check.py`):** Zero-config reproducible verifier testing Create + Quant (including `orientation="auto"` on a vertical `add_cell` wall + `antibody_y`), SVG Edit, `.drawio` Edit, Partial persistence, Blocked fail-closed handling, `intake._fvals()` prose safety, typography guards, and `SKILL.md` hygiene in an isolated temporary directory.
 
 ## Purpose
 
@@ -29,7 +29,7 @@ A reusable agent skill for constructing and surgically editing publication-grade
 
 ```text
 bio-pathway-figure/
-├── SKILL.md                           # Agent workflow, draft-fast discipline & inline v6.0 API quick-card
+├── SKILL.md                           # Agent workflow, draft-fast discipline & inline v6.1 API quick-card
 ├── README.md                          # Overview, method boundaries, setup, CLI reference & compatibility
 ├── GITHUB_URL.txt                     # Canonical repository URL
 ├── scripts/
@@ -77,12 +77,12 @@ python -B scripts/self_check.py
 ```
 
 The verifier executes 6 isolated synthetic checks and prints a pass/fail summary table:
-1. **Create + Quant:** `Canvas(1400, 900)`, `add_nodes`/`add_edges`, vertical `add_receptor(orientation="v")`, `add_diverging_bar_panel`, `add_conflict_callout`, `checkpoint -> final --preview-checked` (`status == "complete"`, `multimodal_preview_checked == True`, 7 root keys, 100% `source_ref`, mirrored `conflict_notes`).
+1. **Create + Quant:** `Canvas(1400, 900)`, `add_nodes`/`add_edges`, `add_cell` + auto-oriented `add_receptor(orientation="auto")`, soluble `antibody_y` (`kind="drug"`, `compartment="extracellular"`), `add_diverging_bar_panel`, `add_conflict_callout`, `checkpoint -> final --preview-checked` (`status == "complete"`, `multimodal_preview_checked == True`, 7 root keys, 100% `source_ref`, mirrored `conflict_notes`).
 2. **Edit SVG:** Surgical `_svg_edit` patch + `save_svg_and_diff` + `audit_export` (`conserved_elements > 0`, edit-mode `source_ref` stamped).
 3. **Edit `.drawio`:** Synthetic `mxGraphModel` cell patch + `audit_export` (vector SVG preview rendered, cell-level `diff_source_proof`).
 4. **Partial Status:** `--status partial` persisted cleanly across `--mode final --preview-checked`.
 5. **Blocked Status:** `--mode blocked` emits clean `content_map` with zero host temp-path leaks.
-6. **Preflight Hygiene:** Verifies `SKILL.md` byte cap (`<= 7,680 B`), pure-ASCII frontmatter description (`<= 460` chars), Quick-Card line cap (`<= 42` lines), and LF-only UTF-8 endings.
+6. **Preflight Hygiene & Core Guards:** Verifies `SKILL.md` byte cap (`<= 7,680 B`), pure-ASCII frontmatter description (`<= 460` chars), Quick-Card line cap (`<= 42` lines), LF-only UTF-8 endings, `intake._fvals()` prose filtering, and publication typography transforms vs. identifier preservation.
 
 ## Quickstart
 
@@ -126,7 +126,7 @@ python -B /skills/weekly-skill/scripts/audit_export.py --mode blocked --intake w
 - **`edit_record.json` & manifest schema stability:** Preserves backward-compatible schema fields (`schema_version`, `case_id`, `version`, `timestamp_utc`, `mode`, `operations`, `design_decisions`, `iteration_history`, `diff_source_proof`, `edit_probe`, `repair_delta`) and automatically ingests both dict and list edit logs (`save_svg_and_diff`, `edit_drawio`, or custom JSON lists).
 - **Linux / Windows cross-backend stability:** Enforces UTF-8 LF-only serialization (`newline="\n"`), `python -B` (no `__pycache__` clutter), writable temporary `MPLCONFIGDIR`, relative-path `SEAL_CMD` emission when under `cwd`, and deterministic fallback across all 5 rendering tiers plus stdlib XML/XLSX readers.
 - **Clean-room zero-domain-hardcoding contract:** Contains zero hardcoded gene, protein, disease, or pathway lookup tables; all biological identifiers, directions, compartments, and quantitative values are parsed exclusively from caller-supplied `/input/` artifacts.
-- **Versioning & regression checks:** Semantic versioning (`v6.0`); validate any local modification by running `python -B scripts/self_check.py`.
+- **Versioning & regression checks:** Semantic versioning (`v6.1`); validate any local modification by running `python -B scripts/self_check.py`.
 
 ## 6-Topology Real-Paper Recipe Matrix
 
@@ -136,7 +136,7 @@ See [references/layout_recipes.md](references/layout_recipes.md) for runnable Py
 | --- | --- | --- | --- |
 | 1 | [Multi-Compartment Cascade](references/layout_recipes.md#1-multi-compartment-cascade) | `add_compartment`, `add_membrane`, `add_organelle`, `add_receptor`, `add_catalysis_to_edge`, `add_cofactor_arc` | Transmembrane signaling coupled to cytosolic/organelle enzymatic steps and nuclear transcription |
 | 2 | [Cyclic Metabolic Ring](references/layout_recipes.md#2-cyclic-metabolic-ring-add_cycle_nodes--place_ring_enzymes) | `add_cycle_nodes`, `place_ring_enzymes`, `add_cofactor_arc` | Closed biochemical cycles with radially placed enzymes, cofactors, and allosteric inputs |
-| 3 | [Dual-State Aligned Multi-Cell Comparison](references/layout_recipes.md#3-dual-state-aligned-multi-cell-comparison) | `layout_grid`, `add_panel`, `add_cell`, `add_receptor(orientation="v")` | Baseline vs. perturbation/blockade across interacting sender and effector cells |
+| 3 | [Dual-State Aligned Multi-Cell Comparison](references/layout_recipes.md#3-dual-state-aligned-multi-cell-comparison) | `layout_grid`, `add_panel`, `add_cell`, `add_receptor(orientation="auto")` | Baseline vs. perturbation/blockade across interacting sender, effector, and regulator cells |
 | 4 | [Multi-Panel Quantitative Composite (`A/B/C/D`)](references/layout_recipes.md#4-4-panel-abcd-composite-domain-bar--matplotlib--callout) | `add_domain_bar`, `add_diverging_bar_panel`, `add_matplotlib_panel`, `add_conflict_callout` | Domain architecture bars, regulatory motifs, enrichment bars, dose-response plots, and conflict notes |
 | 5 | [Surgical `.svg` & `.drawio` Edit](references/layout_recipes.md#5-surgical-svg--drawio-edit) | `_svg_edit.load_svg`, `set_text`, `set_edge_marker`, `add_ptm_badge`, `edit_drawio` | Source-preserving text, edge polarity, CSS/matrix style, and PTM badge patches with XML/cell diffs |
 | 6 | [Source-Data Grouped Assay Chart](references/layout_recipes.md#6-real-source-data-csv--xlsx-grouped-bar-chart) | `work/intake/tables/*.json` / `csv.DictReader`, `matplotlib` (`figsize=(ew/96, eh/96)`), `add_matplotlib_panel` | English or bilingual grouped mean +/- SEM bar charts with significance brackets from tabular source data |

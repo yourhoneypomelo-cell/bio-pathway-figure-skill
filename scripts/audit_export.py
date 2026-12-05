@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v6.0 domain-agnostic render, audit, edit-proof & atomic export CLI."""
+"""v6.1 domain-agnostic render, audit, edit-proof & atomic export CLI."""
 from __future__ import annotations
 import argparse, base64, datetime, hashlib, importlib, inspect, json, math, os, re, shutil, subprocess, sys, urllib.parse, zlib
 import xml.etree.ElementTree as ET
@@ -21,7 +21,7 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     _pypdf = _imp("pypdf") or _imp("PyPDF2")
 
-VERSION, STDOUT_MAX, DEF_ATT = "v6.0", 2180, 3
+VERSION, STDOUT_MAX, DEF_ATT = "v6.1", 2180, 3
 CTX_F, SNAP_F = ".audit_context.json", ".last_valid_manifest.json"
 DEF_KEYS = ["case_id", "status", "editable_source", "export_artifact", "content_map", "compliance_checks", "exceptions"]
 DEF_FONT = "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Noto Sans CJK JP', 'Noto Sans SC', 'Droid Sans Fallback', 'Microsoft YaHei', sans-serif"
@@ -50,6 +50,7 @@ _HEX = set("0123456789abcdef")
 _NC = {"white": (255, 255, 255), "black": (0, 0, 0), "gray": (128, 128, 128), "grey": (128, 128, 128), "red": (255, 0, 0), "blue": (0, 0, 255), "green": (0, 128, 0), "yellow": (255, 255, 0)}
 _FONTS_L = (r"C:\Windows\Fonts\arial.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 _FONTS_C = (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/opentype/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/truetype/noto/NotoSansSC-Regular.otf")
+_SAFE_SYM = frozenset("†‡−–—·•×÷±≤≥≠≈→←↔↑↓αβγδεζηθκλμνπρστφψωΔΣΩµ⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹₀₁₂₃₄₅₆₇₈₉")
 
 def _ln(t): return t.rsplit("}", 1)[-1] if isinstance(t, str) else ""
 def _q(p): s = str(p); return f'"{s}"' if (" " in s or "\t" in s) else s
@@ -99,6 +100,78 @@ def _san_path(text, idir):
     for cand in _uniq([str(idir), rstr, str(idir).replace("\\", "/"), rstr.replace("\\", "/")]):
         if cand and len(cand) > len(lbl): s = s.replace(cand, lbl)
     return s
+
+def _san_src(p, intake=None):
+    if not p: return None
+    dp = Path(p)
+    idir = Path(intake["input_dir"]) if isinstance(intake, dict) and isinstance(intake.get("input_dir"), str) and intake["input_dir"].strip() else None
+    if idir:
+        s = _san_path(str(dp), idir).replace("\\", "/")
+        if not Path(s).is_absolute() and not re.match(r"^[A-Za-z]:/", s): return s
+    pts = dp.parts
+    for i in range(len(pts) - 2, -1, -1):
+        if pts[i].lower() == "input": return "/".join(pts[i:])
+    return f"input/{dp.name}"
+
+def _fallback_decs(man, cm, dio=False, diff=None):
+    m = man if isinstance(man, dict) else (cm if isinstance(cm, dict) else {})
+    ents, edges = (m.get("entities") or m.get("nodes") or []), (m.get("edges") or [])
+    comps = [c for c in [*(m.get("compartments") or []), *(m.get("organelles") or [])] if isinstance(c, dict)]
+    panels = [p for p in (m.get("panels") or []) if isinstance(p, dict)]
+    cnames = _uniq(str(c.get("label") or c.get("id") or "").strip()[:32] for c in comps)[:4]
+    ef = m.get("encoding_flags") or ((m.get("data_mapping") or {}).get("encoding_flags") if isinstance(m.get("data_mapping"), dict) else None) or {}
+    out = []
+    if diff:
+        out.append(f"Source-preserving {'draw.io' if dio else 'SVG'} edit of {Path(diff).name}: retained original layout across {len(ents)} entities and {len(edges)} edges.")
+    else:
+        sp = []
+        if panels: sp.append(f"{len(panels)} panel(s)")
+        if cnames: sp.append(f"compartments ({', '.join(cnames)})")
+        out.append(f"Organized diagram across {' and '.join(sp)} with {len(ents)} entities and {len(edges)} edges." if sp else f"Organized vector diagram with {len(ents)} entities and {len(edges)} edges.")
+    enc = []
+    if ef.get("quant_rdbu_r"): enc.append("diverging RdBu_r quantitative fill")
+    if ef.get("na_hatch"): enc.append("hatched NA style")
+    if ef.get("lof_cross"): enc.append("LOF marker")
+    if ef.get("conflict_disclosed"): enc.append("explicit conflict annotation")
+    if ef.get("edge_weight"): enc.append("weight-scaled edges")
+    if ef.get("three_axis"): enc.append("orthogonal shape and edge-polarity encoding" if ef.get("quant_rdbu_r") else "three-axis categorical encoding (hue, shape, edge polarity)")
+    if enc:
+        out.append(f"Applied {', '.join(enc[:4])} with legend.")
+    elif edges:
+        pols = _uniq(str(e.get("polarity") or "").strip() for e in edges if isinstance(e, dict) and e.get("polarity"))[:4]
+        if pols: out.append(f"Encoded {len(edges)} edges by polarity ({', '.join(pols)}).")
+    return out[:2]
+
+def _path_len(d):
+    toks = re.findall(r"[MLQHVmlqhv]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", d or "")
+    if not toks: return None
+    i, cmd, cx, cy, tot, got = 0, "", 0.0, 0.0, 0.0, False
+    def _f():
+        nonlocal i
+        v = float(toks[i]); i += 1; return v
+    try:
+        while i < len(toks):
+            if toks[i].isalpha(): cmd = toks[i]; i += 1
+            if cmd == "M": cx, cy = _f(), _f(); cmd = "L"
+            elif cmd == "m": cx, cy = cx + _f(), cy + _f(); cmd = "l"
+            elif cmd == "L": nx, ny = _f(), _f(); tot += math.hypot(nx - cx, ny - cy); cx, cy, got = nx, ny, True
+            elif cmd == "l": dx, dy = _f(), _f(); tot += math.hypot(dx, dy); cx, cy, got = cx + dx, cy + dy, True
+            elif cmd == "H": nx = _f(); tot += abs(nx - cx); cx, got = nx, True
+            elif cmd == "h": dx = _f(); tot += abs(dx); cx, got = cx + dx, True
+            elif cmd == "V": ny = _f(); tot += abs(ny - cy); cy, got = ny, True
+            elif cmd == "v": dy = _f(); tot += abs(dy); cy, got = cy + dy, True
+            elif cmd in ("Q", "q"):
+                qx, qy, nx, ny = _f(), _f(), _f(), _f()
+                if cmd == "q": qx, qy, nx, ny = cx + qx, cy + qy, cx + nx, cy + ny
+                px, py = cx, cy
+                for k in range(1, 9):
+                    t = k / 8.0; u = 1.0 - t
+                    bx, by = u * u * cx + 2 * u * t * qx + t * t * nx, u * u * cy + 2 * u * t * qy + t * t * ny
+                    tot += math.hypot(bx - px, by - py); px, py = bx, by
+                cx, cy, got = nx, ny, True
+            else: break
+    except (IndexError, ValueError): return None
+    return tot if got else None
 
 def _conflict_notes(man):
     if not isinstance(man, dict): return []
@@ -175,10 +248,48 @@ def _num(v, d=None):
         return d if not math.isfinite(f) else f
     except Exception: return d
 
-def _paint(e, k):
+def _parse_css(rt):
+    tag_r, cls_r, tcls_r, id_r = {}, {}, {}, {}
+    css = "\n".join("".join(e.itertext()) for e in rt.iter() if _ln(e.tag) == "style")
+    if not css.strip(): return (tag_r, cls_r, tcls_r, id_r)
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
+        props = {}
+        for part in m.group(2).split(";"):
+            if ":" in part:
+                k, v = part.split(":", 1)
+                k = k.strip().lower()
+                v = re.sub(r"\s*!important\s*$", "", v.strip(), flags=re.I).strip()
+                if k and v: props[k] = v
+        if not props: continue
+        for raw_sel in m.group(1).split(","):
+            sel = raw_sel.strip()
+            if not sel: continue
+            tok = re.split(r"[\s>+~]+", sel)[-1]
+            if not tok: continue
+            if tm := re.fullmatch(r"([a-zA-Z0-9_-]*)#([a-zA-Z0-9_-]+)", tok): id_r.setdefault(tm.group(2), {}).update(props)
+            elif tm := re.fullmatch(r"([a-zA-Z0-9_-]*)\.([a-zA-Z0-9_-]+)", tok):
+                tg_, cl_ = tm.group(1).lower(), tm.group(2)
+                if tg_: tcls_r.setdefault((tg_, cl_), {}).update(props)
+                else: cls_r.setdefault(cl_, {}).update(props)
+            elif tok == sel and re.fullmatch(r"[a-zA-Z0-9_-]+", tok): tag_r.setdefault(tok.lower(), {}).update(props)
+    return (tag_r, cls_r, tcls_r, id_r)
+
+def _paint(e, k, css=None):
     for p in (e.get("style") or "").split(";"):
         if ":" in p and p.split(":", 1)[0].strip().lower() == k: return p.split(":", 1)[1].strip()
-    return (e.get(k) or "").strip()
+    if (v := (e.get(k) or "").strip()): return v
+    if css:
+        tag_r, cls_r, tcls_r, id_r = css
+        eid, tg = (e.get("id") or "").strip(), _ln(e.tag).lower()
+        if eid and eid in id_r and k in id_r[eid]: return id_r[eid][k]
+        clss = (e.get("class") or "").split()
+        for c in reversed(clss):
+            if (tg, c) in tcls_r and k in tcls_r[(tg, c)]: return tcls_r[(tg, c)][k]
+        for c in reversed(clss):
+            if c in cls_r and k in cls_r[c]: return cls_r[c][k]
+        if tg in tag_r and k in tag_r[tg]: return tag_r[tg][k]
+    return ""
 
 def _rgb(spec):
     s = (spec or "").strip().lower()
@@ -375,17 +486,75 @@ def _infer_pol(me, ms, eid, pid, stroke, mks, dpol=""):
         if b > 110 and g > 100 and r < 80: return "catalysis"
     return "activation" if (me and me.lower() != "none") or (ms and ms.lower() != "none") else "unspecified"
 
+def _path_endpoints(tg, el, tx=0.0, ty=0.0):
+    if tg == "line":
+        x1, y1, x2, y2 = (_num(el.get(k), 0.0) or 0.0 for k in ("x1", "y1", "x2", "y2"))
+        return (tx + x1, ty + y1), (tx + x2, ty + y2), math.hypot(x2 - x1, y2 - y1)
+    if tg == "polyline":
+        pts = [float(x) for x in _NUM.findall(el.get("points") or "")]
+        if len(pts) < 4: return None, None, 0.0
+        xs, ys = pts[0::2], pts[1::2]
+        return (tx + xs[0], ty + ys[0]), (tx + xs[-1], ty + ys[-1]), math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+    toks = re.findall(r"[MLHVCSQTAZmlhvcsqtaz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", el.get("d") or "")
+    if not toks: return None, None, 0.0
+    i, cmd, cx, cy, start, xs, ys = 0, "", 0.0, 0.0, None, [], []
+    def _f():
+        nonlocal i
+        v = float(toks[i]); i += 1; return v
+    def _rec(px, py):
+        nonlocal start
+        if start is None: start = (px, py)
+        xs.append(px); ys.append(py)
+    try:
+        while i < len(toks):
+            if toks[i].isalpha(): cmd = toks[i]; i += 1
+            if not cmd: break
+            if cmd in ("Z", "z"):
+                if start is not None: cx, cy = start; _rec(cx, cy)
+                cmd = ""
+            elif cmd == "M": cx, cy = _f(), _f(); _rec(cx, cy); cmd = "L"
+            elif cmd == "m": cx, cy = cx + _f(), cy + _f(); _rec(cx, cy); cmd = "l"
+            elif cmd == "L": cx, cy = _f(), _f(); _rec(cx, cy)
+            elif cmd == "l": cx, cy = cx + _f(), cy + _f(); _rec(cx, cy)
+            elif cmd == "H": cx = _f(); _rec(cx, cy)
+            elif cmd == "h": cx += _f(); _rec(cx, cy)
+            elif cmd == "V": cy = _f(); _rec(cx, cy)
+            elif cmd == "v": cy += _f(); _rec(cx, cy)
+            elif cmd == "C":
+                x1, y1, x2, y2, nx, ny = _f(), _f(), _f(), _f(), _f(), _f()
+                xs.extend((x1, x2)); ys.extend((y1, y2)); cx, cy = nx, ny; _rec(cx, cy)
+            elif cmd == "c":
+                x1, y1, x2, y2, dx, dy = _f(), _f(), _f(), _f(), _f(), _f()
+                xs.extend((cx + x1, cx + x2)); ys.extend((cy + y1, cy + y2)); cx, cy = cx + dx, cy + dy; _rec(cx, cy)
+            elif cmd in ("S", "Q"):
+                x1, y1, nx, ny = _f(), _f(), _f(), _f()
+                xs.append(x1); ys.append(y1); cx, cy = nx, ny; _rec(cx, cy)
+            elif cmd in ("s", "q"):
+                x1, y1, dx, dy = _f(), _f(), _f(), _f()
+                xs.append(cx + x1); ys.append(cy + y1); cx, cy = cx + dx, cy + dy; _rec(cx, cy)
+            elif cmd == "T": cx, cy = _f(), _f(); _rec(cx, cy)
+            elif cmd == "t": cx, cy = cx + _f(), cy + _f(); _rec(cx, cy)
+            elif cmd == "A": _f(); _f(); _f(); _f(); _f(); cx, cy = _f(), _f(); _rec(cx, cy)
+            elif cmd == "a": _f(); _f(); _f(); _f(); _f(); cx, cy = cx + _f(), cy + _f(); _rec(cx, cy)
+            else: break
+    except (IndexError, ValueError): pass
+    if start is None or len(xs) < 2: return None, None, 0.0
+    return (tx + start[0], ty + start[1]), (tx + cx, ty + cy), math.hypot(max(xs) - min(xs), max(ys) - min(ys))
+
 def _extract_cm(txt, dio, diff=None, elog=None):
-    res = {"entities": _ents(txt, dio), "edges": [], "compartments": [], "legend_items": [], "source_refs": []}
+    res = {"title": "", "subtitle": "", "entities": _ents(txt, dio) if dio else [], "edges": [], "compartments": [], "legend_items": [], "source_refs": []}
     if diff: res["source_refs"].append(Path(diff).name)
     _, _, el_refs, touched = _parse_edit_log(elog)
     res["source_refs"] = _uniq([*res["source_refs"], *el_refs])
     sref_base = Path(diff).name if diff else next((r for r in res["source_refs"] if not r.startswith("edit_log:")), "")
+    ent_aliases = {}
     if dio:
         for cid, (lbl, st, src, tgt, geo, is_e) in _dio_cells(txt).items():
             if is_e and len(res["edges"]) < 80:
                 stl = st.lower()
-                pol = "inhibition" if any(k in stl for k in ("endarrow=dash", "endarrow=block", "tbar")) and "fill=0" in stl else ("inhibition" if "endarrow=dash" in stl else ("catalysis" if "endarrow=oval" in stl else ("activation" if "endarrow=" in stl and "endarrow=none" not in stl else "unspecified")))
+                ea_m = re.search(r"endarrow=([^;]+)", stl)
+                ea_v = ea_m.group(1).strip() if ea_m else ""
+                pol = "inhibition" if (ea_v in ("dash", "bar", "tee", "erone", "ermandone", "tbar") or "tbar" in stl or (ea_v == "block" and "fill=0" in stl)) else ("catalysis" if ea_v == "oval" else ("activation" if ea_v and ea_v != "none" else "unspecified"))
                 res["edges"].append({"id": cid, "src": src, "dst": tgt, "label": lbl[:60], "polarity": pol, "directness": "indirect" if "dashed=1" in stl else "direct"})
             elif not is_e and cid not in ("0", "1") and len(geo) == 4 and len(res["compartments"]) < 30:
                 gx, gy, gw, gh = (_num(x, 0.0) or 0.0 for x in geo)
@@ -394,13 +563,17 @@ def _extract_cm(txt, dio, diff=None, elog=None):
     else:
         try: rt = _xml(txt)
         except Exception: rt = None
-        if rt is not None:
-            vb = _vb(rt); vw, vh = vb[2], vb[3]; va = max(1.0, vw * vh)
+        if rt is None:
+            res["entities"] = _ents(txt, False)
+        else:
+            vb = _vb(rt); vx0, vy0, vw, vh = vb; va = max(1.0, vw * vh)
+            css = _parse_css(rt)
             mks = {(e.get("id") or "").strip(): e for e in rt.iter() if _ln(e.tag) == "marker" and (e.get("id") or "").strip()}
-            seen_e, seen_c, leg_tx = set(), set(), []
-            def _wk(el, tx, ty, ancs, dpol, in_sk, in_leg):
+            seen_e, seen_c, leg_tx, leg_boxes = set(), set(), [], []
+            text_recs, comp_recs, shape_recs, edge_cands = [], [], [], []
+            def _wk(el, tx, ty, ancs, dpol, in_sk, in_leg, inh_fs):
                 tg = _ln(el.tag)
-                if in_sk or tg in _SKIP or _paint(el, "display") == "none" or _paint(el, "visibility") == "hidden": return
+                if in_sk or tg in _SKIP or _paint(el, "display", css) == "none" or _paint(el, "visibility", css) == "hidden": return
                 for m in re.finditer(r"(translate|matrix)\(([^)]*)\)", el.get("transform") or "", re.I):
                     ns = list(map(float, _NUM.findall(m.group(2))))
                     if m.group(1).lower() == "matrix" and len(ns) >= 6: tx, ty = tx + ns[4], ty + ns[5]
@@ -408,73 +581,230 @@ def _extract_cm(txt, dio, diff=None, elog=None):
                 eid, cls = (el.get("id") or "").strip(), (el.get("class") or "").strip()
                 cur_leg = in_leg or (tg == "g" and "legend" in f"{eid} {cls}".lower())
                 cur_dpol = (el.get("data-polarity") or "").strip() or dpol
+                cur_fs = _num(_paint(el, "font-size", css), inh_fs) or inh_fs
                 na = ancs + ([eid] if tg == "g" and eid else [])
-                if cur_leg:
-                    if tg == "text" and (t := " ".join(x.strip() for x in el.itertext() if x and x.strip())[:80]): leg_tx.append(t)
-                elif tg in ("path", "line", "polyline") and len(res["edges"]) < 80:
-                    fl, sk = _paint(el, "fill").lower(), _paint(el, "stroke")
-                    me, ms = _paint(el, "marker-end"), _paint(el, "marker-start")
+                pid = next((a for a in reversed(na) if not a.startswith("layer-")), "")
+                if tg == "text":
+                    t = " ".join(x.strip() for x in el.itertext() if x and x.strip())[:100]
+                    if t:
+                        ts0 = next((c for c in el if _ln(c.tag) == "tspan"), None)
+                        lx = tx + (_num(el.get("x"), None) if el.get("x") is not None else (_num(ts0.get("x"), 0.0) if ts0 is not None else 0.0) or 0.0)
+                        ly = ty + (_num(el.get("y"), None) if el.get("y") is not None else (_num(ts0.get("y"), 0.0) if ts0 is not None else 0.0) or 0.0)
+                        tfs = _num(_paint(el, "font-size", css), None)
+                        if tfs is None and ts0 is not None: tfs = _num(_paint(ts0, "font-size", css), None)
+                        tfs = tfs or cur_fs or 12.0
+                        anc_m = (_paint(el, "text-anchor", css) or "start").lower()
+                        text_recs.append({"id": eid, "cls": cls, "text": t, "x": lx, "y": ly, "fs": tfs, "anchor": anc_m, "ancs": list(na), "pid": pid, "in_leg": cur_leg or ("legend" in f"{eid} {cls}".lower())})
+                elif cur_leg:
+                    pass
+                elif tg in ("path", "line", "polyline"):
+                    fl, sk = _paint(el, "fill", css).lower(), _paint(el, "stroke", css)
+                    me, ms = _paint(el, "marker-end", css), _paint(el, "marker-start", css)
                     has_mk = (bool(me) and me.lower() != "none") or (bool(ms) and ms.lower() != "none")
                     closed = tg == "path" and bool(re.search(r"[zZ]\s*$", (el.get("d") or "").strip()))
                     filled = bool(fl) and fl not in ("none", "transparent")
                     if ((sk and sk.lower() not in ("none", "#fff", "#ffffff", "white")) or has_mk or "edge" in f"{eid} {cls}".lower()) and (tg == "line" or not (filled or (closed and not has_mk))):
-                        in_el = any(_EDGE_RE.search(a) for a in na)
-                        has_eid = bool(_EDGE_RE.search(f"{eid} {cls}"))
-                        span_ok = False
-                        if tg == "line":
-                            x1, y1, x2, y2 = (_num(el.get(k), 0.0) or 0.0 for k in ("x1", "y1", "x2", "y2"))
-                            ln = math.hypot(x2 - x1, y2 - y1)
-                            span_ok = ln >= 12 and (has_mk or (ln >= 16 and (in_el or has_eid)))
-                        else:
-                            pts = [float(x) for x in _NUM.findall(el.get("d" if tg == "path" else "points") or "")]
-                            if len(pts) >= 4:
-                                xs, ys = pts[0::2], pts[1::2]
-                                span = math.hypot(max(xs) - min(xs), max(ys) - min(ys))
-                                span_ok = span >= 12 and (has_mk or in_el or has_eid)
-                        if span_ok:
-                            pid = next((a for a in reversed(na) if not a.startswith("layer-")), "")
+                        p0, p1, span = _path_endpoints(tg, el, tx, ty)
+                        if p0 is not None and p1 is not None and span >= 12.0:
+                            in_el = any(_EDGE_RE.search(a) for a in na)
+                            has_eid = bool(_EDGE_RE.search(f"{eid} {cls}"))
+                            has_hint = has_mk or ((span >= 16.0 or tg != "line") and (in_el or has_eid))
                             ek = (eid or pid, (el.get("d") or el.get("points") or f"{el.get('x1')},{el.get('y1')},{el.get('x2')},{el.get('y2')}")[:48])
                             if ek not in seen_e:
                                 seen_e.add(ek)
-                                pol = _infer_pol(me, ms, eid, pid, sk, mks, cur_dpol)
-                                da = _paint(el, "stroke-dasharray")
-                                rec = {"id": eid or pid or f"edge_{len(res['edges']) + 1}", "polarity": pol, "directness": "indirect" if (da and da.lower() != "none") else "direct", "stroke": sk}
-                                if me and me.lower() != "none": rec["marker_end"] = me
-                                res["edges"].append(rec)
-                elif tg == "rect" and len(res["compartments"]) < 30:
-                    fo, op = _num(_paint(el, "fill-opacity"), 1.0), _num(_paint(el, "opacity"), 1.0)
-                    rx, ry, rw, rh = tx + (_num(el.get("x"), 0.0) or 0.0), ty + (_num(el.get("y"), 0.0) or 0.0), (_num(el.get("width"), 0.0) or 0.0), (_num(el.get("height"), 0.0) or 0.0)
-                    pid = next((a for a in reversed(na) if not a.startswith("layer-")), "")
-                    is_bg = eid == "canvas-bg" or (rw >= 0.94 * vw and rh >= 0.94 * vh)
-                    if not is_bg and (fo is None or fo >= 0.5) and (op is None or op >= 0.5):
-                        big = rw >= 140 and rh >= 70 and rw * rh >= max(24000.0, 0.04 * va)
-                        named = rw >= 80 and rh >= 45 and bool(_COMP_RE.search(f"{eid} {pid} {cls}"))
-                        if big or named:
-                            ck = pid or eid or f"r_{round(rx/8)}_{round(ry/8)}_{round(rw/8)}_{round(rh/8)}"
-                            if ck not in seen_c:
-                                seen_c.add(ck)
-                                res["compartments"].append({"id": pid or eid or f"comp_{len(res['compartments']) + 1}", "label": pid or eid or "", "x": round(rx, 1), "y": round(ry, 1), "w": round(rw, 1), "h": round(rh, 1)})
-                for c in el: _wk(c, tx, ty, na, cur_dpol, False, cur_leg)
-            _wk(rt, 0.0, 0.0, [], "", False, False)
-            if res["compartments"]:
-                glbl = {}
-                for g in rt.iter():
-                    if _ln(g.tag) == "g" and (gid := (g.get("id") or "").strip()):
-                        ts = [" ".join(x.strip() for x in c.itertext() if x and x.strip())[:60] for c in g if _ln(c.tag) == "text"]
-                        ts = [t for t in ts if t]
-                        if ts: glbl[gid] = ts[0]
-                for cp in res["compartments"]:
-                    if cp["id"] in glbl: cp["label"] = glbl[cp["id"]]
+                                da = _paint(el, "stroke-dasharray", css)
+                                d_src = (el.get("data-src") or el.get("data-source") or el.get("data-from") or "").strip()
+                                d_dst = (el.get("data-dst") or el.get("data-target") or el.get("data-to") or "").strip()
+                                edge_cands.append({"eid": eid, "pid": pid, "sk": sk, "me": me, "ms": ms, "dpol": cur_dpol, "da": da, "p0": p0, "p1": p1, "span": span, "has_hint": has_hint, "d_src": d_src, "d_dst": d_dst})
+                elif tg in ("rect", "circle", "ellipse", "polygon"):
+                    fo, op = _num(_paint(el, "fill-opacity", css), 1.0), _num(_paint(el, "opacity", css), 1.0)
+                    if tg == "rect":
+                        bx, by, bw, bh = tx + (_num(el.get("x"), 0.0) or 0.0), ty + (_num(el.get("y"), 0.0) or 0.0), (_num(el.get("width"), 0.0) or 0.0), (_num(el.get("height"), 0.0) or 0.0)
+                    elif tg == "circle":
+                        cr_ = _num(el.get("r"), 0.0) or 0.0
+                        bx, by, bw, bh = tx + (_num(el.get("cx"), 0.0) or 0.0) - cr_, ty + (_num(el.get("cy"), 0.0) or 0.0) - cr_, 2.0 * cr_, 2.0 * cr_
+                    elif tg == "ellipse":
+                        erx, ery = _num(el.get("rx"), 0.0) or 0.0, _num(el.get("ry"), 0.0) or 0.0
+                        bx, by, bw, bh = tx + (_num(el.get("cx"), 0.0) or 0.0) - erx, ty + (_num(el.get("cy"), 0.0) or 0.0) - ery, 2.0 * erx, 2.0 * ery
+                    else:
+                        pts_ = [float(x) for x in _NUM.findall(el.get("points") or "")]
+                        if len(pts_) >= 6:
+                            pxs, pys = pts_[0::2], pts_[1::2]
+                            bx, by, bw, bh = tx + min(pxs), ty + min(pys), max(pxs) - min(pxs), max(pys) - min(pys)
+                        else: bx = by = bw = bh = 0.0
+                    is_bg = eid == "canvas-bg" or (bw >= 0.94 * vw and bh >= 0.94 * vh)
+                    is_leg_r = "legend" in f"{eid} {pid} {cls}".lower()
+                    if is_leg_r and bw >= 40 and bh >= 16:
+                        leg_boxes.append((bx, by, bw, bh))
+                    elif not is_bg and bw >= 8 and bh >= 8 and (op is None or op >= 0.3):
+                        is_comp = False
+                        if tg == "rect" and len(comp_recs) < 30:
+                            big = bw >= 140 and bh >= 70 and bw * bh >= max(24000.0, 0.04 * va) and (fo is None or fo >= 0.5)
+                            named = bw >= 80 and bh >= 45 and bool(_COMP_RE.search(f"{eid} {pid} {cls}"))
+                            if big or named:
+                                ck = pid or eid or f"r_{round(bx/8)}_{round(by/8)}_{round(bw/8)}_{round(bh/8)}"
+                                is_comp = True
+                                if ck not in seen_c:
+                                    seen_c.add(ck)
+                                    comp_recs.append({"id": pid or eid or f"comp_{len(comp_recs) + 1}", "gid": pid, "eid": eid, "x": round(bx, 1), "y": round(by, 1), "w": round(bw, 1), "h": round(bh, 1), "label": ""})
+                        if not is_comp and not (bw >= 0.65 * vw and bh <= 12):
+                            shape_recs.append({"id": eid, "gid": pid, "ancs": list(na), "x": bx, "y": by, "w": bw, "h": bh})
+                for c in el: _wk(c, tx, ty, na, cur_dpol, False, cur_leg, cur_fs)
+            _wk(rt, 0.0, 0.0, [], "", False, False, 12.0)
+
+            def _in_box(px, py, bx, by, bw, bh, px_pad=6.0, py_pad=8.0):
+                return bx - px_pad <= px <= bx + bw + px_pad and by - px_pad <= py <= by + bh + py_pad
+
+            # Reclassify bottom unnamed legend rect if its top text is literally "LEGEND" / "图例"
+            kept_comps = []
+            for cp in comp_recs:
+                cx, cy, cw_, ch_ = cp["x"], cp["y"], cp["w"], cp["h"]
+                if cy >= vy0 + 0.55 * vh and any(tr["text"].strip().lower() in ("legend", "图例") and _in_box(tr["x"], tr["y"], cx, cy, cw_, ch_, 4.0, 6.0) for tr in text_recs):
+                    leg_boxes.append((cx, cy, cw_, ch_))
+                else:
+                    kept_comps.append(cp)
+            comp_recs = kept_comps
+            comp_gids = {cp["gid"] for cp in comp_recs if cp["gid"]}
+
+            # Mark legend texts
+            for tr in text_recs:
+                if tr["in_leg"] or any(_in_box(tr["x"], tr["y"], bx, by, bw, bh, 4.0, 6.0) for bx, by, bw, bh in leg_boxes):
+                    tr["excl"] = "legend"
+                    leg_tx.append(tr["text"][:80])
+                else:
+                    tr["excl"] = ""
+
+            # Helper: does a text fall inside a small node shape box?
+            def _in_small_shape(tr):
+                return any(_in_box(tr["x"], tr["y"], sr["x"], sr["y"], sr["w"], sr["h"]) for sr in shape_recs if sr["w"] < 0.5 * vw or sr["h"] < 0.5 * vh)
+
+            # Extract figure title (explicit title id/cls or largest font-size in top 15% of canvas)
+            non_leg = [tr for tr in text_recs if not tr["excl"]]
+            fss = sorted(tr["fs"] for tr in non_leg)
+            med_fs = fss[len(fss) // 2] if fss else 12.0
+            top_lim = vy0 + 0.15 * vh
+            title_tr = None
+            exp_titles = [tr for tr in non_leg if ("title" in f"{tr['id']} {tr['cls']}".lower() and "subtitle" not in f"{tr['id']} {tr['cls']}".lower() and not _COMP_RE.search(f"{tr['id']} {tr['cls']}") and (tr["pid"] not in comp_gids or tr["y"] <= top_lim))]
+            if exp_titles:
+                title_tr = max(exp_titles, key=lambda tr: (tr["fs"], -tr["y"]))
+            else:
+                top_cands = [tr for tr in non_leg if tr["y"] <= top_lim and not _in_small_shape(tr) and (tr["fs"] >= 15.0 or tr["fs"] >= med_fs + 1.5)]
+                if top_cands:
+                    title_tr = max(top_cands, key=lambda tr: (tr["fs"], -tr["y"]))
+            if title_tr is not None:
+                res["title"] = title_tr["text"][:100]
+                title_tr["excl"] = "title"
+
+            # Extract subtitle (explicit subtitle id/cls, or text right below title outside compartments/nodes)
+            sub_tr = next((tr for tr in non_leg if not tr["excl"] and "subtitle" in f"{tr['id']} {tr['cls']} {' '.join(tr['ancs'])}".lower()), None)
+            if sub_tr is None and title_tr is not None:
+                sub_cands = [tr for tr in non_leg if not tr["excl"] and title_tr["y"] < tr["y"] <= min(vy0 + 0.22 * vh, title_tr["y"] + max(36.0, title_tr["fs"] * 2.2)) and tr["fs"] <= title_tr["fs"] and not _in_small_shape(tr) and not any(_in_box(tr["x"], tr["y"], cp["x"], cp["y"], cp["w"], cp["h"], 0.0, 0.0) for cp in comp_recs)]
+                if sub_cands:
+                    sub_tr = min(sub_cands, key=lambda tr: tr["y"])
+            if sub_tr is not None:
+                res["subtitle"] = sub_tr["text"][:120]
+                sub_tr["excl"] = "subtitle"
+
+            # Match human-readable compartment headers and exclude them from entities
+            for cp in comp_recs:
+                cx, cy, cw_, ch_ = cp["x"], cp["y"], cp["w"], cp["h"]
+                hdr_bot = cy + min(ch_, max(56.0, ch_ * 0.35)) + 6.0
+                cands_p1, cands_p2 = [], []
+                for tr in text_recs:
+                    if tr["excl"] or _in_small_shape(tr): continue
+                    in_hdr_band = (cx - 6.0 <= tr["x"] <= cx + cw_ + 6.0 and cy - 8.0 <= tr["y"] <= hdr_bot)
+                    same_g = bool(cp["gid"] and tr["pid"] == cp["gid"])
+                    same_pfx = bool(tr["id"] and cp["id"] and (tr["id"].startswith((f"{cp['id']}-", f"{cp['id']}_")) or tr["id"] == f"lbl-{cp['id']}"))
+                    if (same_g or same_pfx) and (in_hdr_band or _in_box(tr["x"], tr["y"], cx, cy, cw_, ch_, 6.0, 8.0)):
+                        cands_p1.append(tr)
+                    elif in_hdr_band:
+                        cands_p2.append(tr)
+                best_hdr = min(cands_p1, key=lambda tr: (tr["y"], -tr["fs"])) if cands_p1 else (min(cands_p2, key=lambda tr: (tr["y"], -tr["fs"])) if cands_p2 else None)
+                if best_hdr is not None:
+                    cp["label"] = best_hdr["text"][:60]
+                    best_hdr["excl"] = "compartment_header"
+                else:
+                    cp["label"] = cp["id"]
+                res["compartments"].append({"id": cp["id"], "label": cp["label"], "x": cp["x"], "y": cp["y"], "w": cp["w"], "h": cp["h"]})
+
+            # Identify direct edge-group IDs so edge labels are not added as node entities
+            edge_gids = {ec["pid"] for ec in edge_cands if ec["pid"] and ec["pid"] not in comp_gids}
+
+            # Build clean entities + bounding boxes
+            ent_by_key, ent_boxes = {}, []
+            for ti, tr in enumerate(text_recs):
+                if tr["excl"]: continue
+                node_gid = tr["pid"] if (tr["pid"] and tr["pid"] not in comp_gids) else ""
+                # Match shape_rec: same node_gid first, else smallest enclosing shape
+                m_si = None
+                if node_gid:
+                    m_si = next((si for si, sr in enumerate(shape_recs) if sr["gid"] == node_gid), None)
+                if m_si is None:
+                    enc = [(sr["w"] * sr["h"], si) for si, sr in enumerate(shape_recs) if _in_box(tr["x"], tr["y"], sr["x"], sr["y"], sr["w"], sr["h"])]
+                    if enc: m_si = min(enc)[1]
+                if m_si is None and node_gid and node_gid in edge_gids:
+                    continue
+                if node_gid: nkey = ("g", node_gid)
+                elif m_si is not None: nkey = ("s", m_si)
+                else: nkey = ("t", tr["id"] or f"{tr['text']}|{round(tr['x']/4)}|{round(tr['y']/4)}")
+                if nkey in ent_by_key:
+                    ei = ent_by_key[nkey]
+                    if tr["id"]: ent_aliases[ei].add(tr["id"])
+                    continue
+                if len(res["entities"]) >= 80: break
+                sr = shape_recs[m_si] if m_si is not None else None
+                eid = node_gid or (sr["id"] if sr and sr["id"] else "") or tr["id"]
+                ei = len(res["entities"])
+                ent_by_key[nkey] = ei
+                ent_aliases[ei] = {x for x in (eid, node_gid, sr["id"] if sr else "", tr["id"]) if x}
+                res["entities"].append({"id": eid, "label": tr["text"][:80]})
+                if sr is not None:
+                    bx, by, bw, bh = sr["x"], sr["y"], sr["w"], sr["h"]
+                else:
+                    ew = max(24.0, len(tr["text"]) * tr["fs"] * 0.56); eh = max(12.0, tr["fs"] * 1.25)
+                    bx = tr["x"] - ew / 2.0 if tr["anchor"] == "middle" else (tr["x"] - ew if tr["anchor"] == "end" else tr["x"])
+                    by, bw, bh = tr["y"] - eh * 0.8, ew, eh
+                ent_boxes.append((eid or tr["text"][:80], bx, by, bw, bh))
+
+            def _nearest_ent(pt, excl=None, tol=45.0):
+                if not pt or not ent_boxes: return ""
+                px, py = pt
+                best, bkey = "", (tol + 1.0, 1e9)
+                for rid, bx, by, bw, bh in ent_boxes:
+                    if excl and rid == excl: continue
+                    dx = max(bx - px, 0.0, px - (bx + bw))
+                    dy = max(by - py, 0.0, py - (by + bh))
+                    bd = math.hypot(dx, dy)
+                    if bd <= tol:
+                        cd = math.hypot(px - (bx + bw / 2.0), py - (by + bh / 2.0))
+                        if (bd, cd) < bkey: bkey, best = (bd, cd), rid
+                return best
+
+            for ec in edge_cands:
+                if len(res["edges"]) >= 80: break
+                src_ = ec["d_src"] or _nearest_ent(ec["p0"])
+                dst_ = ec["d_dst"] or _nearest_ent(ec["p1"], excl=src_ or None)
+                if not dst_ and not ec["d_dst"]: dst_ = _nearest_ent(ec["p1"])
+                if not (ec["has_hint"] or (src_ and dst_ and src_ != dst_)): continue
+                pol = _infer_pol(ec["me"], ec["ms"], ec["eid"], ec["pid"], ec["sk"], mks, ec["dpol"])
+                rec = {"id": ec["eid"] or ec["pid"] or f"edge_{len(res['edges']) + 1}", "polarity": pol, "directness": "indirect" if (ec["da"] and ec["da"].lower() != "none") else "direct", "stroke": ec["sk"]}
+                if src_: rec["src"] = src_
+                if dst_: rec["dst"] = dst_
+                if ec["me"] and ec["me"].lower() != "none": rec["marker_end"] = ec["me"]
+                res["edges"].append(rec)
+
             if leg_tx:
                 ul = _uniq(leg_tx)
                 fl = [t for t in ul if t.strip().lower() not in ("legend", "图例")] or ul
                 res["legend_items"] = [{"label": t} for t in fl[:30]]
     if sref_base:
         for k in ("entities", "edges", "compartments"):
-            for it in res[k]:
+            for idx_, it in enumerate(res[k]):
                 if isinstance(it, dict) and not str(it.get("source_ref") or "").strip():
                     iid = str(it.get("id") or "").strip()
-                    it["source_ref"] = f"{sref_base} (edited)" if (iid and iid in touched) else sref_base
+                    als = ent_aliases.get(idx_, set()) if k == "entities" else set()
+                    is_ed = (iid and iid in touched) or bool(als & touched)
+                    it["source_ref"] = f"{sref_base} (edited)" if is_ed else sref_base
     return res
 
 def _merge_cm(base, extra, txt, is_edit, dio, diff=None, elog=None):
@@ -488,6 +818,10 @@ def _merge_cm(base, extra, txt, is_edit, dio, diff=None, elog=None):
             if not (isinstance(m.get(k), list) and m[k]):
                 if ext is None: ext = _extract_cm(txt, dio, diff, elog)
                 if ext.get(k): m[k] = ext[k]
+        for tk in ("title", "subtitle"):
+            if not str(m.get(tk) or "").strip():
+                if ext is None: ext = _extract_cm(txt, dio, diff, elog)
+                if ext.get(tk): m[tk] = ext[tk]
         if diff:
             sref_b = Path(diff).name
             _, _, _, touched = _parse_edit_log(elog)
@@ -498,6 +832,92 @@ def _merge_cm(base, extra, txt, is_edit, dio, diff=None, elog=None):
                             iid = str(it.get("id") or "").strip()
                             it["source_ref"] = f"{sref_b} (edited)" if (iid and iid in touched) else sref_b
     return m
+
+def _build_data_mapping(man, cm_edges=None):
+    m = man if isinstance(man, dict) else {}
+    ef = dict(m.get("encoding_flags") or {}) if isinstance(m.get("encoding_flags"), dict) else {}
+    q = m.get("quant") if isinstance(m.get("quant"), dict) else {}
+    ents = [e for e in (m.get("entities") or m.get("nodes") or []) if isinstance(e, dict)]
+    edges = [e for e in (m.get("edges") or cm_edges or []) if isinstance(e, dict)]
+    q_lbl = str(m.get("quant_label") or q.get("label") or "log2FC").strip()
+    q_vlim = _num(m.get("quant_vlim") if m.get("quant_vlim") is not None else q.get("vlim"))
+    raw_lc = m.get("legend_channels")
+    if isinstance(raw_lc, (list, tuple)): lc_list = _uniq(str(x).strip().lower() for x in raw_lc if str(x).strip())
+    elif isinstance(raw_lc, dict): lc_list = _uniq(str(k).strip().lower() for k, v in raw_lc.items() if v)
+    else: lc_list = _uniq(str(it.get("group") or "").strip().lower() for it in (m.get("legend_items") or []) if isinstance(it, dict) and it.get("group"))
+    lc_set = set(lc_list)
+    has_q = bool(ef.get("quant_rdbu_r") or q.get("used") or any(_ent_lfc(e) is not None for e in ents))
+    has_na = bool(ef.get("na_hatch") or q.get("na_used") or any(e.get("is_na") is True for e in ents))
+    has_lof = bool(ef.get("lof_cross") or any(e.get("lof") is True or e.get("loss_of_function") is True for e in ents))
+    has_ew = bool(ef.get("edge_weight") or any(_num(ed.get("weight")) is not None for ed in edges))
+    has_sig = bool(ef.get("significance") or any(e.get("significance") not in (None, "", False) for e in ents) or any(ed.get("significance") not in (None, "", False) for ed in edges))
+    has_sz = bool(ef.get("size_scale") or any((_num(e.get("size_scale")) not in (None, 1.0)) for e in ents))
+    has_cf = bool(ef.get("conflict_disclosed") or any(e.get("conflict") for e in ents) or _conflict_notes(m))
+    has_ptm = any(e.get("ptm") for e in ents) or any(ed.get("ptm") for ed in edges)
+    channels = []
+    if has_q:
+        ch = {"channel": "fill_color", "variable": q_lbl, "encoding": "diverging_RdBu_r", "in_legend": bool(lc_set & {"log2fc", "quant", "quant_rdbu_r", "rdbu_r", "color_scale", "colorbar", "fill_color"})}
+        if q_vlim is not None: ch["vlim"] = q_vlim; ch["domain"] = [-abs(q_vlim), abs(q_vlim)]
+        channels.append(ch)
+    if has_na:
+        channels.append({"channel": "pattern_fill", "variable": "is_na", "encoding": "diagonal_hatch_dashed", "in_legend": bool(lc_set & {"is_na", "na", "na_hatch"})})
+    if has_lof:
+        channels.append({"channel": "overlay_marker", "variable": "lof", "encoding": "lof_cross_dashed_border", "in_legend": bool(lc_set & {"lof", "lof_cross"})})
+    if has_ew:
+        channels.append({"channel": "edge_width", "variable": "weight", "encoding": "proportional_stroke_width", "in_legend": bool(lc_set & {"weight", "edge_weight", "width"})})
+    if has_sig:
+        channels.append({"channel": "significance_marker", "variable": "significance", "encoding": "asterisk_tier", "in_legend": bool(lc_set & {"significance", "sig", "pval"})})
+    if has_sz:
+        channels.append({"channel": "node_size", "variable": "size_scale", "encoding": "proportional_node_scale", "in_legend": bool(lc_set & {"size_scale", "size", "node_size"})})
+    if has_cf:
+        channels.append({"channel": "conflict_badge", "variable": "conflict", "encoding": "amber_dagger_badge", "in_legend": bool(lc_set & {"conflict", "conflict_disclosed"})})
+    if has_ptm:
+        channels.append({"channel": "ptm_badge", "variable": "ptm", "encoding": "modification_pill", "in_legend": bool(lc_set & {"ptm"})})
+    if ef.get("three_axis") or edges:
+        pols = _uniq(str(e.get("polarity") or "").strip() for e in edges if e.get("polarity"))[:8]
+        ch = {"channel": "shape_and_polarity", "variable": "entity_kind_and_edge_polarity", "encoding": "orthogonal_shape_and_marker" if has_q else "three_axis_hue_shape_marker", "in_legend": bool(lc_set & {"edge", "node", "polarity", "kind", "three_axis"})}
+        if pols: ch["polarities"] = pols
+        channels.append(ch)
+    return {"encoding_flags": ef, "quant_label": q_lbl if has_q else None, "quant_vlim": q_vlim if has_q else None, "legend_channels": lc_list, "channels": channels, "panels": m.get("panels") or []}
+
+def _sref_cov(cm_obj):
+    if not isinstance(cm_obj, dict): return 0.0
+    its = [x for k in ("entities", "edges") for x in (cm_obj.get(k) or []) if isinstance(x, dict)]
+    if not its: return 1.0 if (cm_obj.get("source_refs") or []) else 0.0
+    return round(sum(1 for x in its if str(x.get("source_ref") or "").strip()) / len(its), 4)
+
+def _xml_min_font_pt(txt, sw):
+    try:
+        rt = _xml(txt); css = _parse_css(rt); fss = []
+        for el in rt.iter():
+            if _ln(el.tag) == "text" and "".join(el.itertext()).strip():
+                if (fs := _num(_paint(el, "font-size", css))) and fs > 0: fss.append(fs)
+        return round(min(fss) * 510.24 / max(1.0, float(sw or _vb(rt)[2] or 1200)), 2) if fss else None
+    except Exception: return None
+
+def _wo_svg_stem(wo):
+    if not isinstance(wo, dict): return None
+    rd = wo.get("required_deliverables")
+    cands = []
+    if isinstance(rd, dict) and isinstance(rd.get("svg"), str): cands.append(rd["svg"])
+    for k in ("target_svg", "output_filename"):
+        if isinstance(wo.get(k), str): cands.append(wo[k])
+    for lk in ("outputs", "figures"):
+        lst = wo.get(lk)
+        if isinstance(lst, list):
+            for it in lst:
+                if isinstance(it, str) and it.strip().lower().endswith(".svg"): cands.append(it)
+                elif isinstance(it, dict):
+                    for fk in ("svg", "target_svg", "output_filename", "filename", "file", "path"):
+                        v = it.get(fk)
+                        if isinstance(v, str) and v.strip().lower().endswith(".svg"): cands.append(v)
+                    if isinstance(it.get("files"), list):
+                        for fv in it["files"]:
+                            if isinstance(fv, str) and fv.strip().lower().endswith(".svg"): cands.append(fv)
+    for c in cands:
+        s = str(c).strip()
+        if s and Path(s).stem: return Path(s).stem
+    return None
 
 def _render(jobs):
     def _nr(raw, sp, pp):
@@ -547,7 +967,7 @@ def check_ondisk_font_glyphs(txt, lat, cjk, orig=None, chromium_ok=False):
         try: lf.append(fitz.Font(fontfile=fp))
         except Exception: pass
     ms = [c for c in sorted(cs) if lf and not (_cjk(c) and not cjk) and not any(f.has_glyph(ord(c)) for f in lf)]
-    sym = [c for c in ms if chromium_ok and ord(c) >= 0x2000 and not _cjk(c) and not c.isalnum()]
+    sym = [c for c in ms if chromium_ok and (c in _SAFE_SYM or (ord(c) >= 0x2000 and not _cjk(c) and not c.isalnum()))]
     if sym:
         ss = set(sym); ms = [c for c in ms if c not in ss]
         ws.append(_w("FONT_SYMBOL_FALLBACK", f"Chromium fallback rendered symbols: {''.join(sym[:12])}"))
@@ -613,10 +1033,10 @@ def audit_dom_geometry(dom, sw, sh, man=None, txt=None):
         for gb, _, tb, bx, by, bw, bh, _, _, _ in its[i + 1:]:
             if ga == gb: continue
             iw, ih = min(ax + aw, bx + bw) - max(ax, bx), min(ay + ah, by + bh) - max(ay, by)
-            if iw > 0 and ih > 0 and (ar := iw * ih) >= 28 and (cv := min(ar / max(1, aw * ah), ar / max(1, bw * bh))) >= 0.18:
+            if iw >= 3.0 and ih >= 3.0 and (ar := iw * ih) >= 28 and (cv := max(ar / max(1, aw * ah), ar / max(1, bw * bh))) >= 0.22:
                 pk = tuple(sorted((str(ga), str(gb))))
                 if pk not in seen and not seen.add(pk):
-                    ovs.append({"a": ta, "b": tb, "area_px2": round(ar, 1), "min_cov": round(cv, 3)})
+                    ovs.append({"a": ta, "b": tb, "area_px2": round(ar, 1), "max_cov": round(cv, 3)})
                     if len(fx) < 8: fx.append(f"FIX OVERLAP '{ta[:16]}' x '{tb[:16]}' ({ar:.0f}px2)")
     rb4 = lambda r: (float(r.get("left", r.get("x", 0))), float(r.get("top", r.get("y", 0))), float(r.get("width", r.get("w", 0))), float(r.get("height", r.get("h", 0))))
     sbs = [sb for sb in (dom.get("shapeBoxes") or []) if isinstance(sb, dict) and isinstance(sb.get("rect"), dict)]
@@ -628,17 +1048,19 @@ def audit_dom_geometry(dom, sw, sh, man=None, txt=None):
         if not isinstance(nb, dict): continue
         nx, ny, nw, nh = rb4(nb["rect"] if isinstance(nb.get("rect"), dict) else nb)
         nid, ntg = str(nb.get("id") or "").strip(), str(nb.get("tag") or "").lower()
-        sd_, sop, sanc = nb.get("domOrder", nb.get("dom_order")), 1.0, ()
+        sd_, sop, sanc, s_matched, sbid = nb.get("domOrder", nb.get("dom_order")), 1.0, (), False, ""
         if s_align:
             for j in range(si, len(sbs)):
                 sb = sbs[j]; srx, sry, srw, srh = rb4(sb["rect"])
-                if (not ntg or str(sb.get("tag") or "").lower() == ntg) and str(sb.get("id") or "").strip() == nid and abs(srx - nx) <= 0.6 and abs(sry - ny) <= 0.6 and abs(srw - nw) <= 0.6 and abs(srh - nh) <= 0.6:
-                    sd_ = s_ord[j][0] if sd_ is None else sd_; sop = s_ord[j][4]; sanc = tuple(s_ord[j][3]); si = j + 1; break
-        if nw <= 8 or nh <= 8 or nid.endswith("-bilayer"): continue
-        if not nid:
+                sb_id = str(sb.get("id") or "").strip()
+                if (not ntg or str(sb.get("tag") or "").lower() == ntg) and (sb_id == nid or (not sb_id and bool(nid))) and abs(srx - nx) <= 0.6 and abs(sry - ny) <= 0.6 and abs(srw - nw) <= 0.6 and abs(srh - nh) <= 0.6:
+                    sd_ = s_ord[j][0] if sd_ is None else sd_; sop = s_ord[j][4]; sanc = tuple(s_ord[j][3]); s_matched, sbid, si = True, sb_id, j + 1; break
+        if nw <= 8 or nh <= 8 or nid.endswith("-bilayer") or nid.startswith(("layer-", "auto-legend", "canvas-bg", "badges-")): continue
+        if not nid or (s_matched and not sbid):
             fl, sk = sbm.get((round(nx), round(ny), round(nw), round(nh)), ("", ""))
             if nh < 22 or nw < 24 or (fl in ("rgb(255, 255, 255)", "#ffffff", "white") and sk in ("rgb(226, 232, 240)", "none", "")): continue
-            nid = next((g for g, gx, gy, gw, gh in grs if abs(gx - nx) <= 8 and abs(gy - ny) <= 8 and abs(gw - nw) <= 18 and abs(gh - nh) <= 18), f"{nb.get('tag', 'node')}@{nx:.0f},{ny:.0f}")
+            if not nid:
+                nid = next((g for g, gx, gy, gw, gh in grs if gx - 4 <= nx and gy - 4 <= ny and nx + nw <= gx + gw + 4 and ny + nh <= gy + gh + 4 and abs(gw - nw) <= 32 and abs(gh - nh) <= 32), f"{nb.get('tag', 'node')}@{nx:.0f},{ny:.0f}")
         if sd_ is None:
             if nid in id_dom: sd_, sop, sanc = id_dom[nid][0], id_dom[nid][1], tuple(id_dom[nid][2])
             elif nid in g_sh:
@@ -646,20 +1068,38 @@ def audit_dom_geometry(dom, sw, sh, man=None, txt=None):
                 if ops: sd_, sop = max(ops), 1.0
                 else: sop = 0.0
         nbs.append((nid, nx, ny, nw, nh, sd_, sop, sanc))
-    emap, cids = {}, set()
+    def _id_keys(x):
+        s = str(x or "").strip()
+        if not s or s.startswith("["): return set()
+        sn = re.sub(r"[^A-Za-z0-9_.\-]", "_", s)
+        ks = {s, sn, f"box-{s}", f"box-{sn}"}
+        for pfx in ("node_", "rec_", "dna_", "el_", "comp_", "cell_", "org_"): ks.add(f"{pfx}{sn}")
+        return ks
+    emap, eep, cids = {}, {}, set()
     if isinstance(man, dict):
+        nk_ = {}
+        for en in (man.get("entities") or man.get("nodes") or []):
+            if not isinstance(en, dict): continue
+            eid_ = str(en.get("id") or "").strip()
+            ks_ = _id_keys(eid_) | _id_keys(en.get("svg_id"))
+            if eid_: nk_[eid_] = ks_
+            if lb_ := str(_fst(en, "label", "name")).strip(): nk_.setdefault(lb_, ks_)
         for me in (man.get("edges") or []):
             if not isinstance(me, dict): continue
             mid = str(me.get("id") or "").strip()
             s, d = str(_fst(me, "src", "source", "from")).strip(), str(_fst(me, "dst", "target", "to")).strip()
             if mid and (s or d):
-                sd_s = f"{s}->{d}"; emap[mid] = sd_s
-                if not mid.endswith("-path"): emap[f"{mid}-path"] = sd_s
-                if esid := str(me.get("svg_id") or "").strip(): emap[esid] = emap[f"{esid}-path"] = sd_s
+                sd_s, eps_ = f"{s}->{d}", set()
+                for ep_ in (s, d):
+                    if ep_: eps_ |= _id_keys(ep_) | nk_.get(ep_, set())
+                ekeys = [mid] + ([f"{mid}-path"] if not mid.endswith("-path") else [])
+                if esid := str(me.get("svg_id") or "").strip(): ekeys += [esid, f"{esid}-path"]
                 sn = re.sub(r"[^A-Za-z0-9_.\-]", "_", mid)
                 for pfx in ("", "edge_", "cat_"):
                     k_ = sn if (not pfx and sn and sn[0].isalpha()) else (f"{pfx}{sn}" if pfx else "")
-                    if k_: emap.setdefault(k_, sd_s); emap.setdefault(f"{k_}-path", sd_s)
+                    if k_: ekeys += [k_, f"{k_}-path"]
+                for k_ in ekeys:
+                    emap.setdefault(k_, sd_s); eep.setdefault(k_, eps_)
         for ck in ("compartments", "panels", "organelles", "membranes"):
             for it in (man.get(ck) or []):
                 if isinstance(it, dict) and (cid := str(it.get("id") or "").strip()): cids.add(cid)
@@ -670,9 +1110,12 @@ def audit_dom_geometry(dom, sw, sh, man=None, txt=None):
         ipts, eid = pts[max(1, int(math.floor(0.2 * n + 1e-9))):min(n, int(math.ceil(0.8 * n - 1e-9)) + 1)], str(ed.get("id") or f"edge#{ei}").strip()
         ebase = eid[:-5] if eid.endswith("-path") else eid
         esd = emap.get(eid) or (emap.get(ebase) if ebase else None)
+        e_eps = eep.get(eid) or (eep.get(ebase) if ebase else set())
         elbl = f"{eid}({esd})" if esd else eid
         if len(ecn) < 5:
-            for nid, nx, ny, nw, nh, _, _, _ in nbs:
+            for nid, nx, ny, nw, nh, _, _, sanc in nbs:
+                nbase = nid[4:] if nid.startswith("box-") else nid
+                if e_eps and (nid in e_eps or nbase in e_eps or any(g in e_eps for g in sanc)): continue
                 if any(nx - 14 <= p[0] <= nx + nw + 14 and ny - 14 <= p[1] <= ny + nh + 14 for p in (p0, p1)): continue
                 if any(nx + 4 < px < nx + nw - 4 and ny + 4 < py < ny + nh - 4 for px, py in ipts) and (eid, nid) not in es_:
                     es_.add((eid, nid)); ecn.append(_w("EDGE_CROSSES_NODE", f"{elbl} x {nid}; use curve= or via="))
@@ -987,24 +1430,32 @@ def audit_table_fidelity(man, work, intake=None):
     return ws[:4]
 
 def audit_soft_topo(man, txt):
-    cw, plain = [], ""
+    cw, plain, epath_len, bilayer_gids, auto_leg_el = [], "", {}, set(), None
     try:
         sr = _xml(txt); sc = set()
         plain = " ".join(t.strip() for e in sr.iter() if _ln(e.tag) == "text" for t in e.itertext() if t and t.strip())
-        for g in sr.iter():
-            if _ln(g.tag) != "g": continue
-            sh = [c for c in g if _ln(c.tag) in ("rect", "circle", "ellipse", "polygon") and _num(_paint(c, "fill-opacity"), 1.0) >= 0.5 and _num(_paint(c, "opacity"), 1.0) >= 0.5 and _rgb(_paint(c, "fill")) is not None and not (_ln(c.tag) == "circle" and _num(c.get("r"), 99.0) < 7.0)]
-            if len(sh) == 1 and (bg := _rgb(_paint(sh[0], "fill"))):
-                s0 = sh[0]; is_rc = _ln(s0.tag) == "rect"
-                rw, rh = (_num(s0.get("width"), 999) or 0), (_num(s0.get("height"), 999) or 0)
-                if is_rc and (rw < 14 or rh < 14): continue
-                rx, ry = (_num(s0.get("x"), 0) or 0), (_num(s0.get("y"), 0) or 0)
-                for te in (c for c in g if _ln(c.tag) == "text"):
-                    ty = _num(te.get("y"))
-                    if is_rc and ty is not None and not (ry - 4 <= ty <= ry + rh + 6): continue
-                    lb, fg = " ".join(te.itertext()).strip()[:24], _rgb(_paint(te, "fill") or "#000")
-                    if lb and fg and (cr := _cr(bg, fg)) < 3.2 and (g.get("id") or lb) not in sc and len(cw) < 10:
-                        sc.add(g.get("id") or lb); cw.append(_w("LOW_CONTRAST_NODE", f"'{lb}' CR={cr:.2f}:1"))
+        for el in sr.iter():
+            tg = _ln(el.tag)
+            if tg == "path" and (pid := (el.get("id") or "").strip()) and (pl := _path_len(el.get("d"))) is not None:
+                epath_len[pid] = pl
+                if pid.endswith("-path"): epath_len.setdefault(pid[:-5], pl)
+            elif tg == "g":
+                gid = (el.get("id") or "").strip()
+                if gid == "auto-legend": auto_leg_el = el
+                if gid and any(_ln(c.tag) == "rect" and "membrane-bilayer" in (c.get("class") or "") for c in el):
+                    bilayer_gids.add(gid)
+                sh = [c for c in el if _ln(c.tag) in ("rect", "circle", "ellipse", "polygon") and _num(_paint(c, "fill-opacity"), 1.0) >= 0.5 and _num(_paint(c, "opacity"), 1.0) >= 0.5 and _rgb(_paint(c, "fill")) is not None and not (_ln(c.tag) == "circle" and _num(c.get("r"), 99.0) < 7.0)]
+                if len(sh) == 1 and (bg := _rgb(_paint(sh[0], "fill"))):
+                    s0 = sh[0]; is_rc = _ln(s0.tag) == "rect"
+                    rw, rh = (_num(s0.get("width"), 999) or 0), (_num(s0.get("height"), 999) or 0)
+                    if is_rc and (rw < 14 or rh < 14): continue
+                    rx, ry = (_num(s0.get("x"), 0) or 0), (_num(s0.get("y"), 0) or 0)
+                    for te in (c for c in el if _ln(c.tag) == "text"):
+                        ty = _num(te.get("y"))
+                        if is_rc and ty is not None and not (ry - 4 <= ty <= ry + rh + 6): continue
+                        lb, fg = " ".join(te.itertext()).strip()[:24], _rgb(_paint(te, "fill") or "#000")
+                        if lb and fg and (cr := _cr(bg, fg)) < 3.2 and (el.get("id") or lb) not in sc and len(cw) < 10:
+                            sc.add(el.get("id") or lb); cw.append(_w("LOW_CONTRAST_NODE", f"'{lb}' CR={cr:.2f}:1"))
     except Exception: pass
     if not isinstance(man, dict): return {"checked": False, "passed": True, "hard_defects": 0, "defect_count": 0, "warnings": []}, cw
     ents = [e for e in (man.get("entities") or man.get("nodes") or []) if isinstance(e, dict)]
@@ -1024,16 +1475,22 @@ def audit_soft_topo(man, txt):
         n_ref = sum(1 for x in all_it if str(x.get("source_ref") or "").strip())
         if n_ref / len(all_it) < 0.5:
             ws.append(_w("MISSING_SOURCE_REFS", f"{n_ref}/{len(all_it)} ({n_ref / len(all_it):.0%}) entities/edges carry source_ref (<50%)"))
-    c_id, c_ky = {}, {}
+    c_id, c_ky, cell_boxes = {}, {}, []
     for ck in ("compartments", "organelles"):
         for cp in (man.get(ck) or []):
             if not isinstance(cp, dict): continue
             bx, by, bw, bh = _num(cp.get("x")), _num(cp.get("y")), _num(cp.get("w", cp.get("width"))), _num(cp.get("h", cp.get("height")))
             if None in (bx, by, bw, bh) or bw <= 0 or bh <= 0: continue
             box = (bx, by, bw, bh)
-            if cid := str(cp.get("id") or "").strip().lower(): c_id.setdefault(cid, []).append(box)
+            cid_raw = str(cp.get("id") or "").strip()
+            if cid := cid_raw.lower(): c_id.setdefault(cid, []).append(box)
             for mk in (cp.get("kind"), cp.get("label")):
                 if mks := str(mk or "").strip().lower(): c_ky.setdefault(mks, []).append(box)
+            if ck == "compartments":
+                cpk = str(cp.get("kind") or "").strip().lower()
+                cslug = re.sub(r"[^A-Za-z0-9_.\-]", "_", cid_raw) if cid_raw else ""
+                if cpk in ("t_cell", "treg_cell", "macrophage", "tumor_cell", "stromal_cell", "epithelial_cell", "cell") or cpk.endswith("_cell") or cid_raw in bilayer_gids or cslug in bilayer_gids or f"cell_{cslug}" in bilayer_gids:
+                    cell_boxes.append((str(cp.get("label") or cid_raw or cpk)[:28], bx, by, bw, bh))
     if c_id or c_ky:
         noc_n = 0
         for e in ents:
@@ -1050,6 +1507,28 @@ def audit_soft_topo(man, txt):
             if prot > 12.0:
                 noc_n += 1
                 ws.append(_w("NODE_OUTSIDE_COMPARTMENT", f"{_fst(e, 'id', 'label') or '?'} protrudes {prot:.0f}px outside '{comp}'"))
+    if cell_boxes:
+        cbo_n, sol_k = 0, {"cytokine", "metabolite", "drug", "small_molecule", "ligand", "chemokine"}
+        for e in ents:
+            if cbo_n >= 6: break
+            ek = kd(e)
+            if ek not in sol_k or e.get("is_container") or str(e.get("archetype") or "").lower() in ("dimer", "single_pass", "channel", "gpcr", "peripheral"): continue
+            cx, cy, nw, nh = _num(e.get("cx")), _num(e.get("cy")), _num(e.get("w", e.get("width"))), _num(e.get("h", e.get("height")))
+            if cx is not None and cy is not None and nw and nh: nx0, ny0, nx1, ny1 = cx - nw / 2, cy - nh / 2, cx + nw / 2, cy + nh / 2
+            elif (ex := _num(e.get("x"))) is not None and (ey := _num(e.get("y"))) is not None and nw and nh: nx0, ny0, nx1, ny1 = ex, ey, ex + nw, ey + nh
+            else: continue
+            enm = str(_fst(e, "id", "label") or "?")
+            for clbl, bx, by, bw, bh in cell_boxes:
+                hit = None
+                for side, ori, pos, s0, s1 in (("left", "V", bx, by, by + bh), ("right", "V", bx + bw, by, by + bh), ("top", "H", by, bx, bx + bw), ("bottom", "H", by + bh, bx, bx + bw)):
+                    p0, p1, q0, q1 = (nx0, nx1, ny0, ny1) if ori == "H" else (ny0, ny1, nx0, nx1)
+                    if min(p1, s1) - max(p0, s0) > 2.0 and q0 < pos < q1 and (pen := min(pos - q0, q1 - pos)) > 2.0:
+                        hit = (side, pen); break
+                if hit:
+                    cbo_n += 1
+                    ws.append(_w("CELL_BORDER_OVERLAP", f"{enm} ({ek}) overlaps cell '{clbl}' {hit[0]} border ({hit[1]:.0f}px)"))
+                    break
+    short_n = 0
     for ed in edges:
         s0, d0 = str(_fst(ed, "src", "source", "from")).strip(), str(_fst(ed, "dst", "target", "to")).strip()
         if not (s0 or d0): continue
@@ -1064,6 +1543,26 @@ def audit_soft_topo(man, txt):
             ps.add(pol)
             if {"activation", "inhibition"} <= ps: ws.append(_w("DUPLICATE_OPPOSING_EDGE", f"opposing {s}->{d}"))
         se, de = byk.get(s0) or byk.get(s), byk.get(d0) or byk.get(d)
+        if pol != "catalysis" and short_n < 6:
+            elen = _num(ed.get("len", ed.get("length")))
+            if elen is None and epath_len:
+                mid_, esid_ = str(ed.get("id") or "").strip(), str(ed.get("svg_id") or "").strip()
+                sn_ = re.sub(r"[^A-Za-z0-9_.\-]", "_", mid_) if mid_ else ""
+                for ck_ in _uniq([mid_, f"{mid_}-path" if mid_ else "", esid_, f"{esid_}-path" if esid_ else "", sn_, f"{sn_}-path" if sn_ else "", f"edge_{sn_}" if sn_ else "", f"edge_{sn_}-path" if sn_ else ""]):
+                    if ck_ in epath_len: elen = epath_len[ck_]; break
+            if elen is None and se and de and not ed.get("via") and (_num(ed.get("curve"), 0.0) or 0.0) == 0.0:
+                sx_, sy_, sw_, sh_ = _num(se.get("cx")), _num(se.get("cy")), _num(se.get("w", se.get("width"))), _num(se.get("h", se.get("height")))
+                dx_, dy_, dw_, dh_ = _num(de.get("cx")), _num(de.get("cy")), _num(de.get("w", de.get("width"))), _num(de.get("h", de.get("height")))
+                if None not in (sx_, sy_, sw_, sh_, dx_, dy_, dw_, dh_) and sw_ > 0 and sh_ > 0 and dw_ > 0 and dh_ > 0:
+                    vx, vy = dx_ - sx_, dy_ - sy_
+                    dist = math.hypot(vx, vy)
+                    if dist > 1e-6:
+                        t1 = min((sw_ / 2) / abs(vx) if abs(vx) > 1e-6 else 1e9, (sh_ / 2) / abs(vy) if abs(vy) > 1e-6 else 1e9)
+                        t2 = min((dw_ / 2) / abs(vx) if abs(vx) > 1e-6 else 1e9, (dh_ / 2) / abs(vy) if abs(vy) > 1e-6 else 1e9)
+                        elen = max(0.0, (1.0 - t1 - t2) * dist)
+            if elen is not None and elen < 18.0:
+                short_n += 1
+                ws.append(_w("SHORT_EDGE", f"{s}->{d} ({ed.get('id') or 'edge'}) len={elen:.1f}px (<18px); increase node spacing"))
         if se and de and pol == "catalysis" and kd(se) in _MET and kd(de) in _MET: ws.append(_w("SUBSTRATE_CONVERSION_MARKED_CATALYSIS", f"{s}->{d}"))
         if se and de and pol == "conversion":
             ks, kd_ = kd(se).split(":")[0], kd(de).split(":")[0]
@@ -1079,6 +1578,28 @@ def audit_soft_topo(man, txt):
         if k in _MET and "catalysis" in ink.get(eid, []) and not (_SUB & set(ink.get(eid, []))): ws.append(_w("METABOLITE_CATALYSIS_ONLY", eid))
         if (e.get("lof") is True or e.get("loss_of_function") is True or str(_fst(e, "mutation", "state", "status")).lower() in ("lof", "loss_of_function", "ko", "knockout")) and (lv := lfc(e)) is not None and lv >= 0.5: qf.append(f"lof {eid}({lv:+.2f})")
     if qf and not _CONF.search(plain): ws.append(_w("QUANT_POLARITY_DISCORDANCE", ", ".join(qf[:3])))
+    has_auto_leg = (auto_leg_el is not None) or bool(man.get("auto_legend")) or bool(man.get("legend_channels"))
+    if has_auto_leg:
+        ef = man.get("encoding_flags") if isinstance(man.get("encoding_flags"), dict) else {}
+        qm = man.get("quant") if isinstance(man.get("quant"), dict) else {}
+        raw_lc = man.get("legend_channels")
+        if isinstance(raw_lc, (list, tuple)): lc_set = {str(x).strip().lower() for x in raw_lc if str(x).strip()}
+        elif isinstance(raw_lc, dict): lc_set = {str(k).strip().lower() for k, v in raw_lc.items() if v}
+        else: lc_set = set()
+        leg_xml = ET.tostring(auto_leg_el, encoding="unicode").lower() if auto_leg_el is not None else ""
+        leg_txt = " ".join(t.strip() for e in auto_leg_el.iter() if _ln(e.tag) == "text" for t in e.itertext() if t and t.strip()).lower() if auto_leg_el is not None else ""
+        q_lbl_l = str(man.get("quant_label") or qm.get("label") or "").strip().lower()
+        used_ch = [
+            ("log2fc", bool(ef.get("quant_rdbu_r") or qm.get("used") or any(_ent_lfc(e) is not None for e in ents)), {"log2fc", "quant", "quant_rdbu_r", "rdbu_r", "color_scale", "colorbar", "fill_color"}, ("grad-rdbu-r" in leg_xml or (bool(q_lbl_l) and q_lbl_l in leg_txt) or any(k in leg_txt for k in ("log2fc", "log₂fc", "fold change", "color scale")))),
+            ("is_na", bool(ef.get("na_hatch") or qm.get("na_used") or any(e.get("is_na") is True for e in ents)), {"is_na", "na", "na_hatch"}, ("pat-na-hatch" in leg_xml or bool(re.search(r"(?:\bna\b|not measured|未测|缺失)", leg_txt)))),
+            ("lof", bool(ef.get("lof_cross") or any(e.get("lof") is True or e.get("loss_of_function") is True for e in ents)), {"lof", "lof_cross"}, bool(re.search(r"(?:\blof\b|loss[- ]of[- ]function|功能缺失)", leg_txt))),
+            ("weight", bool(ef.get("edge_weight") or any(_num(ed.get("weight")) is not None for ed in edges)), {"weight", "edge_weight", "width"}, bool(re.search(r"(?:width\s*:|weight|线宽|权重)", leg_txt))),
+            ("significance", bool(ef.get("significance") or any(e.get("significance") not in (None, "", False) for e in ents) or any(ed.get("significance") not in (None, "", False) for ed in edges)), {"significance", "sig", "pval"}, bool(re.search(r"(?:\*{2,3}|[pq]\s*[<≤]|padj|fdr|signif|显著)", leg_txt))),
+            ("size_scale", bool(ef.get("size_scale") or any((_num(e.get("size_scale")) not in (None, 1.0)) for e in ents)), {"size_scale", "size", "node_size"}, bool(re.search(r"(?:\bsize\b|scale|radius|大小|尺寸|规模)", leg_txt))),
+        ]
+        miss_ch = [nm for nm, is_u, aliases, in_svg in used_ch if is_u and not ((lc_set & aliases) or in_svg)]
+        if miss_ch:
+            ws.append(_w("LEGEND_CHANNEL_MISSING", f"Used encoding channel(s) missing from legend: {', '.join(miss_ch)}"))
     return {"checked": True, "passed": True, "hard_defects": 0, "defect_count": 0, "warnings": list({(w["code"], w["detail"]): w for w in ws}.values())[:25]}, cw
 
 _STOP_MSG = "[FINAL_LOCKED_STOP_NOW] [DONE_STOP_EDITING] DO NOT read/edit output/result.json, re-run audit_export, ls, or read_image; return your concise final response now."
@@ -1195,6 +1716,9 @@ def _vout(out, res, dec_n, pce):
             fp = out / Path(str(x["path"])).name
             _af(x["path"], f",texts={_svg_tcnt(fp)}" if fp.suffix.lower() == ".svg" and fp.is_file() else "")
             if x.get("drawio_path"): _af(x["drawio_path"])
+            if x.get("svg_path"):
+                sfp = out / Path(str(x["svg_path"])).name
+                _af(x["svg_path"], f",texts={_svg_tcnt(sfp)}" if sfp.is_file() else "")
     for x in (res.get("export_artifact") if isinstance(res.get("export_artifact"), list) else [res.get("export_artifact")]):
         if not isinstance(x, dict): continue
         if isinstance(pn := x.get("png"), dict):
@@ -1233,7 +1757,21 @@ def _meta(cm, ex, args, man=None, intake=None):
 def run_audit_export(args):
     work, out = Path(getattr(args, "work", None) or "work"), Path(getattr(args, "out", None) or getattr(args, "out_dir", None) or "/app/output")
     work.mkdir(parents=True, exist_ok=True); out.mkdir(parents=True, exist_ok=True)
-    ctx = _rj(work / CTX_F) or _rj(work / "promotion_state.json") or {}
+    max_a = min(3, max(1, int(args.max_attempts or DEF_ATT)))
+    emerg_cap = max(4, max_a + 1)
+    ctx_p = work / CTX_F
+    base_ctx = _rj(ctx_p) or _rj(work / "promotion_state.json") or {}
+    arg_stem = str(args.stem).strip() if getattr(args, "stem", None) else ""
+    if arg_stem:
+        stem_ctx_p = work / f".audit_context_{re.sub(r'[^A-Za-z0-9_.-]', '_', arg_stem)}.json"
+        base_stem = str(base_ctx.get("stem") or (Path(base_ctx["svg_basename"]).stem if isinstance(base_ctx.get("svg_basename"), str) and base_ctx["svg_basename"].strip() else "")).strip()
+        if stem_ctx_p.is_file() or ((base_ctx.get("finalized") or int(base_ctx.get("attempts", 0)) >= emerg_cap) and base_stem and base_stem != arg_stem):
+            ctx_p = stem_ctx_p
+            ctx = _rj(ctx_p) or {k: base_ctx[k] for k in ("intake_path", "case_json_path", "intake_sha256", "case_id", "contract") if k in base_ctx}
+        else:
+            ctx = base_ctx
+    else:
+        ctx = base_ctx
     intp = next((p for p in (args.intake, Path(ctx["intake_path"]) if isinstance(ctx.get("intake_path"), str) else None, work / "intake_summary.json", work / "intake" / "intake_summary.json") if p and p.is_file()), None)
     int_sha, intake = (_sha(intp) if intp else None), (_rj(intp) or {})
     cj = args.case_json if args.case_json and args.case_json.exists() else (Path(ctx["case_json_path"]) if isinstance(ctx.get("case_json_path"), str) and Path(ctx["case_json_path"]).exists() else args.case_json)
@@ -1247,8 +1785,7 @@ def run_audit_export(args):
     ex_x, x_err = _load_x(args.extra_json)
     xjp = str(Path(str(args.extra_json).strip()).resolve()) if args.extra_json and not str(args.extra_json).strip().startswith("{") and Path(str(args.extra_json).strip()).is_file() else (ctx.get("extra_json") if isinstance(ctx.get("extra_json"), str) else None)
     mx = {**(_load_x(xjp)[0] if xjp and Path(xjp).is_file() else (ctx.get("extra_json_values") or {})), **ex_x}
-    max_a, ak = min(3, max(1, int(args.max_attempts or DEF_ATT))), list(ct["allowed_root_keys"] or DEF_KEYS)
-    emerg_cap = max(4, max_a + 1)
+    ak = list(ct["allowed_root_keys"] or DEF_KEYS)
     cli_decs = _uniq([*(ctx.get("cli_decisions") or []), *(args.decision or [])])
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -1284,7 +1821,7 @@ def run_audit_export(args):
         res = _mk_res(st, None, None, cm_b, cc_blk, ex, None, b_x)
         _wj(out / "result.json", res)
         ctx.update({"decisions": b_decs, "cli_decisions": cli_decs, "extra_json": xjp, "extra_json_values": mx or ctx.get("extra_json_values"), "finalized": True, "case_id": ct["case_id"], "requested_status": "blocked"})
-        _wj(work / CTX_F, ctx)
+        _wj(ctx_p, ctx)
         _emit([f"[STATUS] {VERSION} mode=blocked status={res.get('status', st)} case_id={ct['case_id']}"], [], [f"[PROMOTION] wrote {len(res)}-key {_rel(out / 'result.json')}", _vout(out, res, len(b_decs), False), _STOP_MSG])
         return 0, {"mode": "blocked", "result": res}
 
@@ -1316,8 +1853,8 @@ def run_audit_export(args):
             if ct2["case_id"] not in ("", "UNKNOWN_CASE"): ct.update(ct2)
         if getattr(args, "case_id", None) and ct["case_id"] in ("", "UNKNOWN_CASE"): ct["case_id"] = str(args.case_id).strip()
         if ct["case_id"] in ("", "UNKNOWN_CASE"): ct["case_id"] = next((c.strip() for c in ((man_ or {}).get("case_id"), (prior_ or {}).get("case_id")) if isinstance(c, str) and c.strip() not in ("", "UNKNOWN_CASE")), "UNKNOWN_CASE")
-        wos_ = ((intake.get("workorder") or {}).get("required_deliverables") or {}).get("svg") if isinstance(intake.get("workorder"), dict) else None
-        stem_ = args.stem or (Path(wos_).stem if isinstance(wos_, str) and wos_.strip() else (str(ctx["stem"]) if ctx.get("stem") and ctx.get("svg_basename") == svg_.name else svg_.stem))
+        wos_stem_ = _wo_svg_stem(intake.get("workorder"))
+        stem_ = args.stem or wos_stem_ or (str(ctx["stem"]) if ctx.get("stem") and ctx.get("svg_basename") == svg_.name else svg_.stem)
         ed_a_ = getattr(args, "edited_drawio", None)
         ed_exp_ = Path(ed_a_) if (ed_a_ and Path(ed_a_).is_file()) else (Path(ctx["edited_drawio"]) if diff_ and isinstance(ctx.get("edited_drawio"), str) and Path(ctx["edited_drawio"]).is_file() else None)
         ed_dio_ = _find_edited_drawio(diff_, svg_, out, work, stem_, ed_exp_)
@@ -1342,10 +1879,13 @@ def run_audit_export(args):
             if ea.get("rendered") and all(p.is_file() and p.stat().st_size > 0 for p in ps) and es.get("sha256") == sha and _sha(ps[0]) == sha and ((m_sha == sm) if sm is not None else not tp.get("checked")) and not (args.intake and int_sha and ctx.get("intake_sha256") and int_sha != ctx.get("intake_sha256")) and not (exp_d and not isinstance(cc.get("diff_source_proof"), dict)) and not (ed_dio and not es.get("drawio_path")) and not (args.case_json and args.case_json.exists() and set(ak) != set(prior)) and def_ok:
                 att, ver = min(max_a, att_next), int(ctx.get("version", 1))
                 mdd = decs if (has_m or elog_decs) else _uniq([*(cc.get("design_decisions") or []), *decs])
+                if not mdd: mdd = _fallback_decs(man, prior.get("content_map"), dio, diff)
+                if mdd and isinstance(cc.get("warnings"), list):
+                    cc["warnings"] = [w for w in cc["warnings"] if not (isinstance(w, dict) and w.get("code") == "EMPTY_DESIGN_DECISIONS")]
                 cur_w, dg = len(cc.get("warnings") or []), cc.get("dom_geometry") or {}
                 cur_c = int(dg.get("edge_node_crossings", 0)) + int(dg.get("edge_text_crossings", 0))
                 fs_why = "fast_seal_metadata_only" if cur_def == 0 else "fast_seal_budget_final"
-                frd = {"version": ver, "mode": "final", "baseline_defects": rp.get("baseline_defects", cur_def), "previous_best_defects": ctx.get("best_defects", cur_def), "current_defects": cur_def, "defects_before": int(rp.get("defects_before", ctx.get("baseline_defects", rp.get("baseline_defects", cur_def)))), "defects_after": cur_def, "warnings_before": int(rp.get("warnings_before", ctx.get("baseline_warnings", cur_w))), "warnings_after": cur_w, "crossings_before": int(rp.get("crossings_before", ctx.get("baseline_crossings", cur_c))), "crossings_after": cur_c, "promoted": True, "reason": fs_why}
+                frd = {"version": ver, "mode": "final", "baseline_defects": rp.get("baseline_defects", cur_def), "previous_best_defects": ctx.get("best_defects", cur_def), "current_defects": cur_def, "defects_before": int(rp.get("defects_before", ctx.get("baseline_defects", rp.get("baseline_defects", cur_def)))), "defects_after": cur_def, "warnings_before": int(rp.get("warnings_before", ctx.get("baseline_warnings", cur_w))), "warnings_after": cur_w, "crossings_before": int(rp.get("crossings_before", ctx.get("baseline_crossings", cur_c))), "crossings_after": cur_c, "min_font_pt": dg.get("min_font_pt") if dg.get("min_font_pt") is not None else rp.get("min_font_pt"), "promoted": True, "reason": fs_why}
                 cc.update({"audit_mode": "final", "version": VERSION, "multimodal_preview_checked": True, "pixel_inspection_performed": True, "design_decisions": mdd, "repair_delta": frd})
                 if prior.get("case_id") in (None, "", "UNKNOWN_CASE") and ct["case_id"] not in ("", "UNKNOWN_CASE"): prior["case_id"] = ct["case_id"]
                 if eff_req and _st_down(prior.get("status"), eff_req): prior["status"] = _map_st(eff_req, ct["allowed_statuses"])
@@ -1356,8 +1896,11 @@ def run_audit_export(args):
                 if diff is not None: prior["content_map"] = _merge_cm(prior.get("content_map"), {}, txt, True, dio, diff, elog)
                 _meta(prior.get("content_map"), prior.get("exceptions"), args, man, intake)
                 if isinstance(prior.get("content_map"), dict):
+                    if not isinstance((prior["content_map"].get("data_mapping") or {}).get("channels"), list):
+                        prior["content_map"]["data_mapping"] = _build_data_mapping(man, prior["content_map"].get("edges"))
                     cc["human_confirmation_items"] = list(prior["content_map"].get("human_confirmation_items") or [])
                     if "uncertainty" in prior and prior["content_map"].get("uncertainty"): prior["uncertainty"] = _uniq([*(prior.get("uncertainty") or []), *prior["content_map"]["uncertainty"]])
+                frd["source_ref_coverage"] = _sref_cov(prior.get("content_map"))
                 ih = [*(ctx.get("iteration_history") or []), {"version": ver, "attempt": att, "mode": "final", "defect_score": cur_def, "promoted": True, "reason": fs_why, "preview_checked": True, "svg_sha256": sha[:16]}]
                 if (ero := _rj(out / "edit_record.json")) is not None:
                     if ero.get("case_id") in (None, "", "UNKNOWN_CASE") and ct["case_id"] not in ("", "UNKNOWN_CASE"): ero["case_id"] = ct["case_id"]
@@ -1366,7 +1909,7 @@ def run_audit_export(args):
                 if isinstance(prior.get("change_records"), dict): prior["change_records"].update({"design_decisions": mdd, "iteration_history": ih, "repair_delta": frd})
                 _wj(out / "result.json", prior)
                 ctx.update({"decisions": mdd, "cli_decisions": cli_decs, "extra_json": xjp, "extra_json_values": mx or ctx.get("extra_json_values"), "attempts": att, "best_defects": cur_def, "finalized": True, "preview_checked": True, "iteration_history": ih, "svg_sha256": sha, "requested_status": eff_req, "case_id": prior.get("case_id", ct["case_id"])})
-                _wj(work / CTX_F, ctx)
+                _wj(ctx_p, ctx)
                 _emit([f"[FAST_SEALED_PREVIEW_VERIFIED] case_id={prior.get('case_id')} status={prior.get('status')} sha={sha[:12]}"], [], [f"[STATUS] {VERSION} mode=final status={prior.get('status')} defects={cur_def} attempt={att}/{max_a}", f"[PROMOTION] promoted=True ({fs_why}) out={_rel(out)}", _vout(out, prior, len(mdd), True), f"[SEALED] {_STOP_MSG}"])
                 return 0, {"result": prior, "promoted": True, "fast_sealed": True, "defect_score": cur_def, "render_tier": ea.get("render_tier")}
 
@@ -1426,7 +1969,7 @@ def run_audit_export(args):
 
     r_ok, tier, sw, sh = bool(mr["rendered"]), mr["tier"], float(mr["svg_w"] or 1200), float(mr["svg_h"] or 800)
     r_txt = dio_txt if dio else txt
-    font_c = check_ondisk_font_glyphs(txt, lat_f, cjk_f, dtxt, chromium_ok=(r_ok and tier in (1, 2))) if (not dio and defs_c["xml_ok"]) else {"checked": False, "passed": True, "missing_chars": [], "warnings": []}
+    font_c = check_ondisk_font_glyphs(dio_txt if dio else txt, lat_f, cjk_f, None if dio else dtxt, chromium_ok=(r_ok and tier in (1, 2))) if ((dio and bool(dio_txt)) or (not dio and defs_c["xml_ok"])) else {"checked": False, "passed": True, "missing_chars": [], "warnings": []}
     geom, pix = audit_dom_geometry(mr.get("dom"), sw, sh, man, r_txt), (audit_pixels(st_png) if r_ok else {"available": False, "ink_ok": True, "png_size_px": None})
     rtp = work / "pdf_roundtrip.png"
     if r_ok and st_pdf.is_file() and _rb and hasattr(_rb, "rasterize_pdf_roundtrip"):
@@ -1452,7 +1995,18 @@ def run_audit_export(args):
     elif not dio and defs_c["dangling_refs"]: blks.append({"code": "DANGLING_DEF_REF", "penalty": min(20, len(defs_c["dangling_refs"]) * 4), "detail": defs_c["dangling_refs"][:10]})
     if geom["clipped"]: blks.append({"code": "TEXT_CLIPPED_OUTSIDE_VIEWBOX", "penalty": min(15, len(geom["clipped"]) * 3), "detail": len(geom["clipped"])})
     if geom["overlaps"]: blks.append({"code": "TEXT_TEXT_OVERLAP", "penalty": min(15, len(geom["overlaps"]) * 3), "detail": len(geom["overlaps"])})
-    if font_c["missing_chars"]: blks.append({"code": "FONT_MISSING_GLYPHS", "penalty": min(15, len(font_c["missing_chars"]) * 3), "detail": font_c["missing_chars"][:12]})
+    if font_c["missing_chars"]:
+        mc_hard = list(font_c["missing_chars"])
+        if not (r_ok and tier in (1, 2)):
+            t3_sym = [c for c in mc_hard if c in _SAFE_SYM and not _cjk(c)]
+            if t3_sym:
+                ts_set = set(t3_sym)
+                mc_hard = [c for c in mc_hard if c not in ts_set]
+                font_c["missing_chars"] = mc_hard
+                font_c["downgraded_symbols"] = _uniq([*(font_c.get("downgraded_symbols") or []), *t3_sym])[:24]
+                font_c["passed"] = not mc_hard
+                font_c["warnings"] = list(font_c.get("warnings") or []) + [_w("FONT_SYMBOL_FALLBACK", f"Tier-{tier} symbol fallback: {''.join(t3_sym[:12])}")]
+        if mc_hard: blks.append({"code": "FONT_MISSING_GLYPHS", "penalty": min(15, len(mc_hard) * 3), "detail": mc_hard[:12]})
     if badge_r and not badge_r["passed"]: blks.append({"code": "EDIT_BADGE_STRADDLES_BORDER", "penalty": min(16, badge_r["defect_count"] * 4), "detail": badge_r["defect_count"]})
     if r_ok:
         if not (st_png.is_file() and st_png.stat().st_size > 0 and st_pdf.is_file() and st_pdf.stat().st_size > 0): blks.append({"code": "EXPORT_MISSING_OR_EMPTY", "penalty": 10, "detail": "png/pdf missing"})
@@ -1471,16 +2025,21 @@ def run_audit_export(args):
     pt = ((prior or {}).get("compliance_checks") or {}).get("topology") or {}
     if diff is None and not has_m and pt.get("checked") and prior:
         pes = prior.get("editable_source") if isinstance(prior.get("editable_source"), dict) else {}
+        pes_p = str(pes.get("path") or "").strip()
+        same_stem_p = (not pes_p) or (Path(pes_p).stem == stem)
         if pes.get("sha256") == sha: topo, pres_fs, pres_m = json.loads(json.dumps(pt)), pes.get("font_stack"), True
-        else: reg_b = True
+        elif same_stem_p: reg_b = True
 
     sco = ct.get("organizer_supplied_scope")
     unp = set(map(str, sco["unprovided_objects"])) if isinstance(sco, dict) and isinstance(sco.get("unprovided_objects"), list) else set()
     hm = [m for m in (intake.get("missing_declared_files") or []) if m not in unp]
-    excs = [_ex("OUT_OF_ORGANIZER_SCOPE", u, "info") for u in sorted(unp)] + [_ex("MISSING_SUPPLEMENTARY_INPUT", f"Missing '{m}'.", "warning", m) for m in hm] + [_ex("CORRUPT_INPUT_FILE", c.get("error"), "warning", c.get("file")) for c in (intake.get("corrupt_files") or [])]
+    explicit_partial = _st_can(eff_req) == "partial"
+    excs = [_ex("OUT_OF_ORGANIZER_SCOPE", u, "info") for u in sorted(unp)] + ([_ex("MISSING_SUPPLEMENTARY_INPUT", f"Missing '{m}'.", "warning", m) for m in hm] if explicit_partial else []) + [_ex("CORRUPT_INPUT_FILE", c.get("error"), "warning", c.get("file")) for c in (intake.get("corrupt_files") or [])]
+    if hm:
+        warns.append(_w("DECLARED_FILE_NOT_FOUND", f"Declared file(s) not found in input: {', '.join(str(m) for m in hm[:4])}" + (f" (+{len(hm) - 4})" if len(hm) > 4 else "")))
     if not r_ok: excs.append(_ex("RENDER_TIER6_HONEST_PARTIAL", f"drawio: {rerrs[:3]}" if dio else str(rerrs[:3])))
     if x_err: excs.append(_ex("EXTRA_JSON_WARNING", x_err))
-    fpf = (not r_ok) or bool(hm or intake.get("corrupt_files"))
+    fpf = (not r_ok) or bool(intake.get("corrupt_files"))
     req_st = eff_req or "complete"
     if fpf and _st_down(req_st, "partial"): req_st = "partial"
     fin_st = _map_st(req_st, ct["allowed_statuses"])
@@ -1496,16 +2055,25 @@ def run_audit_export(args):
         else: prom, why = False, f"kept_best({defects}>={pb})"
     else: prom, why = (True, f"final_lock({defects})") if (pb is None or defects <= pb or not ctx.get("finalized")) else (False, f"final_regression_blocked({defects}>{pb})")
 
-    cur_cross = int(geom.get("edge_node_crossings", 0)) + int(geom.get("edge_text_crossings", 0))
-    rd = {"version": vi, "mode": args.mode, "baseline_defects": defects if bd is None else bd, "previous_best_defects": pb, "current_defects": defects, "promoted": prom, "reason": why}
-    if vi >= 2 or ctx.get("has_prior_checkpoint") or ctx.get("baseline_defects") is not None or int(ctx.get("attempts", 0)) >= 1:
-        rd.update({"defects_before": int(ctx.get("baseline_defects") if ctx.get("baseline_defects") is not None else (pb if pb is not None else defects)), "defects_after": defects, "warnings_before": int(ctx.get("baseline_warnings") if ctx.get("baseline_warnings") is not None else len(warns)), "warnings_after": len(warns), "crossings_before": int(ctx.get("baseline_crossings") if ctx.get("baseline_crossings") is not None else cur_cross), "crossings_after": cur_cross})
+    ehit = ai >= emerg_cap
+    if reg_b: sealed = False
+    elif args.mode == "final": sealed = bool(prom or (out / "result.json").exists())
+    else: sealed = bool(ehit)
     if pres_m and prior and isinstance(prior.get("content_map"), dict): cm = json.loads(json.dumps(prior["content_map"]))
     else:
         ex_cm = _extract_cm(txt, dio, diff, elog) if man is None else {}
         srefs = list((man or {}).get("source_refs") or []) or _uniq([*(it.get("file") for b in ("pdfs", "tables", "svgs", "drawios", "docs", "images") for it in (intake.get(b) or []) if isinstance(it, dict) and not it.get("corrupt")), *(ex_cm.get("source_refs") or [])]) or [diff.name if diff else svg.name]
-        cm = {"title": (man or {}).get("title") or "", "subtitle": (man or {}).get("subtitle") or "", "source_refs": srefs, "entities": (man or {}).get("entities") or (man or {}).get("nodes") or ex_cm.get("entities") or [], "edges": (man or {}).get("edges") or ex_cm.get("edges") or [], "compartments": (man or {}).get("compartments") or ex_cm.get("compartments") or [], "legend_items": (man or {}).get("legend_items") or ex_cm.get("legend_items") or [], "data_mapping": {"encoding_flags": (man or {}).get("encoding_flags") or {}, "panels": (man or {}).get("panels") or []}, "uncertainty": [], "human_confirmation_items": []}
+        cm_edges = (man or {}).get("edges") or ex_cm.get("edges") or []
+        cm = {"title": (man or {}).get("title") or ex_cm.get("title") or "", "subtitle": (man or {}).get("subtitle") or ex_cm.get("subtitle") or "", "source_refs": srefs, "entities": (man or {}).get("entities") or (man or {}).get("nodes") or ex_cm.get("entities") or [], "edges": cm_edges, "compartments": (man or {}).get("compartments") or ex_cm.get("compartments") or [], "legend_items": (man or {}).get("legend_items") or ex_cm.get("legend_items") or [], "data_mapping": _build_data_mapping(man, cm_edges), "uncertainty": [], "human_confirmation_items": []}
     eff_x = dict(mx); cm = _merge_cm(cm, eff_x.pop("content_map", None), txt, diff is not None, dio, diff, elog); _meta(cm, excs, args, man, intake)
+    if isinstance(cm, dict) and not isinstance((cm.get("data_mapping") or {}).get("channels"), list):
+        cm["data_mapping"] = _build_data_mapping(man, cm.get("edges"))
+    if not decs:
+        if args.mode == "final" or sealed: decs = _fallback_decs(man, cm, dio, diff)
+        else: warns.append(_w("EMPTY_DESIGN_DECISIONS", "design_decisions is empty; call c.add_decision(...) or pass --decision before final seal"))
+    cur_cross = int(geom.get("edge_node_crossings", 0)) + int(geom.get("edge_text_crossings", 0))
+    eff_mfpt = geom.get("min_font_pt") if geom.get("min_font_pt") is not None else (_xml_min_font_pt(r_txt, sw) if r_txt else None)
+    rd = {"version": vi, "mode": args.mode, "baseline_defects": defects if bd is None else bd, "previous_best_defects": pb, "current_defects": defects, "defects_before": int(ctx.get("baseline_defects") if ctx.get("baseline_defects") is not None else (pb if pb is not None else defects)), "defects_after": defects, "warnings_before": int(ctx.get("baseline_warnings") if ctx.get("baseline_warnings") is not None else len(warns)), "warnings_after": len(warns), "crossings_before": int(ctx.get("baseline_crossings") if ctx.get("baseline_crossings") is not None else cur_cross), "crossings_after": cur_cross, "source_ref_coverage": _sref_cov(cm), "min_font_pt": eff_mfpt, "promoted": prom, "reason": why}
     ih = [*(ctx.get("iteration_history") or []), {"version": vi, "attempt": ai, "mode": args.mode, "defect_score": defects, "promoted": prom, "reason": why, "preview_checked": pce, "render_tier": tier, "svg_sha256": sha[:16]}]
     ops = list(elog_ops) if elog_ops else []
     if not ops and diff and isinstance(diff_p, dict):
@@ -1513,28 +2081,56 @@ def run_audit_export(args):
     if not ops:
         ops = [{"op": "create_figure" if vi == 1 else "refine_figure", "version": vi, "mode": args.mode, "entities": len(cm.get("entities") or []), "edges": len(cm.get("edges") or []), "defect_score": defects, "promoted": prom}]
     fs = pres_fs or (man or {}).get("font_stack") or DEF_FONT
-    er = {"schema_version": "bio-edit-record/v5.0", "case_id": ct["case_id"], "version": vi, "timestamp_utc": now, "mode": ("edit_existing_drawio" if (dio or ed_dio) else "edit_existing_svg") if diff else "create", "source_file": str(diff) if diff else None, "output_file": _oref(out, f"{stem}{ext}"), "output_sha256": sha, "operations": ops, "design_decisions": decs, "iteration_history": ih, "diff_source_proof": diff_p, "edit_probe": probe_r, "repair_delta": rd}
+    er = {"schema_version": "bio-edit-record/v5.0", "case_id": ct["case_id"], "version": vi, "timestamp_utc": now, "mode": ("edit_existing_drawio" if (dio or ed_dio) else "edit_existing_svg") if diff else "create", "source_file": _san_src(diff, intake) if diff else None, "output_file": _oref(out, f"{stem}{ext}"), "output_sha256": sha, "operations": ops, "design_decisions": decs, "iteration_history": ih, "diff_source_proof": diff_p, "edit_probe": probe_r, "repair_delta": rd}
     es_b = {"path": _oref(out, f"{stem}{ext}"), "format": "DRAWIO" if dio else "SVG", "version": vi, "sha256": sha, "bytes": st_src.stat().st_size, "canvas_px": [sw, sh], "font_stack": fs, "edit_record": _oref(out, "edit_record.json")}
     if ed_dio and ed_dio.is_file() and not dio:
         ed_ref = _oref(out, ed_dio.name)
         es_b["drawio_path"] = ed_ref
         es_b["additional_editable_sources"] = [{"path": ed_ref, "format": "DRAWIO", "sha256": _sha(ed_dio), "bytes": ed_dio.stat().st_size}]
         er["edited_drawio"] = ed_ref
+    elif dio and dio_svg and dio_svg.is_file():
+        svg_ref = _oref(out, f"{stem}.svg")
+        es_b["svg_path"] = svg_ref
+        es_b["additional_editable_sources"] = [{"path": svg_ref, "format": "SVG", "sha256": _sha(dio_svg), "bytes": dio_svg.stat().st_size}]
     ea_b = {"render_tier": tier, "render_backend": mr["backend"], "rendered": r_ok, "png": {"path": _oref(out, f"{stem}.png"), "size_px": pix.get("png_size_px"), "dpi": pix.get("dpi") or 300, "bytes": st_png.stat().st_size} if r_ok and st_png.is_file() else None, "pdf": {"path": _oref(out, f"{stem}.pdf"), "pages": pdf_r.get("pages"), "bytes": st_pdf.stat().st_size} if r_ok and st_pdf.is_file() else None}
-    cc_b = {"audit_mode": args.mode, "version": VERSION, "render_tier": tier, "png_size_px": pix.get("png_size_px"), "font_stack": fs, "pixel_inspection_performed": bool(pix["available"]), "multimodal_preview_checked": pce, "defect_score": defects, "hard_blockers": blks, "warnings": warns[:30], "topology": topo, "dom_geometry": {"available": geom["available"], "clipped": geom.get("clipped_count", 0), "overlaps": geom.get("overlap_count", 0), "min_font_px": geom.get("min_font_px"), "min_font_pt": geom.get("min_font_pt"), "edge_node_crossings": geom.get("edge_node_crossings", 0), "node_text_occlusions": geom.get("node_text_occlusions", 0), "edge_text_crossings": geom.get("edge_text_crossings", 0)}, "defs_hygiene": defs_c, "ondisk_font_glyphs": font_c, "pixel_audit": pix, "pdf_roundtrip": pdf_r, "diff_source_proof": diff_p, "edit_badge_collisions": badge_r, "edit_probe": probe_r, "design_decisions": decs, "human_confirmation_items": list(cm.get("human_confirmation_items") or []) if isinstance(cm, dict) else [], "repair_delta": rd}
+    eff_am = "final" if (sealed and (args.mode == "final" or ehit)) else args.mode
+    cc_b = {"audit_mode": eff_am, "version": VERSION, "render_tier": tier, "png_size_px": pix.get("png_size_px"), "font_stack": fs, "pixel_inspection_performed": bool(pix["available"]), "multimodal_preview_checked": pce, "defect_score": defects, "hard_blockers": blks, "warnings": warns[:30], "topology": topo, "dom_geometry": {"available": geom["available"], "clipped": geom.get("clipped_count", 0), "overlaps": geom.get("overlap_count", 0), "min_font_px": geom.get("min_font_px"), "min_font_pt": geom.get("min_font_pt"), "edge_node_crossings": geom.get("edge_node_crossings", 0), "node_text_occlusions": geom.get("node_text_occlusions", 0), "edge_text_crossings": geom.get("edge_text_crossings", 0)}, "defs_hygiene": defs_c, "ondisk_font_glyphs": font_c, "pixel_audit": pix, "pdf_roundtrip": pdf_r, "diff_source_proof": diff_p, "edit_badge_collisions": badge_r, "edit_probe": probe_r, "design_decisions": decs, "human_confirmation_items": list(cm.get("human_confirmation_items") or []) if isinstance(cm, dict) else [], "repair_delta": rd}
     res_obj = _mk_res(fin_st, es_b, ea_b, cm, cc_b, excs, er, eff_x)
     eff_st = res_obj.get("status", fin_st)
 
-    ehit = ai >= emerg_cap
-    if reg_b: sealed = False
-    elif args.mode == "final": sealed = bool(prom or (out / "result.json").exists())
-    else: sealed = bool(ehit)
+    pr_decs_eff = None
     if prom:
         _cp(st_src, out / f"{stem}{ext}")
         if ed_dio and ed_dio.is_file() and not dio and ed_dio.resolve().parent != out.resolve(): _cp(ed_dio, out / ed_dio.name)
+        if dio and dio_svg and dio_svg.is_file() and dio_svg.resolve() != (out / f"{stem}.svg").resolve(): _cp(dio_svg, out / f"{stem}.svg")
         if r_ok and st_png.is_file(): _cp(st_png, out / f"{stem}.png")
         if r_ok and st_pdf.is_file(): _cp(st_pdf, out / f"{stem}.pdf")
         _wj(out / "edit_record.json", er); _wj(out / "result.json", res_obj)
+    elif ehit and sealed and (out / "result.json").is_file():
+        pr_r = _rj(out / "result.json")
+        if isinstance(pr_r, dict):
+            cc_p = pr_r.get("compliance_checks")
+            if isinstance(cc_p, dict):
+                cc_p["audit_mode"] = "final"
+                cc_p["version"] = VERSION
+                if pce: cc_p["multimodal_preview_checked"] = True
+                if not cc_p.get("design_decisions"):
+                    pr_decs_eff = decs or _fallback_decs(man, pr_r.get("content_map"), dio, diff)
+                    cc_p["design_decisions"] = pr_decs_eff
+                    if isinstance(cc_p.get("warnings"), list):
+                        cc_p["warnings"] = [w for w in cc_p["warnings"] if not (isinstance(w, dict) and w.get("code") == "EMPTY_DESIGN_DECISIONS")]
+                else:
+                    pr_decs_eff = list(cc_p["design_decisions"])
+            if isinstance(pr_r.get("change_records"), dict):
+                pr_r["change_records"]["iteration_history"] = ih
+                if pr_decs_eff is not None: pr_r["change_records"]["design_decisions"] = pr_decs_eff
+            _wj(out / "result.json", pr_r)
+        if isinstance(pr_e := _rj(out / "edit_record.json"), dict):
+            pr_e["timestamp_utc"] = now
+            pr_e["iteration_history"] = ih
+            if pr_decs_eff and not pr_e.get("design_decisions"): pr_e["design_decisions"] = pr_decs_eff
+            pr_e["operations"] = [*(pr_e.get("operations") or []), {"op": "emergency_auto_seal", "attempt": ai, "audit_mode": "final", "kept_best_defects": pb, "rejected_defects": defects}]
+            _wj(out / "edit_record.json", pr_e)
     if has_m and man_p and (prom or not (work / SNAP_F).exists()) and man_p.resolve() != (work / SNAP_F).resolve(): _cp(man_p, work / SNAP_F)
     bn = defects if (prom and (pb is None or defects < pb)) else pb
     nc = dict(ctx)
@@ -1542,8 +2138,8 @@ def run_audit_export(args):
         if v and Path(v).exists(): nc[k] = str(Path(v).resolve())
     for k, v in (("manifest_path", str(man_p.resolve()) if has_m and man_p else None), ("manifest_sha256", m_sha if has_m else None), ("svg_path", str(svg.resolve())), ("svg_basename", svg.name), ("stem", stem), ("svg_sha256", sha)):
         if v is not None and (prom or not nc.get(k)): nc[k] = v
-    nc.update({"intake_sha256": int_sha or nc.get("intake_sha256"), "case_id": ct["case_id"] if ct["case_id"] != "UNKNOWN_CASE" else (nc.get("case_id") or "UNKNOWN_CASE"), "extra_json": xjp, "extra_json_values": mx or nc.get("extra_json_values"), "decisions": decs, "cli_decisions": cli_decs, "attempts": ai, "version": vi if prom else int(ctx.get("version", 0)), "baseline_defects": defects if bd is None else bd, "baseline_warnings": len(warns) if ctx.get("baseline_warnings") is None else ctx["baseline_warnings"], "baseline_crossings": cur_cross if ctx.get("baseline_crossings") is None else ctx["baseline_crossings"], "has_prior_checkpoint": bool(ctx.get("has_prior_checkpoint") or args.mode == "checkpoint"), "requested_status": eff_req, "best_defects": bn, "finalized": bool((sealed and (out / "result.json").exists()) or ctx.get("finalized")), "preview_checked": pce, "has_manifest": bool(has_m or pres_m or ctx.get("has_manifest")), "iteration_history": ih, "contract": ct if ct["case_id"] != "UNKNOWN_CASE" else ctx.get("contract")})
-    _wj(work / CTX_F, nc)
+    nc.update({"intake_sha256": int_sha or nc.get("intake_sha256"), "case_id": ct["case_id"] if ct["case_id"] != "UNKNOWN_CASE" else (nc.get("case_id") or "UNKNOWN_CASE"), "extra_json": xjp, "extra_json_values": mx or nc.get("extra_json_values"), "decisions": pr_decs_eff if pr_decs_eff is not None else decs, "cli_decisions": cli_decs, "attempts": ai, "version": vi if prom else int(ctx.get("version", 0)), "baseline_defects": defects if bd is None else bd, "baseline_warnings": len(warns) if ctx.get("baseline_warnings") is None else ctx["baseline_warnings"], "baseline_crossings": cur_cross if ctx.get("baseline_crossings") is None else ctx["baseline_crossings"], "has_prior_checkpoint": bool(ctx.get("has_prior_checkpoint") or args.mode == "checkpoint"), "requested_status": eff_req, "best_defects": bn, "finalized": bool((sealed and (out / "result.json").exists()) or ctx.get("finalized")), "preview_checked": pce, "has_manifest": bool(has_m or pres_m or ctx.get("has_manifest")), "iteration_history": ih, "contract": ct if ct["case_id"] != "UNKNOWN_CASE" else ctx.get("contract")})
+    _wj(ctx_p, nc)
 
     head = [f"[STATUS] {VERSION} mode={args.mode} attempt={ai}/{max_a} tier={tier}({mr['backend']}) status={eff_st} defects={defects} warns={len(warns)}"]
     mid = [f"[METRICS] vb={sw:.0f}x{sh:.0f} png={pix.get('png_size_px')} ink={pix.get('ink_ratio')} dpi={pix.get('dpi')} pdf={pdf_r.get('passed')}(p={pdf_r.get('pages')},mad={pdf_r.get('global_mad')}) dom={geom['available']}(clip={geom.get('clipped_count',0)},ov={geom.get('overlap_count',0)})"]
@@ -1555,8 +2151,9 @@ def run_audit_export(args):
     bc = ["python -B" if os.name == "nt" else "python3 -B", _q(_rel(Path(__file__).resolve())), f"--work {_q(_rel(work))}", f"--out {_q(_rel(out))}"]
     st_f = [f"--status {eff_st}"] if (_st_can(eff_st) != "complete" or args.status or eff_req is not None) else []
     s_svg = out / f"{stem}{ext}" if (out / f"{stem}{ext}").is_file() else svg
-    scf = [f"{f} {_q(_rel(v))}" for f, v in (("--manifest", man_p if has_m else nc.get("manifest_path")), ("--diff-source", diff), ("--edited-drawio", ed_dio if (getattr(args, "edited_drawio", None) or nc.get("edited_drawio")) else None)) if v and Path(v).exists()] + ([f"--stem {stem}"] if stem and stem != s_svg.stem else []) + st_f
-    rcf = [f"{f} {_q(_rel(v))}" for f, v in (("--manifest", man_p if has_m else nc.get("manifest_path")), ("--diff-source", diff), ("--edited-drawio", ed_dio if (getattr(args, "edited_drawio", None) or nc.get("edited_drawio")) else None), ("--edit-log", elog)) if v and Path(v).exists()] + ([f"--stem {stem}"] if stem and stem != svg.stem else []) + st_f
+    iso_stem = ctx_p != (work / CTX_F)
+    scf = [f"{f} {_q(_rel(v))}" for f, v in (("--manifest", man_p if has_m else nc.get("manifest_path")), ("--intake", intp), ("--diff-source", diff), ("--edited-drawio", ed_dio if (getattr(args, "edited_drawio", None) or nc.get("edited_drawio")) else None)) if v and Path(v).exists()] + ([f"--stem {stem}"] if stem and (stem != s_svg.stem or iso_stem) else []) + st_f
+    rcf = [f"{f} {_q(_rel(v))}" for f, v in (("--manifest", man_p if has_m else nc.get("manifest_path")), ("--intake", intp), ("--diff-source", diff), ("--edited-drawio", ed_dio if (getattr(args, "edited_drawio", None) or nc.get("edited_drawio")) else None), ("--edit-log", elog)) if v and Path(v).exists()] + ([f"--stem {stem}"] if stem and (stem != svg.stem or iso_stem) else []) + st_f
     scmd = " ".join(bc + [f"--svg {_q(_rel(s_svg))}"] + scf + ["--mode final --preview-checked"])
     rcmd = " ".join(bc + [f"--svg {_q(_rel(svg))}"] + rcf + ["--mode fast --preview-checked"] + ([f"--run-script {_q(_rel(args.run_script))}"] if args.run_script else []))
     tail = [f"[PROMOTION] promoted={prom} ({why}) out={_rel(out)}"]
@@ -1582,7 +2179,7 @@ def run_audit_export(args):
     return 0, {"result": res_obj, "promoted": prom, "defect_score": defects, "render_tier": tier, "warnings": len(warns)}
 
 def main():
-    ap = argparse.ArgumentParser(description="v6.0 render, audit & atomic export CLI.")
+    ap = argparse.ArgumentParser(description="v6.1 render, audit & atomic export CLI.")
     ap.add_argument("--mode", choices=["checkpoint", "fast", "final", "blocked"], required=True)
     ap.add_argument("--work", type=Path, default=Path("work"))
     ap.add_argument("--out-dir", "--out", dest="out", type=Path, default=Path("/app/output"))

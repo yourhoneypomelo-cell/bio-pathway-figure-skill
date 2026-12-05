@@ -21,7 +21,7 @@
 },
 "nodes":{
 "protein":{"fill":"#DCEBFA","stroke":"#1D4ED8","shape":"rect","en":"Protein","zh":"蛋白"},
-"receptor":{"fill":"#C7DDF7","stroke":"#1E40AF","shape":"rect","en":"Receptor","zh":"受体"},
+"receptor":{"fill":"#C7DDF7","stroke":"#1E3A8A","shape":"rect","en":"Receptor","zh":"受体"},
 "kinase":{"fill":"#CFFAFE","stroke":"#0E7490","shape":"rect","en":"Kinase","zh":"激酶"},
 "enzyme":{"fill":"#DCFCE7","stroke":"#15803D","shape":"rect","en":"Enzyme","zh":"酶"},
 "phosphatase":{"fill":"#FCE7F3","stroke":"#BE185D","shape":"rect","en":"Phosphatase","zh":"磷酸酶"},

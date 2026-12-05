@@ -32,8 +32,9 @@ s.querySelectorAll('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!vis(sh)|
   const tg=sh.tagName.toLowerCase(),cs=getComputedStyle(sh),fl=(cs.fill||'').toLowerCase(),sk=(cs.stroke||'').toLowerCase();
   const fa=(fl.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/)||[])[1];
   if(parseFloat(cs.fillOpacity||'1')*parseFloat(cs.opacity||'1')*(fa!==undefined?parseFloat(fa):1)<=0.15&&!fld(sk))return;
-  shapeBoxes.push({tag:tg,id:sh.id||'',rect:ro(r),fill:fl,stroke:sk});
-  if(tg!=='path'&&fld(fl)&&r.width>=12&&r.height>=12&&r.width*r.height/vA<=.18)nodeBoxes.push({id:sh.id||'',tag:tg,x:r.left,y:r.top,w:r.width,h:r.height});});
+  const sid=sh.id||(sh.closest('g[id]:not([id^="layer-"])')||{}).id||'';
+  shapeBoxes.push({tag:tg,id:sid,rect:ro(r),fill:fl,stroke:sk});
+  if(tg!=='path'&&fld(fl)&&r.width>=12&&r.height>=12&&r.width*r.height/vA<=.18)nodeBoxes.push({id:sid,tag:tg,x:r.left,y:r.top,w:r.width,h:r.height});});
 s.querySelectorAll('path,line,polyline').forEach(ed=>{if(!vis(ed)||bad(ed))return;
   const cs=getComputedStyle(ed),me=ed.getAttribute('marker-end')||cs.markerEnd||'',ms=ed.getAttribute('marker-start')||cs.markerStart||'';
   if(fld((cs.fill||'').toLowerCase())||(ed.tagName.toLowerCase()==='path'&&/[zZ]\s*$/.test((ed.getAttribute('d')||'').trim())))return;
@@ -154,7 +155,7 @@ def _t1_pw(jobs, to):
     from playwright.sync_api import sync_playwright
     la = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--font-render-hinting=none"]
     tms, out = int(max(5.0, to) * 1000), {}
-    ltms = tms
+    ltms = min(35000, tms)
     with _tmp("bpw_") as td, sync_playwright() as pw:
         try: br = pw.chromium.launch(headless=True, args=la, timeout=ltms)
         except Exception:
@@ -353,8 +354,8 @@ def _df(v, d=0.0):
   try: x = float(v); return x if math.isfinite(x) else d
   except Exception: return d
 def _dcol(v, d):
-  s = (v or "").strip()
-  return "none" if not s or s.lower() == "none" else (d if s.lower() == "default" else (f"#{s}" if re.fullmatch(r"[0-9A-Fa-f]{6}", s) else s))
+  s = (v or "").strip(); sl = s.lower()
+  return "none" if sl in ("none", "transparent") else (d if not s or sl == "default" else (f"#{s}" if re.fullmatch(r"[0-9A-Fa-f]{6}", s) else s))
 def _dpoly(k, x, y, w, h):
   if k == "rhombus": return [(x+w/2,y),(x+w,y+h/2),(x+w/2,y+h),(x,y+h/2)]
   if k == "hexagon": dx = min(w*.16, h*.45); return [(x+dx,y),(x+w-dx,y),(x+w,y+h/2),(x+w-dx,y+h),(x+dx,y+h),(x,y+h/2)]

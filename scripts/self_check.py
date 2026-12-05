@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Self-contained synthetic 6-scenario verifier for bio-pathway-figure v6.0."""
-import json, subprocess, sys, tempfile
+"""Self-contained synthetic 6-scenario verifier for bio-pathway-figure v6.1."""
+import json, re, subprocess, sys, tempfile
 from pathlib import Path
 sys.dont_write_bytecode = True
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SKILL_ROOT = SCRIPT_DIR.parent
 sys.path.insert(0, str(SCRIPT_DIR))
-import bio_canvas as bc, _svg_edit as se
+import bio_canvas as bc, intake, _svg_edit as se
 
 _RJ = lambda p: json.loads(Path(p).read_text("utf-8"))
 _WJ = lambda p, o: (p.parent.mkdir(parents=True, exist_ok=True), p.write_text(json.dumps(o, indent=2) + "\n", "utf-8", newline="\n"))
@@ -26,12 +26,21 @@ def _s1_create_quant(tmp):
   c.add_compartment("ex", "Extracellular", 36, 80, 180, 420, kind="extracellular")
   c.add_membrane("pm", 232, 80, 232, 500, label="Membrane")
   c.add_compartment("cy", "Cytosol", 248, 80, 620, 420, kind="cytosol")
-  c.add_receptor("s1", "Sensor-S1", 232, 220, orientation="v", archetype="dimer", source_ref="p1 Fig1")
+  c.add_receptor("s1", "Sensor-S1", 232, 220, orientation="auto", archetype="dimer", source_ref="p1 Fig1")
   c.add_nodes([("lx", "Ligand-X", 126, 220, {"kind": "cytokine"}), ("k1", "Kinase-K1", 430, 190, {"kind": "kinase", "log2fc": 2.20, "ptm": "P", "source_ref": "quant.csv"}), ("t1", "Target-T1", 700, 190, {"kind": "protein", "log2fc": -1.90, "conflict": True, "source_ref": "quant.csv"}), ("m1", "Substrate-M1", 430, 380, {"kind": "metabolite"}), ("m2", "Product-M2", 700, 380, {"kind": "metabolite", "is_na": True, "source_ref": "quant.csv"})])
   c.add_edges([("lx", "s1", "binding"), ("s1", "k1", "activation", {"ptm": "P"}), ("k1", "t1", "inhibition"), ("m1", "m2", "conversion")])
+  c.add_cell("cell1", "Effector Cell", 260, 524, 340, 160, kind="t_cell", source_ref="p1 Fig1")
+  c.add_receptor("s2", "Check-R2", 260, 610, orientation="auto", archetype="single_pass", source_ref="p1 Fig1")
+  c.add_receptor("ab1", "mAb-A1", 104, 610, w=82, h=42, archetype="antibody_y", source_ref="p1 Fig1")
+  c.add_edge("ab1", "s2", polarity="inhibition", source_ref="p1 Fig1")
+  c.add_decision("Synthetic cascade with auto-oriented cell receptor and extracellular antibody.")
   c.add_diverging_bar_panel(900, 80, 464, 300, [{"label": "Kinase-K1", "value": 2.20}, {"label": "Target-T1", "value": -1.90}, {"label": "Product-M2", "is_na": True}], "Synthetic Panel", metric_label="log2FC", vlim=3.0, letter="B", source_ref="quant.csv")
   c.add_conflict_callout(900, 396, 464, ["Target-T1 discordance: table -1.90 vs note +1.40"], title="Notes & Data Conflicts")
   c.add_auto_legend(x=36, y=None, w=1328); c.save(wk / "fig.svg", wk / "manifest.json")
+  svg_txt = (wk / "fig.svg").read_text("utf-8")
+  assert re.search(r'id="s2"[^>]*><g transform="rotate\(-90\b', svg_txt), "vertical add_cell receptor not auto-oriented"
+  ab_e = next(e for e in _RJ(wk / "manifest.json")["entities"] if e["id"] == "ab1")
+  assert ab_e["kind"] == "drug" and ab_e["compartment"] == "extracellular", ab_e
   _run("audit_export.py", ["--mode", "checkpoint", "--svg", wk / "fig.svg", "--manifest", wk / "manifest.json", "--intake", wk / "intake_summary.json", "--work", wk, "--out-dir", out])
   _run("audit_export.py", ["--mode", "final", "--svg", out / "fig.svg", "--manifest", wk / "manifest.json", "--intake", wk / "intake_summary.json", "--work", wk, "--out-dir", out, "--preview-checked"])
   res = _RJ(out / "result.json"); cc, cm = res["compliance_checks"], res["content_map"]
@@ -81,6 +90,23 @@ def _s6_hygiene():
   qi = ls.index("## Inline API Quick-Card")
   assert len(raw) <= 7680 and b"\r" not in raw and desc.isascii() and len(desc) <= 460 and len(ls) - qi <= 42
   assert not any(bad in txt for bad in ("paint" + "-order", "<" + "filter", "&#" + "8203;"))
+  for rel, cap in (("references/layout_recipes.md", 7200), ("examples/create_and_quant_example.md", 6800)):
+    rb = (SKILL_ROOT / rel).read_bytes()
+    assert len(rb) <= cap and b"\r" not in rb, f"{rel} size={len(rb)}>{cap} or CRLF"
+  prose = "Actual source plus artifacts/workorder.json and data when relevant; omit unrelated tables."
+  assert intake._fvals(prose) == [] and intake._fvals([prose, "data/quant.csv"]) == ["data/quant.csv"], "intake._fvals prose leak"
+  assert intake._fvals("data/*.csv") == [] and intake._fvals("See paper.pdf") == [], "intake._fvals glob/prose leak"
+  tsvg = bc.Canvas(640, 200, title="IC50 10 uM", subtitle="P_tet vs P_value Prot_R100A").to_svg()
+  assert ">50</tspan>" in tsvg and ">tet</tspan>" in tsvg and any(m in tsvg for m in ("10 \u00b5M", "10 \u03bcM")), "typography render missing"
+  assert "P_tet" not in tsvg and "10 uM" not in tsvg and "P_value" in tsvg and "Prot_R100A" in tsvg, "typography guard failed"
+  sc = bc.Canvas(640, 260, title="Legend Channels")
+  sc.add_node("n1", "Kinase-A", 200, 120, significance="*", size_scale=1.15, source_ref="quant.csv")
+  sc.add_auto_legend()
+  lsvg, lman = sc.to_svg(), sc.to_manifest()
+  leg = lsvg.split('<g id="auto-legend">', 1)[1].split("</g>", 1)[0]
+  assert "p&lt;0.05" in leg and "Node size" in leg, "significance/size_scale legend entries missing"
+  ef, lch = lman["encoding_flags"], lman.get("legend_channels") or []
+  assert ef.get("significance") is True and ef.get("size_scale") is True and {"significance", "size_scale"} <= set(lch), (ef, lch)
 
 def main():
   results, failed = [], 0
