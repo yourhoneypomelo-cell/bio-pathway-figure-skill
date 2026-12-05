@@ -1,68 +1,65 @@
-# Synthetic Example 2: Surgical Third-Party SVG Edit & Honest Partial/Blocked Handling
+# Synthetic Example: Edit, Partial & Blocked
 
-> **[SYNTHETIC EXAMPLE — ILLUSTRATIVE ONLY]**
-> Uses purely synthetic toy inputs (`SYN-EDIT-DEMO` and `SYN-BLOCKED-DEMO`) solely to demonstrate surgical SVG editing (`--diff-source`) and honest `partial`/`blocked` status reporting. NOT a formal competition benchmark output.
+> **Synthetic minimal examples** using abstract IDs (`Kinase-K`, `Substrate-S`, `Gene-G`).
 
-## Part A: Source-Preserving Surgical SVG Edit (`SYN-EDIT-DEMO`)
+## A. Surgical Source-Preserving Edit (`complete`)
 
-### 1. Intake Detects Edit Mode & Broken Reference
-```text
-python -B /skills/weekly-skill/scripts/intake.py /input /app/work
-# Output notes: MODE=EDIT_EXISTING_SVG, has_comments=True, has_cdata_style=True, broken_refs=[{'element_id':'e_legacy','missing_ref':'missing-arr'}]
-```
+Never redraw an existing diagram from scratch. Patch only requested targets via `_svg_edit` so untouched IDs, comments, CDATA CSS, namespaces, and transforms stay intact:
 
-### 2. Compact Surgical Edit Script (`/app/work/apply_edit.py`)
 ```python
 import sys
 sys.path.insert(0, "/skills/weekly-skill/scripts")
-import bio_canvas as bc
+import _svg_edit as se
 
-doc = bc.load_svg("/input/legacy_diagram.svg")
-bc.edit_text(doc, "lbl-node-1", "RenamedProtein (Alias)", preserve_tspans=True)
-bc.ensure_marker(doc, "missing-arr", kind="activation", color="#334155")
-bc.set_edge_polarity(doc, "edge-k-to-t", marker_end_id="tbar-inh", stroke="#B91C1C", auto_create_kind="inhibition")
-bc.add_badge_near(doc, "edge-k-to-t", "P (Thr308)", dx=44, dy=0)
-bc.save_svg(doc, "/app/work/cand_v1/legacy_edited.svg", edit_log_path="/app/work/cand_v1/edit_log.json")
+orig = "/input/existing.svg"
+tree, root = se.load_svg(orig)
+se.set_text(se.find_by_id(root, "lbl-beta"), "Kinase-K (rev)")
+edge = se.find_by_id(root, "edge-k-s")
+se.set_edge_marker(root, edge, marker_end="tbar-inh", stroke="#B91C1C")
+se.add_ptm_badge(root, edge.getparent(), "ptm-s42", "P (Ser42)", 260, 310, avoid_borders=[180, 420])
+se.save_svg_and_diff(tree, orig, "work/edited.svg", "work/edit_record.json", ["Renamed lbl-beta; T-bar + Ser42"])
 ```
 
-### 3. Dual-Proof Audit & Atomic Export (`--diff-source`)
-```text
-python -B /app/work/apply_edit.py
-python -B /skills/weekly-skill/scripts/audit_export.py --mode final --work /app/work --out /app/output \
-  --svg /app/work/cand_v1/legacy_edited.svg --diff-source /input/legacy_diagram.svg --edit-log /app/work/cand_v1/edit_log.json
-# Verifies: untouched XML fingerprint conservation + dual getBoundingClientRect() outside_changed_pixel_ratio <= 0.001
-# Untouched legacy <filter> in <defs> is preserved as info (never deadlocks Edit Mode).
+Run checkpoint with `--diff-source /input/existing.svg`:
+
+```bash
+python -B /skills/weekly-skill/scripts/audit_export.py --mode checkpoint --run-script work/apply_edit.py \
+  --svg work/edited.svg --diff-source /input/existing.svg --intake work/intake_summary.json --out-dir /app/output
 ```
 
----
+## B. Honest `partial` (Conflict + Missing Supplement)
 
-## Part B: Honest `partial` (Missing Supplementary Data) vs `blocked` (Corrupt Primary Input)
+If draft prose states `Gene-G` is `+2.2`, `quant.csv` reports `-1.80`, and `ptm_supp.xlsx` is missing:
 
-### Case B1 — Missing Supplementary Table (`MODE=PARTIAL_CREATE`)
-When primary text exists but a requested supplementary table is absent or narrative contradicts CSV values:
-```text
-python -B /skills/weekly-skill/scripts/audit_export.py --mode final --work /app/work --out /app/output \
-  --svg /app/work/cand_v1/pathway.svg --status partial \
-  --exception "Missing supplementary file supp_phospho.xlsx; phosphorylation stoichiometry omitted." \
-  --exception "Narrative states GeneX up (+2.5) while quant.csv reports log2FC=-1.8."
+1. Color `Gene-G` from `quant.csv` (`-1.80`), set `conflict=True`, and place an on-canvas callout:
+
+```python
+c.add_conflict_callout(
+    40, 720, 540,
+    ["Gene-G conflict: CSV -1.80 vs text +2.2 (mapped CSV).", "Missing ptm_supp.xlsx; PTM intensities omitted."],
+)
 ```
 
-### Case B2 — Corrupt/Unreadable Primary Sources (`MODE=BLOCKED`)
-When `intake.py` reports `MODE=BLOCKED` (e.g., truncated PDF + absent data table), execute ONLY the blocked fast-path (zero fabricated SVGs, <= 3 calls):
-```text
-python -B /skills/weekly-skill/scripts/audit_export.py --mode blocked --work /app/work --out /app/output
-```
-Illustrative `result.json`:
+2. Pass `--extra-json work/extra.json`:
+
 ```json
 {
-  "case_id": "SYN-BLOCKED-DEMO",
-  "status": "blocked",
-  "editable_source": null,
-  "export_artifact": null,
-  "content_map": {},
-  "compliance_checks": { "mode": "blocked", "honesty_guard": "zero_fabricated_svg_or_biology" },
+  "status": "partial",
   "exceptions": [
-    { "severity": "fatal", "code": "CORRUPT_PRIMARY_SOURCE", "file": "broken.pdf", "detail": "Truncated header" }
+    "Missing requested table: ptm_supp.xlsx absent from /input/.",
+    "Conflict on Gene-G: quant.csv log2FC=-1.80 vs draft text +2.2; primary CSV plotted."
   ]
 }
 ```
+
+## C. Honest `blocked` (Corrupt / Missing Primary Inputs)
+
+When the primary PDF is truncated/unreadable and no valid source data exist:
+
+```bash
+python -B /skills/weekly-skill/scripts/audit_export.py --mode blocked \
+  --intake work/intake_summary.json --out-dir /app/output \
+  --decision "Stopped without fabricating a figure due to unreadable primary sources."
+```
+
+Emits `"status": "blocked"` with exact file-level diagnostics in `result.json` `exceptions` and zero fabricated diagram artifacts.

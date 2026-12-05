@@ -1,70 +1,74 @@
-# Synthetic Example 1: Quantitative Mechanism + Right Barh Panel
+# Synthetic Example: Create & Quantitative Mapping
 
-> **[SYNTHETIC EXAMPLE — ILLUSTRATIVE ONLY]**
-> This walkthrough uses a purely synthetic toy signaling pathway (`SYN-QUANT-DEMO`) solely to demonstrate CLI usage, `bc.AutoPathway` zero-pixel API calls, native `right_barh_panel(...)`, and output contract shape. It is NOT a formal competition benchmark output.
+> **Synthetic minimal walkthrough** (`Ligand-A`, `Receptor-R`, `Kinase-K`, `Substrate-S`, `Product-P`, `Gene-G`).
 
-## 1. Synthetic Input (`case.json` + `toy_quant.csv`)
-- `case.json`: `{"case_id": "SYN-QUANT-DEMO", "output_contract": ["case_id","status","editable_source","export_artifact","content_map","compliance_checks","exceptions"]}`
-- `toy_quant.csv`: `KinaseA (+2.40)`, `FactorB (-1.90)`, `EnzC (NA)`; enrichment summary `Pathway Alpha (+2.40 ± 0.18)`, `Pathway Beta (-1.90 ± 0.15)`.
-- Mechanism: `KinaseA` inhibits `FactorB` via phosphorylation (`Ser12-P`); `FactorB` has an unresolved association (`unspecified`) with `EnzC`.
+## 1. Mock Input (`/input/quant.csv`)
 
-## 2. Step 1 — Intake (Call 1)
-```text
-python -B /skills/weekly-skill/scripts/intake.py /input /app/work
+```csv
+entity,log2FC,compartment
+Receptor-R,1.35,Plasma Membrane
+Kinase-K,2.40,Cytosol
+Enzyme-E,-1.65,Cytosol
+Gene-G,2.80,Nucleus
+Regulator-N,NA,Cytosol
 ```
 
-## 3. Step 3 — Compact Zero-Pixel Builder Script (`/app/work/build_figure.py`)
+## 2. Intake
+
+```bash
+python -B /skills/weekly-skill/scripts/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
+```
+
+Read `work/intake_summary.json`, `/input/case.json`, `/input/task.md`, and `/input/artifacts/figure-workorder.json`.
+
+## 3. Compact Builder (`work/build_figure.py`)
+
 ```python
-import sys
+import csv, sys
 sys.path.insert(0, "/skills/weekly-skill/scripts")
 import bio_canvas as bc
 
-p = bc.AutoPathway(
-    title="KinaseA-FactorB Inhibitory Phosphorylation Signaling",
-    subtitle="Differential protein abundance and pathway enrichment in treated versus control cells",
-    case_id="SYN-QUANT-DEMO",
-    source_refs=["toy_quant.csv"],
-    quant_vlim=3.0,
-    layout="vertical_cascade",
-)
-p.band("cyto", "Cytosol", kind="cytosol")
-p.node("kina", "KinaseA", in_="cyto", kind="kinase", log2fc=2.40, source_ref="toy_quant.csv:row1")
-p.node("facb", "FactorB", in_="cyto", kind="protein", log2fc=-1.90, source_ref="toy_quant.csv:row2")
-p.node("enzc", "EnzC", in_="cyto", kind="protein", is_na=True, source_ref="toy_quant.csv:row3")
+q = {}
+with open("/input/quant.csv", encoding="utf-8") as fh:
+    for r in csv.DictReader(fh):
+        v = r["log2FC"].strip()
+        q[r["entity"]] = None if v.upper() == "NA" else float(v)
 
-p.edge("kina", "facb", polarity="inhibition", ptm="Ser12-P", directness="direct", source_ref="synthetic")
-p.edge("facb", "enzc", polarity="unspecified", directness="indirect", source_ref="synthetic")
+c = bc.Canvas(width=1200, height=740, title="Synthetic Receptor-Kinase Pathway", quant_vlim=3.0)
+c.add_compartment("ex", "Extracellular", 40, 80, 1120, 88, kind="extracellular")
+c.add_membrane("pm", 40, 180, 1160, 180, label="Plasma Membrane")
+c.add_compartment("cy", "Cytosol", 40, 198, 1120, 298, kind="cytosol")
+c.add_compartment("nu", "Nucleus", 40, 510, 1120, 128, kind="nucleus", dashed=True)
 
-# Panel B: Native horizontal bar panel (zero matplotlib collapse or text collision)
-p.right_barh_panel(
-    "b",
-    labels=["Pathway Alpha", "Pathway Beta"],
-    values=[2.40, -1.90],
-    errors=[0.18, 0.15],
-    title="Panel B: Pathway Enrichment",
-    xlabel="NES ± SEM",
-    source_ref="toy_quant.csv",
-)
-# Typography note only -- arrow, T-bar, and NA hatch swatches auto-generate in legend
-p.extra_legend("#475569", "Italic = gene; Upright = protein")
-p.save("/app/work/cand_v1/syn_quant.svg", "/app/work/cand_v1/content_manifest.json")
+c.add_node("la", "Ligand-A", 260, 124, kind="cytokine", compartment="ex")
+c.add_receptor("rr", "Receptor-R", 260, 180, archetype="dimer", log2fc=q["Receptor-R"])
+c.add_node("kk", "Kinase-K", 260, 315, kind="kinase", log2fc=q["Kinase-K"], ptm="P", sublabel="Ser110-P")
+c.add_node("rn", "Regulator-N", 495, 315, kind="protein", is_na=True, sublabel="NA")
+c.add_node("ss", "Substrate-S", 820, 280, kind="metabolite")
+c.add_node("pp", "Product-P", 820, 435, kind="metabolite")
+c.add_node("ee", "Enzyme-E", 660, 358, kind="enzyme", log2fc=q["Enzyme-E"])
+c.add_dna_tss("gg", "GENE-G", 260, 574, motif="Box-1", log2fc=q["Gene-G"], species="human")
+
+c.add_edge("la", "rr", polarity="binding")
+c.add_edge("rr", "kk", polarity="activation", ptm="P")
+c.add_edge("rn", "kk", polarity="unspecified", directness="hypothetical")
+c.add_edge("kk", "gg", polarity="activation", directness="indirect")
+eid, _ = c.add_edge("ss", "pp", polarity="conversion")
+c.add_catalysis_to_edge("ee", eid)
+c.add_cofactor_arc(eid, "Cofactor-Red", "Cofactor-Ox", side="right")
+c.add_edge("kk", "ee", polarity="inhibition", ptm="P")
+c.add_auto_legend(x=40, y=656, w=1120)
+c.save("work/fig.svg", manifest_path="work/manifest.json")
 ```
 
-## 4. Step 4 — Chained Build, Audit & Auto-Seal
-```text
-python -B /skills/weekly-skill/scripts/audit_export.py --run-script /app/work/build_figure.py --mode checkpoint --work /app/work --out /app/output --svg /app/work/cand_v1/syn_quant.svg --preview
-```
-When `defects=0`, `audit_export.py` auto-seals all 5 deliverables and prints `[FINAL_LOCKED_STOP_NOW]` (no separate `--mode final` needed).
+## 4. Checkpoint, Visual Inspect & Seal
 
-## 5. Illustrative Output (`result.json` — Exact 7 Root Keys)
-```json
-{
-  "case_id": "SYN-QUANT-DEMO",
-  "status": "complete",
-  "editable_source": { "path": "output/syn_quant.svg", "format": "SVG", "version": 2, "edit_record": "output/edit_record.json" },
-  "export_artifact": { "render_tier": 1, "rendered": true, "png": { "path": "output/syn_quant.png", "dpi": 300 }, "pdf": { "path": "output/syn_quant.pdf", "pages": 1 } },
-  "content_map": { "source_refs": ["toy_quant.csv"], "entities": ["..."], "edges": ["..."], "data_mapping": {} },
-  "compliance_checks": { "dom_geometry": { "overlaps": 0 }, "pdf_roundtrip": { "passed": true }, "edit_probe": { "passed": true } },
-  "exceptions": []
-}
+```bash
+python -B /skills/weekly-skill/scripts/audit_export.py --mode checkpoint --run-script work/build_figure.py \
+  --svg work/fig.svg --manifest work/manifest.json --intake work/intake_summary.json --out-dir /app/output
+# Inspect work/preview_inspect.png (confirm zero overlaps & NA hatch on Regulator-N), then seal:
+python -B /skills/weekly-skill/scripts/audit_export.py --mode final --svg work/fig.svg \
+  --manifest work/manifest.json --intake work/intake_summary.json --out-dir /app/output --preview-checked
 ```
+
+`/app/output/result.json` reports `"status": "complete"` and `"exceptions": []`.

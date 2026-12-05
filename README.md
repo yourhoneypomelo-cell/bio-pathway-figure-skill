@@ -1,63 +1,98 @@
-# Bio-Pathway Figure Skill (`bio-pathway-figure`, v2.0)
+# Bio-Pathway Figure Skill (`v5.0`)
 
-Clean-room, modular Harbor Skill for generating and surgically editing publication-grade **biological mechanism and signaling pathway diagrams** (`biological_mechanism_pathway`) with full source provenance, automated geometric/pixel/PDF auditing, and honest failure reporting.
+A reusable agent skill for constructing and surgically editing publication-grade biological pathway diagrams, quantitative composites, and editable vector outputs from papers, tables, third-party SVGs, and `.drawio` XML files.
 
-## 1. Purpose, Scope & Negative Triggers
-- **In Scope**:
-  - Creating layered, editable vector SVG biological mechanism and pathway diagrams from primary papers (PDFs including embedded schematics and scanned pages), quantitative tables (`.csv`, `.tsv`, `.xlsx`), or structured notes (`.md`, `.docx`, `.pptx`, `.drawio`).
-  - Combining mechanistic pathways with editable quantitative sub-panels (e.g., `log2FC` diverging `RdBu_r` + `NA` hatching, CSS-scoped `matplotlib` `svg.fonttype='none'` embedded panels).
-  - Source-preserving surgical edits on dirty third-party SVGs (preserving XML comments, CDATA `<style>`, `xmlns:inkscape`/`xlink`, affine `matrix(...)` transforms, and untouched elements).
-  - Exporting 300 DPI PNG + single-page vector PDF + pixel inspection + `/app/output/edit_record.json` + zero-extra-root-key `/app/output/result.json`.
-- **Negative Triggers (Out of Scope)**:
-  - Does NOT perform statistical hypothesis testing, differential expression reanalysis, experimental protocol design, or journal manuscript typesetting.
-  - Never fabricates missing biological mechanisms or quantitative data when primary inputs are unreadable or missing.
+## Purpose
 
-## 2. Environment Dependencies & 5-Tier Degradation Matrix
-- **Core Runtime**: Python 3.10+ standard library (`python -B`, UTF-8, offline — zero network calls).
-- **Optional Acceleration Packages** (pure-stdlib fallbacks included for `.xlsx`, `.docx`, `.pptx`, `.drawio`, YAML, PNG headers): `lxml`, `PyMuPDF` (`fitz`), `Pillow`, `numpy`, `openpyxl`, `matplotlib`, `tesseract`.
-- **True 5-Tier SVG -> PNG/PDF Rendering Chain** (35s process-group hard timeout; never fakes PDF via broken raster/reportlab hacks):
-  1. **Tier 1**: Playwright Chromium (single-browser multi-page reuse, `--no-sandbox`, `@page` CSS, 300 DPI `pHYs`, full DOM CTM geometry audit).
-  2. **Tier 2**: System Chromium / Chrome / Edge CLI.
-  3. **Tier 3**: Inkscape CLI (`--export-type=png/pdf`).
-  4. **Tier 4**: `rsvg-convert`.
-  5. **Tier 5**: `cairosvg`.
-  6. **Tier 6 (Honest Partial)**: Preserves valid editable SVG, reports `status: "partial"` with exact backend diagnostics, and refuses to fabricate broken PNG/PDF.
+- **Source-grounded honesty:** Every entity, PTM, compartment, polarity, and value comes from `/input/`. Contradictions and missing auxiliary tables are disclosed on canvas and in `exceptions`; corrupt or absent primary inputs exit cleanly as `blocked`.
+- **Compact Python layouts:** Short builder scripts (~80-160 lines) compose compartments, bilayers, cells, organelles, metabolic rings, domain bars, timelines, and embedded `matplotlib` plots without fragile raw SVG XML strings.
+- **Orthogonal visual grammar:** Polarity, directness, and PTM/LOF overlays occupy separate channels; enzymes catalyze substrate-to-product conversion midpoints, and cofactors couple via tangent arcs.
+- **Source-preserving edits:** Existing `.svg` and `.drawio` diagrams are patched in place, keeping untouched IDs, coordinates, XML comments, namespaces, CDATA CSS, transforms, and styles intact.
 
-## 3. Architecture Overview (3 Entrypoints, Decoupled Context vs Backend)
-- **Ultra-Lean LLM Context**: `SKILL.md` (`<= 7.5 KB`) embeds a `<= 42`-line API Quick-Card and strict `<= 2,500`-char Text-First stdout caps so Agents never open backend source code or exhaust the 16,384-token response cap.
-- **Modular Offline Toolkit**:
-  - `scripts/intake.py`: Multi-format triage, 7-mount `resources.yaml` scanner, multi-PDF smart page rendering (including high-text figure pages & 0-char scans with lazy `tesseract` OCR), table profiling, dirty-SVG broken-ref detection, Latin-First/CJK font & renderer probes.
-  - `scripts/bio_canvas.py` + `scripts/_svg_edit.py` + `references/palettes_and_motifs.json`: Single-Source-of-Truth `Canvas.save(svg, manifest)`, 9 biological primitives, 3-axis orthogonal edges, opt-in micro-layout (`grid_pos`, `distribute_row`, `auto_wrap_box`, obstacle-avoiding `add_edge`), CSS-scoped `embed_matplotlib_panel`, and `lxml`-first surgical SVG edit helpers.
-  - `scripts/audit_export.py` + `scripts/_render_backends.py` + `scripts/_audit_checks.py`: Unified `--mode checkpoint|fast|final|blocked` CLI with atomic non-regressing promotion, 2D SAT OBB overlap/crossing checks, legend-mask-subtracted color checks, on-disk font glyph + PDF roundtrip MAD parity, dual-render `getBoundingClientRect()` `--diff-source` proof, and equal-length `edit_probe`.
+## Architecture
 
-## 4. Quickstart CLI Invocation
 ```text
-# 1. One-shot intake (echoes SKILL_DIR & PYTHON_EXE)
-python -B <SKILL_DIR>/scripts/intake.py /input /app/work
-
-# 2a. Blocked fast-path (when primary inputs are corrupt/missing)
-python -B <SKILL_DIR>/scripts/audit_export.py --mode blocked --work /app/work --out /app/output
-
-# 2b. Create / Edit -> Early checkpoint (Call <= 8) -> Fast repair -> Final lock
-python -B /app/work/build_figure.py
-python -B <SKILL_DIR>/scripts/audit_export.py --mode checkpoint --work /app/work --out /app/output --svg /app/work/cand_v1/figure.svg --preview
-python -B <SKILL_DIR>/scripts/audit_export.py --mode final --work /app/work --out /app/output --svg /app/work/cand_v2/figure.svg
+bio-pathway-figure/
+├── SKILL.md                           # Agent workflow & inline v5.0 API quick-card
+├── README.md                          # Overview, setup, CLI reference & contract
+├── GITHUB_URL.txt                     # Canonical repository URL
+├── scripts/
+│   ├── intake.py                      # PDF (text/pages/OCR), CSV/XLSX, DOCX/PPTX, SVG, draw.io
+│   ├── bio_canvas.py                  # Explicit 2D biological SVG canvas & primitives
+│   ├── _svg_edit.py                   # Surgical SVG & draw.io XML editor + diff log
+│   ├── _render_backends.py            # 5-tier SVG->PNG/PDF renderer cascade + Tier-6 partial
+│   └── audit_export.py                # Build, audit, render cascade & atomic seal
+├── references/
+│   ├── palettes_and_motifs.json       # Okabe-Ito tokens, 9-stop RdBu_r, font stacks
+│   ├── bio_visual_grammar.md          # Visual grammar & species nomenclature
+│   └── layout_recipes.md              # 5 runnable Python recipes across topologies
+└── examples/
+    ├── create_and_quant_example.md    # Synthetic create + quantitative walkthrough
+    └── edit_and_partial_example.md    # Synthetic edit, partial & blocked walkthrough
 ```
 
-## 5. Input / Output Contract
-- Reads `/input/case.json` (supporting both `list` and `dict` `output_contract`, `status` enums, and `organizer_supplied_scope`), `/input/task.md`, `/input/artifacts/figure-workorder.json`, and primary files.
-- Writes **exactly 5 final deliverables** to `/app/output/` (intermediate previews/roundtrip PNGs stay strictly in `/app/work/`): `<stem>.svg`, `<stem>.png` (300 DPI), `<stem>.pdf` (single-page vector), `edit_record.json`, and zero-extra-root-key `result.json` (`case_id`, `status`, `editable_source`, `export_artifact`, `content_map`, `compliance_checks`, `exceptions`).
+## Installation & Dependencies
 
-## 6. Biological Visual Grammar Highlights
-- **3-Axis Orthogonal Edges**: `polarity` (`activation`, `inhibition`, `catalysis`, `reversible`, `binding`, `recruitment`, `translocation` [always solid], `cleavage_degradation`, `unspecified`) × `ptm` (`P`, `Ub`, `Ac`, `Me`, `SUMO`, `OH`, `Gly`) × `directness` (`direct`, `indirect`, `hypothetical`).
-- **Typography & Encoding**: Latin-First, CJK-Fallback font stack; 6-species gene italicization/case rules; synonym deduplication; LOF red-cross annotation without polarity inversion; `RdBu_r` + `NA` hatch visual encoding mutex.
+- **Python:** 3.10+
+- **Core packages:** `lxml`, `Pillow`, `matplotlib`, `numpy`, `openpyxl`, `PyMuPDF` (`fitz`).
+- **Optional OCR:** `pytesseract` + system `tesseract` (for scanned PDF pages).
+- **Render cascade:** Playwright Chromium (preferred for SVG/CSS/CJK parity), falling back automatically to headless browser CLI, Inkscape, `rsvg-convert`, or CairoSVG (or clean `partial` status if no rasterizer is installed).
+- **Fonts:** Standard sans-serif (`Liberation Sans`, `Arial`, `DejaVu Sans`) plus a CJK font (`Noto Sans CJK SC`, `WenQuanYi Zen Hei`, `Microsoft YaHei`, or `SimHei`) for bilingual exports.
 
-## 7. Known Limitations & Failure Handling
-- Non-SVG legacy formats (`.drawio`, `.pptx`) are extracted structurally for faithful reconstruction rather than binary in-place rewriting.
-- Very dense >40-node pathways should be partitioned into multi-panel or dual-state layouts (`add_panel_frame`) to uphold the 180 mm print-equivalent font floor (`>= 7.0 pt` primary, `>= 5.5 pt` secondary). See `references/failure_modes.md` for all 10 deterministic exception handlers.
+```bash
+pip install lxml pillow matplotlib numpy openpyxl pymupdf pytesseract playwright
+python -m playwright install chromium
+```
 
-## 8. Maintenance & Version
-- **Version**: `2.0.0` (Clean-Room Original Architecture, MIT License).
-- **Verification**: Validated via non-mocked Playwright Chromium, PyMuPDF, Tesseract OCR, and multi-tier fault-injection unit suites (`eval_harness` & `tests/`).
+## Quickstart
 
-<!-- calibration-anchor: v3.3-variance-check-online4 -->
+```bash
+# 1. Scan source inputs & render key PDF pages
+python -B scripts/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
+
+# 2. Build, audit & export checkpoint (+ work/preview_inspect.png)
+python -B scripts/audit_export.py --mode checkpoint --run-script work/build_figure.py \
+  --svg work/fig.svg --manifest work/manifest.json --intake work/intake_summary.json --out-dir /app/output
+
+# 3. Inspect work/preview_inspect.png; polish via --mode fast if needed, then seal (<1s)
+python -B scripts/audit_export.py --mode final --svg work/fig.svg \
+  --manifest work/manifest.json --intake work/intake_summary.json --out-dir /app/output --preview-checked
+
+# 4. Stop cleanly on corrupt/missing primary inputs
+python -B scripts/audit_export.py --mode blocked --intake work/intake_summary.json --out-dir /app/output
+```
+
+## CLI Flags
+
+- **`intake.py`:** `--input-dir`, `--out`, `--render-pages-dir`, optional `--max-pages`, `--ocr`, `--time-budget`.
+- **`audit_export.py`:** `--mode {checkpoint,fast,final,blocked}`, `--svg`, `--out-dir`, optional `--run-script`, `--manifest`, `--intake`, `--diff-source`, `--preview-checked`, `--max-attempts N` (default `2`), `--decision TEXT`, `--extra-json PATH`.
+
+## Output Contract
+
+- **Editable source:** Primary `.svg` (and `.drawio` for draw.io edits) with named `<g>` layers and real selectable `<text>`.
+- **Exports:** 300 DPI `.png`, 1-page vector `.pdf` (selectable text), and `work/preview_inspect.png`.
+- **`edit_record.json`:** Design decisions, XML diffs, conserved vs. modified IDs.
+- **`result.json`:** Root keys strictly matching `case.json` `output_contract` (`case_id`, `status`, `editable_source`, `export_artifact`, `content_map`, `compliance_checks`, `exceptions`). Status is `complete`, `partial` (missing auxiliary source, unresolved conflict, or fallback renderer), or `blocked` (primary sources missing/corrupt; zero fabricated figures).
+
+## Supported Formats
+
+| Role | Formats | Notes |
+| --- | --- | --- |
+| Input | `.pdf` | Text extraction, page PNG rendering, optional Tesseract OCR |
+| Input | `.md`, `.txt`, `.json` | Narratives, contracts, `figure-workorder.json` |
+| Input | `.csv`, `.tsv`, `.xlsx` | Multi-sheet quantitative overlays, error bars, explicit `NA` |
+| Input | `.svg`, `.drawio` | Plain or compressed `mxfile` XML, in-place DOM patching |
+| Output | `.svg`, `.drawio`, `.png`, `.pdf` | Editable source + 300 DPI PNG + 1-page vector PDF |
+| Output | `edit_record.json`, `result.json` | Provenance, compliance checks, and structured exceptions |
+
+## Limitations & Honest Failure Modes
+
+- **2D schematic scope:** Built for mechanistic schematics, rings, domain bars, timelines, and chart insets—not atomic 3D molecular surfaces.
+- **Degraded scans:** OCR quality depends on scan DPI and installed Tesseract language packs; illegible text is flagged rather than guessed.
+- **Locked-down sandboxes:** If all vector renderers are missing, the pipeline refuses to fake PNG/PDF parity and reports `partial` with environment diagnostics.
+- **CJK PDF fonts:** Selectable CJK glyphs require an installed CJK font on the host; missing glyphs are flagged during export audit.
+- **Corrupt inputs:** Truncated PDFs or invalid XML fail closed as `blocked` with file-level diagnostics.
+
+## License
+
+MIT License — `https://github.com/yourhoneypomelo-cell/bio-pathway-figure-skill`.

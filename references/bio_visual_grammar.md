@@ -1,41 +1,74 @@
-# Biological Visual Grammar & Semantic Standards (`bio_visual_grammar.md`)
+# Biological Visual Grammar Reference
 
-## 1. Three-Axis Orthogonal Biological Edge Grammar
-Every regulatory or physical edge decomposes cleanly along **three independent axes** (all markers use `markerUnits="userSpaceOnUse"` with tangent endpoint pullback):
+*Nature Reviews*-style conventions for unambiguous, colorblind-aware 2D mechanistic diagrams in `bio_canvas.py`.
 
-| Axis | Canonical Values | Visual Encoding | Biological Semantics |
-| --- | --- | --- | --- |
-| **Axis 1: Polarity / Process** | `activation` | Solid `#1E293B` + filled triangle (`→`) | Promotes, induces, activates, transactivates |
-| | `inhibition` | Solid `#B91C1C` + blunt T-bar (`⊣`) | Represses, inhibits, dephosphorylates-inactivates |
-| | `catalysis` | Solid `#047857` + open circle (`○`) | Enzymatic / metabolic substrate conversion |
-| | `reversible` | Solid `#0369A1` + double half-arrow (`⇌`) | Bidirectional equilibrium / cycling |
-| | `binding` | Solid `#4338CA` + ball-ended (`•—•`) | Physical complex formation / dimerization |
-| | `recruitment` | Solid `#6D28D9` + double chevron (`↠`) | Spatial recruitment (e.g., PD-1 recruiting SHP2) |
-| | `translocation` | **ALWAYS SOLID** `#0F766E` arrow (NEVER dashed!) | Membrane import/export or nuclear translocation |
-| | `cleavage_degradation` | Solid `#9A3412` + slashed circle (`→ Ø`) | Proteolytic cleavage / proteasomal degradation |
-| | `unspecified` | `#475569` + hollow diamond (`◇`) | Unresolved causal direction / ambiguous link |
-| **Axis 2: PTM Badge** | `P`, `Ub`, `Ac`, `Me`, `SUMO`, `OH`, `Gly` (plus residue e.g. `Ser79-P`, `P (Ser253)`) | Colorblind-safe pill badge at curve midpoint | Orthogonal to polarity! Supports **inhibitory phosphorylation** (`AMPKα1 —[Ser79-P]—⊣ ACC1`, `AKT1 —[P (Ser253)]—⊣ FOXO3a`) |
-| **Axis 3: Directness / Evidence** | `direct` / `indirect` / `hypothetical` | Solid / dashed (`6,4`) / dotted (`2,3`) + `?` pill | Distinguishes proven direct steps from multi-step or putative links (never dashes `translocation`) |
+## 1. Three-Axis Orthogonal Encoding
 
-## 2. Six-Species Gene & Protein Nomenclature Matrix
+Separate **polarity**, **directness**, and **PTM/LOF** onto independent visual axes so color alone is never overloaded.
 
-| Organism | Gene Symbol (DNA / mRNA) | Protein Symbol | Example |
-| --- | --- | --- | --- |
-| **Human** (*Homo sapiens*) | *ITALIC ALL-CAPS* | UPRIGHT ALL-CAPS | *TP53*, *SLC7A11* vs TP53, SLC7A11 |
-| **Mouse** (*Mus musculus*) | *Italic Title-Case* | UPRIGHT ALL-CAPS | *Trp53*, *Acod1* vs TRP53, ACOD1 |
-| **Rat** (*Rattus norvegicus*) | *Italic Title-Case* | UPRIGHT ALL-CAPS | *Trp53* vs TRP53 |
-| **Zebrafish** (*Danio rerio*) | *italic lowercase* | Upright Title-Case | *tp53* vs Tp53 |
-| **Fruit fly** (*Drosophila*) | *italic (case preserved)* | Upright Title-Case | *Notch*, *dpp* vs Notch, Dpp |
-| **Yeast / Bacteria** | *ITALIC* (*RAD51*, *lacZ*) | Upright Title-Case (Rad51p, LacZ) | *RAD51* vs Rad51p |
+| Polarity (`polarity=`) | Marker | Meaning |
+| --- | --- | --- |
+| `activation` | Solid pointed arrow | Positive regulation, stimulation, induction |
+| `inhibition` | Blunt T-bar | Repression, blockade, detoxification |
+| `catalysis` | Open circle / dot | Enzyme action aimed at reaction edge midpoint |
+| `conversion` | Solid reaction head | Stoichiometric substrate-to-product step |
+| `reversible` | Double-headed arrow | Bidirectional equilibrium or exchange |
+| `binding` | Diamond contact | Non-covalent assembly or receptor engagement |
+| `recruitment` | Open chevron | Relocation of a partner to a motif/scaffold |
+| `translocation` | Solid transport arrow | Movement of an unchanged entity across boundaries |
+| `cleavage` | Split break | Proteolytic or nucleolytic processing |
+| `unspecified` | Headless line | Associated pair with unresolved causal direction |
 
-- **Synonym Deduplication**: When input sources mix official symbols and aliases (e.g., `PKB` and `AKT1`, `IRG1` and `ACOD1`, `iNOS` and `NOS2`), render **ONE canonical node** (e.g., `AKT1 (PKB)`) and record aliases in `content_map` — NEVER draw two separate boxes for the same molecule.
-- **Complex vs Paralog Family**: Use `kind="complex"` (fused inner dashed pill) for obligate heterodimers/complexes (e.g., `SLC7A11–SLC3A2`, `TGFBR1/2`) and `kind="family"` (stacked shadow cards) for functionally redundant paralogs (`MEK1/2`, `ERK1/2`).
+- **Directness (`directness=`):** `direct` (solid) = single physical/enzymatic step; `indirect` (dashed) = multi-step summary; `hypothetical` (dotted) = proposed/weak link.
+- **PTM & Perturbation:** Compact badges (`P`, `Ub`, `Ac`, `Me`, `SUMO`, `OH`, `Gly`; site tags like `Ser120-P` in `sublabel`) on the modified target or beside the edge midpoint, clear of borders.
+  - *Inhibitory phosphorylation:* pair `polarity="inhibition"` (T-bar) with `ptm="P"`, never an activation arrow.
+  - *LOF double-negative rule:* when knockout of *X* abolishes gene *Y*, wild-type *X* **activates** *Y*. Keep `polarity="activation"` and mark *X* `lof=True`.
 
-## 3. Loss-of-Function (LOF) Double-Negative Algebra
-- Statement pattern: *"Knockout/inhibition of X (`SMAD4-/-`) abolishes TGF-β1-induced *COL1A1* expression."*
-- **Rule**: Removing `SMAD4` removes activation -> wild-type `SMAD4` **ACTIVATES** `*COL1A1*` (`polarity="activation"`). Annotate the perturbation with `lof=True` (red `×` badge on `SMAD4`) or explicit perturbation sublabel; **NEVER invert the wild-type biochemical arrow into an inhibition T-bar (`⊣`)!**
+## 2. Conversion vs. Reaction-Midpoint Catalysis
 
-## 4. Visual Encoding Mutex & Typography Standards
-- **Fill-Color Mutex**: When node fill encodes continuous quantitative data (`log2FC` on zero-centered diverging `RdBu_r`), DO NOT assign categorical pathway fill colors to other nodes in the same panel. Missing data (`NA`) MUST use distinct diagonal hatching (`is_na=True`, `url(#na_hatch)`) explained in the legend — never impute `0` or omit the node.
-- **Latin-First, CJK-Fallback Font Stack**: Always place Latin sans-serif (`Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans'`) BEFORE CJK fallback (`'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei', 'SimHei', sans-serif`) so italic gene symbols render cleanly without synthetic CJK oblique distortion.
-- **Readability & Spatial Hierarchy**: Charcoal ink `#1E293B` (avoid harsh `#000000`), compartment fill saturation `<= 12%`, `>= 4%` outer canvas margins, 180 mm print-equivalent font floor `>= 7.0 pt` primary / `>= 5.5 pt` secondary, transmembrane receptors explicitly spanning both sides of their membrane bilayer (`orientation="vertical"` for horizontal membranes, `orientation="horizontal"` for vertical TME membranes).
+1. Draw **substrate -> product** first with `polarity="conversion"`: `eid, _ = c.add_edge("sub", "prod", polarity="conversion")`.
+2. Anchor the enzyme onto `eid`'s **midpoint** via `c.add_catalysis_to_edge("enz", eid)`. Never draw `substrate -> enzyme -> product`.
+3. Draw sequential irreversible steps (`M1 -> M2 -> M3`) in series with one enzyme per step, not fanned in parallel.
+
+## 3. Coupled Cofactor Semi-Loops
+
+Attach stoichiometric cofactors/co-reactants (e.g., `ATP -> ADP`, `NADH -> NAD+`, `Cosubstrate -> Coproduct`) tangent to the reaction midpoint via `add_cofactor_arc(eid, substrate, product, side="auto", radius=26.0)` to keep cofactors visually subordinate to the core backbone.
+
+## 4. Species Nomenclature & Italicization
+
+`kind="gene"` italicizes automatically; proteins remain upright (generic placeholder templates):
+
+| Organism | Gene / Locus (Italic) | Protein (Upright) |
+| --- | --- | --- |
+| Human | *GENE1* (ALL-CAPS italic) | GENE1 (ALL-CAPS) |
+| Mouse / Rat | *Gene1* (Title-case italic) | GENE1 (ALL-CAPS) |
+| Zebrafish | *gene1* (lowercase italic) | Gene1 (Title-case) |
+| Fruit fly | *gene1* / *Gene1* (italic) | Gene1 / GENE1 |
+| Budding yeast | *GENE1* / *gene1* (italic) | Gene1p (Title + `p`) |
+| Fission yeast | *gene1+* (lowercase + `+`) | Gene1 (Title-case) |
+| Bacteria | *geneA* (lowercase + locus) | GeneA (Title-case) |
+
+Preserve exact case across species orthologs. Merge protein synonyms into ONE canonical node (`Canonical (Alias)` or `sublabel`).
+
+## 5. Quantitative `RdBu_r` Scale & Explicit `NA`
+
+- Map fold-change/enrichment with zero-centered symmetric `RdBu_r` (`map_rdbu_r(val, vlim)`): crimson (`#B2182B`) = positive, off-white = zero, steel blue (`#2166AC`) = negative, with auto-contrasted text.
+- Display symmetric bounds `[-vlim, +vlim]` and units in the legend colorbar.
+- **Missing values (`NA`):** Set `is_na=True` for a distinct neutral gray **diagonal hatch** and `NA` legend swatch. Never impute `0` or omit unmeasured nodes.
+
+## 6. Conflict & Uncertainty Disclosure
+
+- Prefer primary quantitative tables over draft prose for colors, and primary assays over secondary review notes for polarity.
+- Mark disputed nodes `conflict=True`, place an on-canvas `add_conflict_callout(...)` citing both claims, and mirror conflicts or missing required inputs in `result.json` `exceptions` (status `partial` when auxiliary inputs are missing).
+
+## 7. Membrane & Organelle Topology
+
+- Use horizontal bilayers (`orientation="h"`) for vertical cascades and vertical bilayers (`orientation="v"`) for side-by-side cells (`add_cell`).
+- Archetypes: `single_pass`, `dimer`, `channel`, `gpcr`, `peripheral`, `antibody_y`.
+- Route solutes **through** their transporter (`extra -> transporter -> cyto`); anchor surface ectoenzymes **on** the membrane; soluble antibodies inhibit **only** their exact cognate antigen.
+- Render `mitochondrion` with double membrane + cristae, `nucleus` with envelope + `add_dna_tss`; place secreted ECM proteins outside the cell and their genes inside the nucleus.
+
+## 8. 60-30-10 Color Restraint & Zero-Crossing Layout
+
+- **60%** white background & light tinted compartments; **30%** muted structural strokes, membranes & resting nodes; **10%** high-contrast regulatory strokes, T-bars (`#B91C1C`), PTMs & quantitative fills.
+- Plan with `bc.layout_grid(...)`, margins `>= 24 px`, and one bottom `add_auto_legend`. Align paired dual-state rows at matching `y` coordinates; use `port_src`/`port_dst`, `curve`, or `via` waypoints to prevent crossings.
