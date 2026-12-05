@@ -4,7 +4,7 @@
 Tiers (never uses fake fitz+reportlab SVG conversion):
   Tier 1: Playwright Chromium (single-browser multi-page reuse, --no-sandbox, @page CSS, 300 DPI pHYs, DOM extract)
   Tier 2: System Chromium / Chrome / Edge CLI
-  Tier 3: Inkscape CLI (--export-type, adaptive DPI)
+  Tier 3: Inkscape CLI (--export-type + --query-all)
   Tier 4: rsvg-convert
   Tier 5: cairosvg
   Tier 6: Honest partial (returns rendered=False without fabricating broken PNG/PDF)
@@ -14,7 +14,6 @@ Honors BIO_SKILL_DISABLE_BACKENDS env var (comma-separated: playwright,browser_c
 
 from __future__ import annotations
 
-import contextlib
 import io
 import json
 import math
@@ -25,9 +24,8 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 sys.dont_write_bytecode = True
 
@@ -42,7 +40,6 @@ except ImportError:
     fitz = None  # type: ignore
 
 HARD_TIMEOUT_S = 35.0
-BROWSER_CLI_TIMEOUT_S = 45.0
 
 JS_AUDIT_DOM = r"""
 () => {
@@ -167,92 +164,13 @@ def _disabled_backends() -> set[str]:
     return {x.strip() for x in raw.split(",") if x.strip()}
 
 
-def _is_complete_export(path: Path, kind: str) -> bool:
-    """Return True iff path exists with valid PNG/PDF header + trailer bytes."""
-    try:
-        sz = path.stat().st_size
-        if sz < 200:
-            return False
-        with path.open("rb") as f:
-            head = f.read(16)
-            f.seek(max(0, sz - 1024))
-            tail = f.read(1024)
-        if kind == "png":
-            return head.startswith(b"\x89PNG\r\n\x1a\n") and (b"IEND" in tail[-64:])
-        if kind == "pdf":
-            return head.startswith(b"%PDF-") and (b"%%EOF" in tail)
-        return True
-    except Exception:
-        return False
-
-
-def _kill_proc_tree(proc: subprocess.Popen) -> None:
-    try:
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
-        else:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except Exception:
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    try:
-        proc.wait(timeout=2)
-    except Exception:
-        pass
-
-
 def _run_isolated_cmd(
     cmd: List[str],
     timeout_s: float = HARD_TIMEOUT_S,
     env: Optional[Dict[str, str]] = None,
-    watch_out: Optional[Tuple[Path, str]] = None,
 ) -> Tuple[int, str, str]:
     """Run external renderer subprocess in its own process group with hard tree kill on timeout."""
     cflags = subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
-    if watch_out is not None:
-        out_path, out_kind = watch_out
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=cflags,
-            start_new_session=(sys.platform != "win32"),
-            env=env,
-        )
-        t0 = time.monotonic()
-        stable_since: Optional[float] = None
-        last_sz = -1
-        while True:
-            rc = proc.poll()
-            if rc is not None:
-                if _is_complete_export(out_path, out_kind):
-                    return 0, "", ""
-                return rc, "", f"EXIT_{rc}"
-            if _is_complete_export(out_path, out_kind):
-                try:
-                    cur_sz = out_path.stat().st_size
-                except Exception:
-                    cur_sz = -1
-                now = time.monotonic()
-                if cur_sz > 0 and cur_sz == last_sz:
-                    if stable_since is None:
-                        stable_since = now
-                    elif now - stable_since >= 0.35:
-                        _kill_proc_tree(proc)
-                        return 0, "", ""
-                else:
-                    last_sz = cur_sz
-                    stable_since = now
-            if time.monotonic() - t0 >= timeout_s:
-                ok_late = _is_complete_export(out_path, out_kind)
-                _kill_proc_tree(proc)
-                if ok_late:
-                    return 0, "", ""
-                return -9, "", f"TIMEOUT_KILLED_{timeout_s}s"
-            time.sleep(0.12)
-
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -268,7 +186,20 @@ def _run_isolated_cmd(
         out, err = proc.communicate(timeout=timeout_s)
         return proc.returncode, out, err
     except subprocess.TimeoutExpired:
-        _kill_proc_tree(proc)
+        try:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+            else:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            pass
         return -9, "", f"TIMEOUT_KILLED_{timeout_s}s"
 
 
@@ -302,93 +233,20 @@ def _make_html_wrapper(svg_text: str, vw: int, vh: int) -> str:
 
 
 def _find_system_browser() -> Optional[str]:
-    direct_cands: List[Optional[str]] = [
+    for cand in (
         shutil.which("chromium"),
         shutil.which("chromium-browser"),
-        shutil.which("chromium-headless-shell"),
         shutil.which("google-chrome"),
         shutil.which("google-chrome-stable"),
         shutil.which("msedge"),
-        "/opt/google/chrome/chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-        "/usr/bin/google-chrome",
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ]
-    for cand in direct_cands:
-        if cand and os.path.isfile(cand):
+    ):
+        if cand and os.path.exists(cand):
             return cand
-
-    # Scan Playwright-managed Chromium / headless-shell cache directories (Linux/Docker containers)
-    pw_bases: List[Path] = []
-    env_pw = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "").strip()
-    if env_pw and env_pw != "0":
-        pw_bases.append(Path(env_pw))
-    pw_bases.extend([
-        Path("/root/.cache/ms-playwright"),
-        Path("/ms-playwright"),
-        Path.home() / ".cache" / "ms-playwright",
-    ])
-    pw_globs = (
-        "chromium-*/chrome-linux/chrome",
-        "chromium-*/chrome-linux64/chrome",
-        "chromium_headless_shell-*/chrome-linux/headless_shell",
-        "chromium_headless_shell-*/chrome-linux64/headless_shell",
-        "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell",
-    )
-    seen_bases: set[str] = set()
-    for base in pw_bases:
-        bkey = str(base)
-        if bkey in seen_bases or not base.is_dir():
-            continue
-        seen_bases.add(bkey)
-        for pat in pw_globs:
-            try:
-                hits = sorted(base.glob(pat), reverse=True)
-            except Exception:
-                hits = []
-            for h in hits:
-                if h.is_file() and (sys.platform == "win32" or os.access(str(h), os.X_OK)):
-                    return str(h)
     return None
-
-
-def _safe_rmtree(path: Path) -> None:
-    """Best-effort recursive removal that never raises on transient OS/Windows profile locks."""
-    try:
-        shutil.rmtree(str(path), ignore_errors=True)
-    except Exception:
-        pass
-
-
-@contextlib.contextmanager
-def _safe_temp_dir(prefix: str) -> Iterator[Path]:
-    """Create a temp directory whose cleanup suppresses transient OSErrors (e.g. WinError 267)."""
-    tmp = Path(tempfile.mkdtemp(prefix=prefix))
-    try:
-        yield tmp
-    finally:
-        _safe_rmtree(tmp)
-
-
-def _browser_cli_flags(exe: str, user_data: Path, legacy: bool = False) -> List[str]:
-    return [
-        exe,
-        "--headless" if legacy else "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--disable-setuid-sandbox",
-        "--disable-dev-shm-usage",
-        "--no-first-run",
-        "--disable-crash-reporter",
-        "--disable-extensions",
-        "--disable-background-networking",
-        f"--user-data-dir={user_data}",
-        "--hide-scrollbars",
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -398,7 +256,8 @@ def _render_batch_playwright(jobs: List[Dict[str, Any]]) -> Dict[str, Any]:
     from playwright.sync_api import sync_playwright
 
     out_map: Dict[str, Any] = {}
-    with _safe_temp_dir(prefix="bio_pw_render_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="bio_pw_render_") as tmp:
+        tmp_dir = Path(tmp)
         with sync_playwright() as pw:
             launch_args = [
                 "--no-sandbox",
@@ -434,11 +293,11 @@ def _render_batch_playwright(jobs: List[Dict[str, Any]]) -> Dict[str, Any]:
 
                     svg_text = svg_path.read_text(encoding="utf-8", errors="replace")
                     w, h = parse_svg_dimensions(svg_text)
-                    vw = max(100, min(5200, int(math.ceil(w))))
-                    vh = max(100, min(5200, int(math.ceil(h))))
-                    # Cap total pixels to stay crisp and fast on wide multi-cell figures
-                    if max(vw, vh) * scale > 5200:
-                        scale = max(1.0, round(5200.0 / max(vw, vh), 2))
+                    vw = max(100, min(3200, int(math.ceil(w))))
+                    vh = max(100, min(3200, int(math.ceil(h))))
+                    # Cap total pixels to stay crisp and fast
+                    if max(vw, vh) * scale > 4400:
+                        scale = max(1.0, round(4400.0 / max(vw, vh), 2))
 
                     html_p = tmp_dir / f"job_{idx}.html"
                     html_p.write_text(_make_html_wrapper(svg_text, vw, vh), encoding="utf-8")
@@ -491,93 +350,54 @@ def _render_batch_playwright(jobs: List[Dict[str, Any]]) -> Dict[str, Any]:
     return out_map
 
 
-_BROWSER_PREFER_LEGACY: Dict[str, bool] = {}
-
-
 def _render_single_tier2_browser_cli(svg_path: Path, png_path: Optional[Path], pdf_path: Optional[Path]) -> Dict[str, Any]:
     exe = _find_system_browser()
     if not exe:
         raise RuntimeError("No system Chromium/Chrome/Edge CLI found")
     svg_text = svg_path.read_text(encoding="utf-8", errors="replace")
     w, h = parse_svg_dimensions(svg_text)
-    vw, vh = max(100, min(5200, int(math.ceil(w)))), max(100, min(5200, int(math.ceil(h))))
-    with _safe_temp_dir(prefix="bio_cli_render_") as tmp_dir:
+    vw, vh = max(100, min(3200, int(math.ceil(w)))), max(100, min(3200, int(math.ceil(h))))
+    with tempfile.TemporaryDirectory(prefix="bio_cli_render_") as tmp:
+        tmp_dir = Path(tmp)
         html_p = tmp_dir / "fig.html"
         html_p.write_text(_make_html_wrapper(svg_text, vw, vh), encoding="utf-8")
         uri = html_p.resolve().as_uri()
-
-        def _invoke(
-            profile_name: str,
-            extra_flags: List[str],
-            legacy: bool = False,
-            timeout_s: float = BROWSER_CLI_TIMEOUT_S,
-            watch_out: Optional[Tuple[Path, str]] = None,
-        ) -> Tuple[int, str, str]:
-            prof = tmp_dir / profile_name
-            try:
-                return _run_isolated_cmd(
-                    _browser_cli_flags(exe, prof, legacy=legacy) + extra_flags + [uri],
-                    timeout_s=timeout_s,
-                    watch_out=watch_out,
-                )
-            finally:
-                _safe_rmtree(prof)
-
-        exe_name_low = Path(exe).name.lower()
-        prefer_legacy = _BROWSER_PREFER_LEGACY.get(exe, "headless" in exe_name_low)
-        probe_timeout = min(15.0, BROWSER_CLI_TIMEOUT_S)
+        user_data = tmp_dir / "profile"
+        base_flags = [
+            exe, "--headless=new", "--disable-gpu", "--no-sandbox", "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage", f"--user-data-dir={user_data}", "--hide-scrollbars",
+        ]
         if png_path is not None:
             png_path.parent.mkdir(parents=True, exist_ok=True)
-            png_flags = [f"--window-size={vw},{vh}", "--force-device-scale-factor=2", f"--screenshot={png_path.resolve()}"]
-            rc, _o, err = _invoke(
-                "profile_png",
-                png_flags,
-                legacy=prefer_legacy,
-                timeout_s=BROWSER_CLI_TIMEOUT_S if prefer_legacy else probe_timeout,
-                watch_out=(png_path, "png"),
+            rc, _o, err = _run_isolated_cmd(
+                base_flags + [f"--window-size={vw},{vh}", "--force-device-scale-factor=2", f"--screenshot={png_path.resolve()}", uri]
             )
             if rc != 0 or not png_path.exists() or png_path.stat().st_size < 200:
-                # Fallback to alternate headless mode with a fresh profile dir, preserving 2x Hi-DPI!
-                alt_legacy = not prefer_legacy
-                rc2, _o2, err2 = _invoke(
-                    "profile_legacy_png",
-                    png_flags,
-                    legacy=alt_legacy,
-                    timeout_s=BROWSER_CLI_TIMEOUT_S,
-                    watch_out=(png_path, "png"),
+                # Fallback to legacy --headless with a fresh profile dir to avoid SingletonLock collision
+                legacy_png_data = tmp_dir / "profile_legacy_png"
+                rc2, _o2, err2 = _run_isolated_cmd(
+                    [
+                        exe, "--headless", "--disable-gpu", "--no-sandbox", "--disable-setuid-sandbox",
+                        "--disable-dev-shm-usage", f"--user-data-dir={legacy_png_data}", "--hide-scrollbars",
+                        f"--window-size={vw},{vh}", f"--screenshot={png_path.resolve()}", uri,
+                    ]
                 )
                 if rc2 != 0 or not png_path.exists() or png_path.stat().st_size < 200:
                     raise RuntimeError(f"browser_cli screenshot failed: {err[:160]} | {err2[:160]}")
-                prefer_legacy = alt_legacy
-            _BROWSER_PREFER_LEGACY[exe] = prefer_legacy
             _stamp_png_300dpi(png_path)
         if pdf_path is not None:
             pdf_path.parent.mkdir(parents=True, exist_ok=True)
-            first_flags = (
-                ["--print-to-pdf-no-header", f"--print-to-pdf={pdf_path.resolve()}"]
-                if prefer_legacy
-                else ["--no-pdf-header-footer", f"--print-to-pdf={pdf_path.resolve()}"]
-            )
-            rc, _o, err = _invoke(
-                "profile_pdf",
-                first_flags,
-                legacy=prefer_legacy,
-                timeout_s=BROWSER_CLI_TIMEOUT_S if prefer_legacy else probe_timeout,
-                watch_out=(pdf_path, "pdf"),
+            rc, _o, err = _run_isolated_cmd(
+                base_flags + ["--no-pdf-header-footer", f"--print-to-pdf={pdf_path.resolve()}", uri]
             )
             if rc != 0 or not pdf_path.exists() or pdf_path.stat().st_size < 200:
-                alt_legacy = not prefer_legacy
-                alt_flags = (
-                    ["--print-to-pdf-no-header", f"--print-to-pdf={pdf_path.resolve()}"]
-                    if alt_legacy
-                    else ["--no-pdf-header-footer", f"--print-to-pdf={pdf_path.resolve()}"]
-                )
-                rc2, _o2, err2 = _invoke(
-                    "profile_legacy_pdf",
-                    alt_flags,
-                    legacy=alt_legacy,
-                    timeout_s=BROWSER_CLI_TIMEOUT_S,
-                    watch_out=(pdf_path, "pdf"),
+                legacy_pdf_data = tmp_dir / "profile_legacy_pdf"
+                rc2, _o2, err2 = _run_isolated_cmd(
+                    [
+                        exe, "--headless", "--disable-gpu", "--no-sandbox", "--disable-setuid-sandbox",
+                        "--disable-dev-shm-usage", f"--user-data-dir={legacy_pdf_data}", "--hide-scrollbars",
+                        "--print-to-pdf-no-header", f"--print-to-pdf={pdf_path.resolve()}", uri,
+                    ]
                 )
                 if rc2 != 0 or not pdf_path.exists() or pdf_path.stat().st_size < 200:
                     raise RuntimeError(f"browser_cli print-to-pdf failed: {err[:160]} | {err2[:160]}")
@@ -589,7 +409,8 @@ def _render_single_tier3_inkscape(svg_path: Path, png_path: Optional[Path], pdf_
     if not ink:
         raise RuntimeError("inkscape not found")
     w, h = parse_svg_dimensions(svg_path.read_text(encoding="utf-8", errors="replace"))
-    with _safe_temp_dir(prefix="bio_ink_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="bio_ink_") as tmp:
+        tmp_dir = Path(tmp)
         cfg_dir = tmp_dir / "config"
         cache_dir = tmp_dir / "cache"
         cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -600,11 +421,9 @@ def _render_single_tier3_inkscape(svg_path: Path, png_path: Optional[Path], pdf_
         ink_env["NO_AT_BRIDGE"] = "1"
         if png_path is not None:
             png_path.parent.mkdir(parents=True, exist_ok=True)
-            vw_cap = max(int(math.ceil(max(w, h))), 1)
-            ink_dpi = min(300, max(120, int(4200 * 96 / vw_cap)))
             rc, _o, err = _run_isolated_cmd(
                 [
-                    ink, str(svg_path), "--export-type=png", f"--export-dpi={ink_dpi}",
+                    ink, str(svg_path), "--export-type=png", "--export-dpi=300",
                     "--export-background=#ffffff", "--export-background-opacity=1.0",
                     f"--export-filename={png_path}",
                 ],
