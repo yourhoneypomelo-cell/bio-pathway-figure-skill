@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """5-tier process-group SVG->PNG/PDF renderer + Tier 6 honest partial."""
 from __future__ import annotations
-import contextlib, math, os, re, shutil, signal, subprocess, sys, tempfile, time
+import base64, contextlib, html, math, os, re, shutil, signal, subprocess, sys, tempfile, time, urllib.parse, zlib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -16,7 +17,7 @@ _PLEG: dict[str, bool] = {}
 
 JS_DOM = r"""()=>{
 const s=document.querySelector('svg');if(!s)return{available:false,error:'no_svg'};
-const sr=s.getBoundingClientRect(),ro=r=>({left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height});
+const sr=s.getBoundingClientRect(),sm=s.getScreenCTM&&s.getScreenCTM(),ss=sm?Math.hypot(sm.a,sm.b)||1:1,ro=r=>({left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height});
 const bad=e=>!!e.closest('defs,marker,clipPath,pattern,mask');
 const vis=e=>{const c=getComputedStyle(e);return c.display!=='none'&&c.visibility!=='hidden'&&parseFloat(c.opacity||'1')>0.01;};
 const fld=f=>!!(f&&f!=='none'&&f!=='transparent'&&f!=='rgba(0, 0, 0, 0)');
@@ -24,11 +25,14 @@ const textBoxes=[],shapeBoxes=[],nodeBoxes=[],edges=[],idRects={},vA=Math.max(1,
 s.querySelectorAll('text').forEach((t,i)=>{if(!vis(t)||bad(t))return;
   const cs=getComputedStyle(t),ts=[...t.querySelectorAll('tspan')].filter(x=>!x.querySelector('tspan')&&(x.textContent||'').trim());
   (ts.length?ts:((t.textContent||'').trim()?[t]:[])).forEach(l=>{const r=l.getBoundingClientRect();if(r.width<=.2&&r.height<=.2)return;
-    const lc=getComputedStyle(l);textBoxes.push({parentIdx:i,id:l.id||t.id||'',text:(l.textContent||'').trim(),fontPx:parseFloat(lc.fontSize||cs.fontSize||'12'),fontStyle:lc.fontStyle||cs.fontStyle||'normal',rect:ro(r)});});});
+    const lc=getComputedStyle(l),lm=(l.getScreenCTM&&l.getScreenCTM())||(t.getScreenCTM&&t.getScreenCTM()),ls=lm?Math.hypot(lm.a,lm.b)||ss:ss;
+    textBoxes.push({parentIdx:i,id:l.id||t.id||'',text:(l.textContent||'').trim(),fontPx:parseFloat(lc.fontSize||cs.fontSize||'12')*(ls/ss),fontStyle:lc.fontStyle||cs.fontStyle||'normal',rect:ro(r)});});});
 s.querySelectorAll('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!vis(sh)||bad(sh))return;
   const r=sh.getBoundingClientRect();if(r.width<=.1&&r.height<=.1)return;
-  const tg=sh.tagName.toLowerCase(),cs=getComputedStyle(sh),fl=(cs.fill||'').toLowerCase();
-  shapeBoxes.push({tag:tg,id:sh.id||'',rect:ro(r),fill:fl,stroke:(cs.stroke||'').toLowerCase()});
+  const tg=sh.tagName.toLowerCase(),cs=getComputedStyle(sh),fl=(cs.fill||'').toLowerCase(),sk=(cs.stroke||'').toLowerCase();
+  const fa=(fl.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/)||[])[1];
+  if(parseFloat(cs.fillOpacity||'1')*parseFloat(cs.opacity||'1')*(fa!==undefined?parseFloat(fa):1)<=0.15&&!fld(sk))return;
+  shapeBoxes.push({tag:tg,id:sh.id||'',rect:ro(r),fill:fl,stroke:sk});
   if(tg!=='path'&&fld(fl)&&r.width>=12&&r.height>=12&&r.width*r.height/vA<=.18)nodeBoxes.push({id:sh.id||'',tag:tg,x:r.left,y:r.top,w:r.width,h:r.height});});
 s.querySelectorAll('path,line,polyline').forEach(ed=>{if(!vis(ed)||bad(ed))return;
   const cs=getComputedStyle(ed),me=ed.getAttribute('marker-end')||cs.markerEnd||'',ms=ed.getAttribute('marker-start')||cs.markerStart||'';
@@ -150,7 +154,7 @@ def _t1_pw(jobs, to):
     from playwright.sync_api import sync_playwright
     la = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--font-render-hinting=none"]
     tms, out = int(max(5.0, to) * 1000), {}
-    ltms = min(15000, tms)
+    ltms = min(35000, tms)
     with _tmp("bpw_") as td, sync_playwright() as pw:
         try: br = pw.chromium.launch(headless=True, args=la, timeout=ltms)
         except Exception:
@@ -187,7 +191,7 @@ def _t1_pw(jobs, to):
 def _t2_cli(sp, pp, dp, sc, to):
     if not (exe := find_system_browser()): raise RuntimeError("no browser CLI")
     st = sp.read_text("utf-8", "replace"); w, h = parse_svg_dimensions(st); vw, vh, dpr = _vp_dpr(w, h, sc)
-    dleg = ("headless" in Path(exe).name.lower()) or (sys.platform.startswith("linux") and not os.environ.get("DISPLAY"))
+    dleg = "headless" in Path(exe).name.lower()
     ds, pl = f"{dpr:.3f}".rstrip("0").rstrip("."), _PLEG.get(exe, dleg)
     with _tmp("bcli_") as td:
         hp = td / "f.html"; hp.write_text(_html(st, vw, vh), "utf-8"); uri = hp.resolve().as_uri()
@@ -341,3 +345,244 @@ def make_compact_preview(src_png, dst_preview, max_side=1600, max_bytes=450_000)
             if dp.stat().st_size <= max_bytes: break
             rgb.resize((max(160, int(rgb.width * f)), max(160, int(rgb.height * f))), Image.Resampling.LANCZOS).save(dp, format="PNG", optimize=True)
     return dp
+
+
+_DIO_F = "Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans CJK SC','Source Han Sans SC','WenQuanYi Micro Hei','WenQuanYi Zen Hei','Noto Sans SC','Droid Sans Fallback','Microsoft YaHei',sans-serif"
+_dq, _dlt = (lambda s: html.escape(str(s), quote=True)), (lambda t: t.rsplit("}", 1)[-1] if isinstance(t, str) else "")
+def _df(v, d=0.0):
+  try: x = float(v); return x if math.isfinite(x) else d
+  except Exception: return d
+def _dcol(v, d):
+  s = (v or "").strip()
+  return "none" if not s or s.lower() == "none" else (d if s.lower() == "default" else (f"#{s}" if re.fullmatch(r"[0-9A-Fa-f]{6}", s) else s))
+def _dpoly(k, x, y, w, h):
+  if k == "rhombus": return [(x+w/2,y),(x+w,y+h/2),(x+w/2,y+h),(x,y+h/2)]
+  if k == "hexagon": dx = min(w*.16, h*.45); return [(x+dx,y),(x+w-dx,y),(x+w,y+h/2),(x+w-dx,y+h),(x+dx,y+h),(x,y+h/2)]
+  return [(x,y),(x+w,y+h/2),(x,y+h)] if k == "triangle" else []
+def _dborder(inf, tx, ty, rxy=None):
+  x, y, w, h, k = inf
+  if rxy is not None: return x+rxy[0]*w, y+rxy[1]*h
+  cx, cy = x+w/2, y+h/2; dx, dy = tx-cx, ty-cy
+  if math.hypot(dx, dy) < 1e-3: return cx, cy
+  if k == "ellipse": t = 1/math.hypot(dx/max(w/2,1e-3), dy/max(h/2,1e-3)); return cx+dx*t, cy+dy*t
+  if pts := _dpoly(k, x, y, w, h):
+    bt = None
+    for i, (ax, ay) in enumerate(pts):
+      bx, by = pts[(i+1)%len(pts)]
+      if abs(dn := dx*(by-ay)-dy*(bx-ax)) < 1e-9: continue
+      t, u = ((ax-cx)*(by-ay)-(ay-cy)*(bx-ax))/dn, ((ax-cx)*dy-(ay-cy)*dx)/dn
+      if t > 0 and -1e-5 <= u <= 1.00001 and (bt is None or t < bt): bt = t
+    if bt is not None: return cx+dx*bt, cy+dy*bt
+  t = min((w/2)/abs(dx) if abs(dx)>1e-6 else 1e9, (h/2)/abs(dy) if abs(dy)>1e-6 else 1e9)
+  return cx+dx*t, cy+dy*t
+def _dmark(defs, kind, col, fl, st):
+  k = (kind or "").strip().lower()
+  if not k or k == "none": return None
+  nk = "bar" if k in ("dash","bar","erone","ermandone","tee") else next((x for x in ("diamond","block","open","oval") if k.startswith(x)), "classic")
+  mid = f"dm_{nk}_{'s' if st else 'e'}_{'f' if fl else 'h'}_{re.sub(r'[^0-9A-Za-z]+','',col)[:8] or 'c'}"
+  if mid not in defs:
+    c, f = _dq(col), (_dq(col) if fl else "#fff")
+    mw, mh, rx, ry, b = {"bar":(8,12,4,6,f'<line x1="4" y1="1" x2="4" y2="11" stroke="{c}" stroke-width="2.2" stroke-linecap="round"/>'),"diamond":(10,9,1 if st else 9,4.5,f'<path d="M0,4.5L5,1L10,4.5L5,8Z" fill="{f}" stroke="{c}" stroke-width="1.2"/>'),"oval":(9,9,1.5 if st else 7.5,4.5,f'<circle cx="4.5" cy="4.5" r="3.1" fill="{f}" stroke="{c}" stroke-width="1.2"/>'),"open":(9,8,1 if st else 8,4,f'<path d="{"M8,1L1,4L8,7" if st else "M1,1L8,4L1,7"}" fill="none" stroke="{c}" stroke-width="1.5"/>'),"block":(10,8,1 if st else 8.5,4,f'<path d="{"M9,1L0.5,4L9,7Z" if st else "M0.5,1L9,4L0.5,7Z"}" fill="{f}" stroke="{c}"/>'),"classic":(10,8,1 if st else 8.5,4,f'<path d="{"M9,1L0.5,4L9,7L6.8,4Z" if st else "M0.5,1L9,4L0.5,7L2.7,4Z"}" fill="{f}" stroke="{c}"/>')}[nk]
+    defs[mid] = f'<marker id="{mid}" markerUnits="userSpaceOnUse" markerWidth="{mw}" markerHeight="{mh}" refX="{rx}" refY="{ry}" orient="auto">{b}</marker>'
+  return mid
+def _druns(val):
+  if not val: return []
+  out = []
+  for rl in re.sub(r"(?i)<br\s*/?>|</?(?:div|p|li|tr|h[1-6])[^>]*>", "\n", str(val)).splitlines():
+    b = it = 0; rs = []
+    for tk in re.split(r"(<[^>]+>)", rl):
+      if not tk: continue
+      if tk[0] == "<" and tk[-1] == ">":
+        tl = (tk[1:-1].strip().lower().split() or [""])[0]
+        if tl in ("b","strong"): b += 1
+        elif tl in ("/b","/strong"): b = max(0, b-1)
+        elif tl in ("i","em"): it += 1
+        elif tl in ("/i","/em"): it = max(0, it-1)
+      elif t := re.sub(r"[ \t]+", " ", html.unescape(tk).replace("\xa0", " ")):
+        if rs and rs[-1][1:] == (b>0, it>0): rs[-1] = (rs[-1][0]+t, b>0, it>0)
+        else: rs.append((t, b>0, it>0))
+    if rs:
+      rs[0], rs[-1] = (rs[0][0].lstrip(), *rs[0][1:]), (rs[-1][0].rstrip(), *rs[-1][1:])
+      if rs := [r for r in rs if r[0]]: out.append(rs)
+  return out
+def render_drawio_to_svg(drawio_path, out_svg_path, page_index=0):
+  """Render .drawio (compressed/uncompressed mxGraphModel) to editable SVG."""
+  src_p, out_p = Path(drawio_path), Path(out_svg_path)
+  if not src_p.is_file(): return None
+  out_p.parent.mkdir(parents=True, exist_ok=True)
+  if cli := (shutil.which("drawio") or shutil.which("diagrams.net")):
+    xv = shutil.which("xvfb-run") if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") else None
+    if os.name == "nt" or os.environ.get("DISPLAY") or xv:
+      with _tmp("bdio_") as td:
+        ts = td/"o.svg"
+        if _run(([xv,"-a",cli] if xv else [cli])+["-x","-f","svg","-o",str(ts),str(src_p)], 15.0)[0] == 0 and ts.is_file() and ts.stat().st_size > 120:
+          st = ts.read_text("utf-8", "replace")
+          if "<svg" in st and "<text" in st and not re.search(r"<foreignObject|<filter|paint-order|&#8203;|\u200b", st, re.I):
+            out_p.write_text(st, encoding="utf-8", newline="\n"); w, h = parse_svg_dimensions(st)
+            return {"ok":True,"svg_path":str(out_p),"backend":"drawio_cli","width":w,"height":h}
+  try:
+    rt = ET.fromstring(src_p.read_text("utf-8-sig", "replace").lstrip("\ufeff").encode("utf-8"))
+    ms = [rt] if _dlt(rt.tag) == "mxGraphModel" else []
+    for d in ([] if ms else rt.iter()):
+      if _dlt(d.tag) != "diagram": continue
+      if len(d): ms.append(next((c for c in d if _dlt(c.tag) == "mxGraphModel"), d[0]))
+      elif td := (d.text or "").strip():
+        rs = None
+        for wb in (-15, 15, 47):
+          try: rs = zlib.decompress(base64.b64decode(td), wb).decode("utf-8", "replace"); break
+          except Exception: pass
+        inn = (rs if rs.lstrip().startswith("<") else urllib.parse.unquote(rs)) if rs else urllib.parse.unquote(td)
+        if inn and "<" in inn: ms.append(ET.fromstring(inn.encode("utf-8")))
+    if not ms: return None
+    mr = ms[max(0, min(int(page_index), len(ms)-1))]
+  except Exception: return None
+  gr = next((c for c in mr if _dlt(c.tag) == "root"), mr); cs, ord_ = {}, []
+  for ch in gr:
+    ct = _dlt(ch.tag)
+    if ct in ("object","UserObject"):
+      if (cl := next((c for c in ch if _dlt(c.tag) == "mxCell"), None)) is None: continue
+      cid, val = ch.get("id") or cl.get("id") or f"c_{len(ord_)}", (ch.get("label") if ch.get("label") is not None else (cl.get("value") or ""))
+    elif ct == "mxCell": cl, cid, val = ch, ch.get("id") or f"c_{len(ord_)}", ch.get("value") or ""
+    else: continue
+    tk, kv, bs = set(), {}, ""
+    for p in (cl.get("style") or "").split(";"):
+      if not (p := p.strip()): continue
+      if "=" in p: k, v = p.split("=", 1); kv[k.strip()] = v.strip()
+      else: tk.add(p); bs = bs or p
+    ge = next((c for c in cl if _dlt(c.tag) == "mxGeometry"), None)
+    x, y, w, h = (_df(ge.get(k)) for k in ("x","y","width","height")) if ge is not None else (0.0,0.0,0.0,0.0)
+    sp = tp = None; off, wpts = (0.0,0.0), []
+    for gc in (ge if ge is not None else ()):
+      gt, ga = _dlt(gc.tag), gc.get("as") or ""
+      if gt == "mxPoint":
+        pt = (_df(gc.get("x")), _df(gc.get("y")))
+        if ga == "sourcePoint": sp = pt
+        elif ga == "targetPoint": tp = pt
+        elif ga == "offset": off = pt
+      elif gt == "Array" and ga == "points": wpts = [(_df(m.get("x")), _df(m.get("y"))) for m in gc if _dlt(m.tag) == "mxPoint"]
+    src, tgt, par = cl.get("source") or "", cl.get("target") or "", cl.get("parent") or ""
+    ie = cl.get("edge") == "1" or bool(src or tgt)
+    iv = (not ie) and (cl.get("vertex") == "1" or (cid not in ("0","1") and ge is not None))
+    r = {"id":cid,"v":val,"tk":tk,"kv":kv,"sh":(kv.get("shape") or bs).lower(),"p":par,"s":src,"t":tgt,"ie":ie,"iv":iv,"x":x,"y":y,"w":w,"h":h,"rel":ge is not None and ge.get("relative")=="1","sp":sp,"tp":tp,"off":off,"pts":wpts,"i":len(ord_)}
+    cs[cid] = r; ord_.append(r)
+  rc = {}
+  def _ar(cid, seen=()):
+    if cid in rc: return rc[cid]
+    c = cs[cid]; pid = c["p"]
+    if pid in cs and pid not in ("0","1") and pid not in seen and not cs[pid]["ie"]:
+      px, py, pw, ph = _ar(pid, (*seen, cid))
+      ax, ay = (px+c["x"]*pw+c["off"][0], py+c["y"]*ph+c["off"][1]) if c["rel"] else (px+c["x"], py+c["y"])
+    else: ax, ay = c["x"], c["y"]
+    rc[cid] = (ax, ay, c["w"], c["h"]); return rc[cid]
+  _ao = lambda pid: (_ar(pid)[:2] if pid in cs and pid not in ("0","1") and not cs[pid]["ie"] else (0.0,0.0))
+  elbs, pids = {}, set()
+  for c in ord_:
+    if c["iv"] and c["p"] in cs:
+      if cs[c["p"]]["ie"] and c["v"].strip(): elbs.setdefault(c["p"], []).append(c)
+      elif not cs[c["p"]]["ie"] and c["p"] not in ("0","1"): pids.add(c["p"])
+  vs, rts, xs, ys = [], {}, [], []
+  for c in ord_:
+    if not c["iv"] or (c["p"] in cs and cs[c["p"]]["ie"]): continue
+    ax, ay, w, h = _ar(c["id"])
+    if w <= 0 and h <= 0 and not c["v"].strip(): continue
+    sl, tk, kv = c["sh"], c["tk"], c["kv"]
+    kd = next((k for k in ("ellipse","rhombus","hexagon","triangle","swimlane") if k in sl or k in tk), "text" if ("text" in tk and kv.get("fillColor","none")=="none" and kv.get("strokeColor","none")=="none") else "rect")
+    isc = kd == "swimlane" or kv.get("container") == "1" or "group" in tk or c["id"] in pids or (kv.get("verticalAlign") == "top" and w*h >= 25000)
+    rts[c["id"]] = (ax, ay, max(1.0,w), max(1.0,h), kd); vs.append((c, ax, ay, w, h, kd, isc)); xs += [ax, ax+w]; ys += [ay, ay+h]
+  for c in ord_:
+    if c["ie"]:
+      ox, oy = _ao(c["p"])
+      for pt in ([c["sp"]] if c["sp"] else [])+([c["tp"]] if c["tp"] else [])+c["pts"]: xs.append(pt[0]+ox); ys.append(pt[1]+oy)
+  pw_, ph_, pad = _df(mr.get("pageWidth")), _df(mr.get("pageHeight")), 24.0
+  vx = 0.0 if (xs and pw_>0 and min(xs)>=0) else (math.floor(min(xs)-pad) if xs else 0.0)
+  vy = 0.0 if (ys and ph_>0 and min(ys)>=0) else (math.floor(min(ys)-pad) if ys else 0.0)
+  vw, vh = max(200.0, math.ceil(max(pw_, (max(xs)-vx+pad) if xs else (pw_ or 960.0)))), max(120.0, math.ceil(max(ph_, (max(ys)-vy+pad) if ys else (ph_ or 640.0))))
+  uids, ff, _ew, q = set(), _dq(_DIO_F), (lambda t, fs: sum(fs*(1.0 if ord(ch)>0x2E7F else 0.56) for ch in t)), '"'
+  def _sid(cid):
+    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(cid or "cell")); s = s if s and s[0].isalpha() else "c_"+s; o, n = s, 2
+    while o in uids: o = f"{s}_{n}"; n += 1
+    uids.add(o); return o
+  def _dtxt(rl, x, y, w, h, kv, dc="#0F172A", dfs=12.0):
+    if not rl: return []
+    fs, fy = max(7.5, _df(kv.get("fontSize"), dfs)), int(_df(kv.get("fontStyle")))
+    bw, bi, fc = bool(fy&1), bool(fy&2), _dcol(kv.get("fontColor"), dc)
+    fc, al, va = _dq(dc if fc == "none" else fc), (kv.get("align") or "center").lower(), (kv.get("verticalAlign") or "middle").lower()
+    sl_, sr_, st_, sb_, lh = _df(kv.get("spacingLeft"),6), _df(kv.get("spacingRight"),6), _df(kv.get("spacingTop"),5), _df(kv.get("spacingBottom"),4), fs*1.28
+    if kv.get("whiteSpace") == "wrap" and w > 24 and (mn := max(1, int((h-4)/lh))) > 1:
+      mw, wl = max(24.0, w-sl_-sr_), []
+      for r in rl:
+        pl = "".join(z[0] for z in r)
+        if len(r) > 1 or _ew(pl, fs) <= mw: wl.append(r); continue
+        cur, rb, ri = "", r[0][1], r[0][2]
+        for tk in re.findall(r"[\u2E80-\u9FFF\uF900-\uFAFF]|\S+\s*|\s+", pl):
+          if cur and _ew(cur+tk, fs) > mw and len(wl)+1 < mn: wl.append([(cur.rstrip(),rb,ri)]); cur = tk.lstrip()
+          else: cur += tk
+        if cur.strip(): wl.append([(cur.strip(),rb,ri)])
+      rl = wl
+    tx, anc = (x+sl_,"start") if al=="left" else ((x+w-sr_,"end") if al=="right" else (x+w/2,"middle"))
+    n = len(rl); y0 = (y+st_+fs*.95) if va=="top" else ((y+h-sb_-(n-1)*lh-fs*.2) if va=="bottom" else (y+h/2-(n-1)*lh/2+fs*.35))
+    ot = []
+    for li, runs in enumerate(rl):
+      yi = y0+li*lh
+      if len(runs) == 1:
+        t_, rb, ri = runs[0]
+        ot.append(f'<text x="{tx:.1f}" y="{yi:.1f}" text-anchor="{anc}" font-family="{ff}" font-size="{fs:.1f}" fill="{fc}"{f" font-weight={q}700{q}" if (bw or rb) else ""}{f" font-style={q}italic{q}" if (bi or ri) else ""}>{html.escape(t_)}</text>')
+      else:
+        sp_ = "".join(f'<tspan{f" font-weight={q}700{q}" if (bw or rb) else ""}{f" font-style={q}italic{q}" if (bi or ri) else ""}>{html.escape(t_)}</tspan>' for t_, rb, ri in runs)
+        ot.append(f'<text x="{tx:.1f}" y="{yi:.1f}" text-anchor="{anc}" font-family="{ff}" font-size="{fs:.1f}" fill="{fc}">{sp_}</text>')
+    return ot
+  conts, nodes = sorted([v for v in vs if v[6]], key=lambda v:(-(v[3]*v[4]), v[0]["i"])), [v for v in vs if not v[6]]
+  defs, gc, gn, ge_ = {}, [], [], []
+  for bk, tgt in ((conts, gc), (nodes, gn)):
+    for c, x, y, w, h, kd, _ in bk:
+      kv, tk = c["kv"], c["tk"]; ig = "group" in tk and "fillColor" not in kv and "strokeColor" not in kv
+      fl, sk = ("none","none") if (ig or kd=="text") else (_dcol(kv.get("fillColor","#FFFFFF"),"#FFFFFF"), _dcol(kv.get("strokeColor","#334155"),"#334155"))
+      sw, da = max(0.5,_df(kv.get("strokeWidth"),1.2)), (f' stroke-dasharray="{_dq(kv.get("dashPattern") or "6,4")}"' if kv.get("dashed")=="1" else "")
+      op, fop = _df(kv.get("opacity"),100), _df(kv.get("fillOpacity"),100)
+      op, fop = (op/100 if op>1 else op), (fop/100 if fop>1 else fop)
+      opa, sa, els = (f' opacity="{op:.2f}"' if op<.99 else ""), f'fill="{_dq(fl)}"{f" fill-opacity={q}{fop:.2f}{q}" if fop<.99 else ""} stroke="{_dq(sk)}" stroke-width="{sw:.2f}"{da}', []
+      if kd == "swimlane":
+        ss, rx = max(20.0, min(h*.45, _df(kv.get("startSize"),26))), (min(6.0,h*.15) if kv.get("rounded")=="1" else 0.0)
+        rxa = f' rx="{rx:.1f}" ry="{rx:.1f}"' if rx > 0 else ""
+        els += [f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"{rxa} fill="#fff" stroke="{_dq(sk)}" stroke-width="{sw:.2f}"{da}/>', f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{ss:.1f}"{rxa} {sa}/>', f'<line x1="{x:.1f}" y1="{y+ss:.1f}" x2="{x+w:.1f}" y2="{y+ss:.1f}" stroke="{_dq(sk)}" stroke-width="{sw:.2f}"/>', *_dtxt(_druns(c["v"]),x,y,w,ss,{**kv,"fontStyle":kv.get("fontStyle","1")})]
+      elif kd == "ellipse": els += [f'<ellipse cx="{x+w/2:.1f}" cy="{y+h/2:.1f}" rx="{w/2:.1f}" ry="{h/2:.1f}" {sa}/>', *_dtxt(_druns(c["v"]),x,y,w,h,kv)]
+      elif pts := _dpoly(kd,x,y,w,h): els += [f'<polygon points="{" ".join(f"{a:.1f},{b:.1f}" for a,b in pts)}" {sa}/>', *_dtxt(_druns(c["v"]),x,y,w,h,kv)]
+      else:
+        if not ig and kd != "text":
+          rx = min(8.0,h*.25,w*.25) if kv.get("rounded")=="1" else 0.0
+          els.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"{f" rx={q}{rx:.1f}{q} ry={q}{rx:.1f}{q}" if rx>0 else ""} {sa}/>')
+        els += _dtxt(_druns(c["v"]),x,y,w,h,kv)
+      if els: tgt.append(f'<g id="{_sid(c["id"])}"{opa}>{"".join(els)}</g>')
+  ecnt = 0
+  for c in ord_:
+    if not c["ie"]: continue
+    kv = c["kv"]; ox, oy = _ao(c["p"]); wpts = [(a+ox,b+oy) for a,b in c["pts"]]; si, ti = rts.get(c["s"]), rts.get(c["t"])
+    ex_ = (_df(kv["exitX"]),_df(kv["exitY"])) if "exitX" in kv and "exitY" in kv else None
+    en_ = (_df(kv["entryX"]),_df(kv["entryY"])) if "entryX" in kv and "entryY" in kv else None
+    sr_ = wpts[0] if wpts else ((ti[0]+ti[2]/2,ti[1]+ti[3]/2) if ti else ((c["tp"][0]+ox,c["tp"][1]+oy) if c["tp"] else None))
+    tr_ = wpts[-1] if wpts else ((si[0]+si[2]/2,si[1]+si[3]/2) if si else ((c["sp"][0]+ox,c["sp"][1]+oy) if c["sp"] else None))
+    p0 = _dborder(si,sr_[0],sr_[1],ex_) if (si and sr_) else ((c["sp"][0]+ox,c["sp"][1]+oy) if c["sp"] else None)
+    p1 = _dborder(ti,tr_[0],tr_[1],en_) if (ti and tr_) else ((c["tp"][0]+ox,c["tp"][1]+oy) if c["tp"] else None)
+    if not (p0 and p1): continue
+    pts = [p0, *wpts, p1]
+    if not wpts and "orthogonal" in (kv.get("edgeStyle") or "").lower() and abs(p0[0]-p1[0])>14 and abs(p0[1]-p1[1])>14: my = (p0[1]+p1[1])/2; pts = [p0,(p0[0],my),(p1[0],my),p1]
+    sc = _dcol(kv.get("strokeColor","#334155"),"#334155"); sc = "#334155" if sc=="none" else sc; sw = max(0.8,_df(kv.get("strokeWidth"),1.6))
+    em, sm = _dmark(defs,kv.get("endArrow","classic"),sc,kv.get("endFill","1")!="0",False), _dmark(defs,kv.get("startArrow","none"),sc,kv.get("startFill","1")!="0",True)
+    if em and (dl := math.hypot(pts[-1][0]-pts[-2][0],pts[-1][1]-pts[-2][1])) > 10: pts[-1] = (pts[-1][0]-(pts[-1][0]-pts[-2][0])/dl*2, pts[-1][1]-(pts[-1][1]-pts[-2][1])/dl*2)
+    if sm and (dl := math.hypot(pts[1][0]-pts[0][0],pts[1][1]-pts[0][1])) > 10: pts[0] = (pts[0][0]+(pts[1][0]-pts[0][0])/dl*2, pts[0][1]+(pts[1][1]-pts[0][1])/dl*2)
+    da, ma = (f' stroke-dasharray="{_dq(kv.get("dashPattern") or "6,4")}"' if kv.get("dashed")=="1" else ""), (f' marker-end="url(#{em})"' if em else "")+(f' marker-start="url(#{sm})"' if sm else "")
+    els = [f'<path d="M {" L ".join(f"{a:.1f},{b:.1f}" for a,b in pts)}" fill="none" stroke="{_dq(sc)}" stroke-width="{sw:.2f}" stroke-linecap="round" stroke-linejoin="round"{da}{ma}/>']
+    lr, lkv = _druns(c["v"]), kv
+    if not lr and c["id"] in elbs: lc = elbs[c["id"]][0]; lr, lkv = _druns(lc["v"]), {**kv,**lc["kv"]}
+    if lr:
+      ls = [math.hypot(pts[i+1][0]-pts[i][0],pts[i+1][1]-pts[i][1]) for i in range(len(pts)-1)]
+      hf, ac, mx, my = sum(ls)/2, 0.0, (pts[0][0]+pts[-1][0])/2, (pts[0][1]+pts[-1][1])/2
+      for i, l in enumerate(ls):
+        if ac+l >= hf and l > 1e-6: f = (hf-ac)/l; mx, my = pts[i][0]+(pts[i+1][0]-pts[i][0])*f, pts[i][1]+(pts[i+1][1]-pts[i][1])*f; break
+        ac += l
+      fs = max(8.5,_df(lkv.get("fontSize"),10.5)); lw, lh = max(_ew("".join(z[0] for z in ln),fs) for ln in lr)+10, len(lr)*fs*1.28+4; bx, by = mx-lw/2, my-lh/2
+      els += [f'<path d="M{bx:.1f},{by:.1f}H{bx+lw:.1f}V{by+lh:.1f}H{bx:.1f}Z" fill="#fff" stroke="none"/>', *_dtxt(lr,bx,by,lw,lh,lkv,dc=sc,dfs=10.5)]
+    ge_.append(f'<g id="{_sid(c["id"])}">{"".join(els)}</g>'); ecnt += 1
+  ps = ['<?xml version="1.0" encoding="UTF-8"?>', f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(round(vw))}" height="{int(round(vh))}" viewBox="{vx:.0f} {vy:.0f} {vw:.0f} {vh:.0f}">', (f'<defs>{"".join(defs.values())}</defs>' if defs else ""), f'<rect id="drawio-bg" x="{vx:.0f}" y="{vy:.0f}" width="{vw:.0f}" height="{vh:.0f}" fill="#FFFFFF"/>', (f'<g id="layer-compartments">{"".join(gc)}</g>' if gc else ""), (f'<g id="layer-nodes">{"".join(gn)}</g>' if gn else ""), (f'<g id="layer-edges">{"".join(ge_)}</g>' if ge_ else ""), "</svg>"]
+  out_p.write_text("\n".join(p for p in ps if p)+"\n", encoding="utf-8", newline="\n")
+  return {"ok":True,"svg_path":str(out_p),"backend":"stdlib_mxgraph","width":vw,"height":vh,"nodes":len(conts)+len(nodes),"edges":ecnt}

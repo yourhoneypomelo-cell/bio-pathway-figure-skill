@@ -1,68 +1,63 @@
 ---
 name: bio-pathway-figure
-description: Build/edit bio pathway figures (SVG, draw.io, 300 DPI PNG, vector PDF, edit_record.json, result.json) from papers/tables/diagrams via 3-axis grammar & audit.
+description: Build or surgically edit bio pathway figures (SVG, draw.io, 300 DPI PNG, vector PDF, edit_record.json, result.json) from papers, tables, or diagrams using 3-axis grammar, 4-channel encoding, and audit.
 ---
 
 # Bio-Pathway Figure
 
-## Rules (<=13 reqs; <=4 Blocked)
-- Anti-Waste: <SKILL_DIR>=Base dir in <skill_resources>. NEVER ls <SKILL_DIR>, python --version, or read/grep scripts/*.py, palettes_and_motifs.json, --help via read/grep/pwsh/bash unless a call errors (add_* ignore **_extra). NEVER run python work/build_figure.py standalone (ALWAYS audit_export.py --run-script), pass --max-attempts>2, write finalize.py/verify_*.py, or ls/cat result.json/read_image after [FINAL_LOCKED_STOP_NOW] (metrics in [VERIFIED_OUTPUTS]).
-- Honesty&Out(/app/output/): Ground in /input/+workorder; silently ignore wrong case.json domain. NEVER put rejected domains, OCR/pipeline notes, case_id, filenames, page refs, or snake_case on SVG/callouts (only in result.json exceptions/--decision). Status: complete|partial(missing aux/fallback/conflict)|blocked(corrupt/missing primary,no fake fig); emit .svg(+.drawio),300DPI .png,1p vector .pdf,edit_record.json,result.json(output_contract keys). 1-3 word labels; CJK/plots: Agg,unicode_minus=False,Noto Sans CJK SC/WenQuanYi Zen Hei/Microsoft YaHei/SimHei.
+## Contract & Honesty
+- **Sources & Path:** `SKILL_DIR=/skills/weekly-skill` (or `Base dir` in `<skill_resources>` locally). Ground entities/PTMs/compartments/edges/values in `/input/` & `figure-workorder.json`; ignore wrong `domain`. Pass terse 2w `source_ref=` (e.g. `"p3 Fig2"`, `"quant.csv"`) on every entity/edge (or `Canvas(...,default_source_ref=...)`).
+- **Status & Outputs (`/app/output/`):** `complete` | `partial` (missing aux/fallback/conflict -- disclose via `add_conflict_callout` + `--status partial`/`exceptions`) | `blocked` (corrupt/missing primary, no fake fig). Emit `.svg` (+`.drawio`), 300 DPI `.png`, 1p `.pdf`, `edit_record.json`, `result.json` (`output_contract` keys).
+- **Text & CJK:** 1-3w labels (`sublabel` for sites/aliases); keep `case_id`, filenames, page refs, palettes, wrong domains, OCR/pipeline notes, `snake_case` off SVG/callouts (put in `exceptions`/`--decision`). Plots/CJK: `Agg`, `unicode_minus=False`, `figsize=(ew/96,eh/96)`, `Noto Sans CJK SC`/`WenQuanYi Zen Hei`/`Microsoft YaHei`/`SimHei`.
 
-## Workflow (6 Steps)
-1. Intake(parallel): intake.py + read case.json/task.md/figure-workorder.json/small .md/.csv; corrupt/missing primary->--mode blocked,stop.
-2. Inspect(1 parallel turn): read FULL_TEXT/TABLES/PDF_PAGES from intake.py stdout (read_image key pages; skip intake_summary.json & ls work/intake).
-3. Plan(>=10 nodes/rings/panels): 12-16 line work/plan.txt (rough zones only, NO pixel algebra).
-4. Build(1 write): work/build_figure.py (Quick-Card; no raw XML; optional layout_recipes.md).
-5. Checkpoint: audit_export.py --mode checkpoint --run-script work/build_figure.py ...
-6. Verify&Seal: read_image(PREVIEW_PNG) ONCE->SEAL_CMD(<1s) or 1 polish+REPAIR_CMD->STOP on [FINAL_LOCKED_STOP_NOW].
+## Workflow (7-12 Requests)
+1. **Intake (parallel):** Run `intake.py` + read `case.json`, `task.md`, `figure-workorder.json`, small `.md`/`.csv`. `MODE=BLOCKED_MISSING_INPUT` -> run `BLOCKED_CMD` and stop.
+2. **Inspect:** Read `FULL_TEXT`/`KEY_SECTIONS`/`TABLES`/`PDF_PAGES` from stdout (read `work/intake_summary.json` if `[TRUNC`); `read_image` key `work/pdf_pages/*.png`.
+3. **Build:** Write `work/build_figure.py` (~80-150 LOC, zone header) in 1 write via Quick-Card (no raw XML/`plan.txt`). **NEVER** `ls`/`glob` `SKILL_DIR` or read/grep `scripts/*.py`, `palettes_and_motifs.json`, `--help` via `read`/`grep`/`pwsh`/`bash` unless a call errors (`add_*` ignore `**_extra`).
+4. **Checkpoint:** ALWAYS `python -B` (never bare `python`). Run `audit_export.py --mode checkpoint --run-script work/build_figure.py ...` (**NEVER** standalone `build_figure.py`, `probe*.py`, `crop_*.png`, `verify_*.py` -- it audits DOM/defs/fonts/`edit_probe`/PDF/diff/badges; standalone `.drawio` renders PNG/PDF).
+5. **Verify & Seal:** View `PREVIEW_PNG` once. Clean -> `SEAL_CMD` (`<1s`); else 1 batched fix + `POLISH_CMD`/`REPAIR_CMD`, then seal. **STOP** on `[FINAL_LOCKED_STOP_NOW]` (**NEVER** read/edit `output/result.json` or re-run `audit_export`).
 
 ## Grammar
-- 3-Axis&Reactions: polarity x directness(direct solid/indirect dashed/hypothetical dotted) x PTM/LOF(ptm,lof); unresolved=unspecified. conversion=substrate->product only(NEVER enzyme/gene->metabolite); enzymes=add_catalysis_to_edge; cofactors=add_cofactor_arc. For coupled redox reactions catalyzed by one enzyme (A->B + C->D), attach the enzyme via add_catalysis_to_edge to the primary conversion and couple the co-reactant via add_cofactor_arc. Greek(α/β/γ).
-- Membranes&Quant: Transporters/ectoenzymes ON membrane(add_receptor); archetype="peripheral"=inner-leaflet lipid-anchored; solutes through transporters; antibody_y=cognate antigen only. Panel B 60-75% height; align dual-state rows; merge synonyms; kind="gene" italic; WT polarity on lof=True; zero-centered RdBu_r(log2fc,quant_vlim)+is_na=True(hatch,not 0); add_conflict_callout=real conflicts only.
-
-## Micro-Behaviors
-- Canvas(1320,840)(content_top=72 w/ title+sub; fonts scale auto for 180mm print); add_panel hdr 30px->(x+12,y+42,w-24,h-54); add_compartment kind: extracellular|cytosol|nucleus|mitochondrion|er|golgi|vesicle|lysosome|generic.
-- add_node: auto_size=True grows w(<=360)&h; log2fc auto-appends "{quant_label} ±x.xx" & is_na=True appends "NA"(no dup in sublabel). add_edge: auto-curves around intervening nodes; curve |c|<=1.2 frac or >1.2 px; polarity="unspecified"=gray arrowhead-free line.
-- add_cofactor_arc(edge_id,"ATP","ADP",side="auto") takes label strings(not node IDs)&avoids overlaps; bc.distribute_row(ix,y,iw,n), bc.distribute_col(x,iy,ih,n), c.place_ring_enzymes(eids,specs,offset=76) avoid pixel/trig math.
-- add_diverging_bar_panel=native SVG+<text>+SEM+NA hatch; add_text_note y=top edge; add_auto_legend auto-grows height, dedups neutralized swatches, hides colorbar w/o log2fc. Blockers=XML/defs,DOM clip/text-overlap,missing glyphs,edit badge-border,blank PNG/bad PDF,probe drift; ORPHAN_NODE/LOW_CONTRAST/EDGE_CROSSES_NODE/ENZYME_CONVERSION_MISUSE=+0 [WARN].
+- **3-Axis & Reactions:** *polarity* (marker+color) x *directness* (solid/dashed/dotted) x *PTM/LOF* (`ptm`,`lof`); unresolved=`unspecified`. `conversion`=substrate->product only; enzymes via `add_catalysis_to_edge`; cofactors via `add_cofactor_arc(eid,sub,prod)` (`""` for 1-sided).
+- **Membranes & Layout:** Transporters/ectoenzymes ON membrane (`add_receptor`); solutes *through* transporters; `antibody_y` -> cognate antigen only. Align dual-state rows; merge synonyms; italicize genes (`kind="gene"`); WT polarity on `lof=True`. Use `layout_grid`, `distribute_row`/`col`, `place_ring_enzymes`.
+- **4-Channel & Auto:** `log2fc=` (zero-centered `RdBu_r`, `quant_vlim=`), `weight=` (node size/edge width), `significance=` (stars/badge), `is_na=True` (hatch, not `0`). `compartment=None` auto-infers from enclosing organelle/cell/compartment/membrane. `add_auto_legend(y=None)` grows height; `add_diverging_bar_panel` auto-nests; `add_conflict_callout` for real conflicts only.
 
 ## Inline API Quick-Card
 ```python
-import sys;sys.path.insert(0,"<SKILL_DIR>/scripts");import bio_canvas as bc,_svg_edit as se
-# intake: python -B <SKILL_DIR>/scripts/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
-# all add_*: compartment,species="human",source_ref=None
-bc.layout_grid(x,y,w,h,cols,rows,pad_x=16,pad_y=16);bc.map_rdbu_r(val,vlim=3.5)#[r][c]=(cx,cy,cw,ch)
-bc.distribute_row(ix,y,iw,n);bc.distribute_col(x,iy,ih,n)
-c=bc.Canvas(width=1320,height=840,title="",subtitle="",case_id="",quant_vlim=3.5,quant_label="log2FC",lang="en")
-c.add_panel(pid,title,x,y,w,h,letter=None);c.add_compartment(cid,label,x,y,w,h,kind="cytosol",dashed=0)
+import sys;sys.path.insert(0,"/skills/weekly-skill/scripts");import bio_canvas as bc,_svg_edit as se
+# intake: python -B /skills/weekly-skill/scripts/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
+g=bc.layout_grid(x,y,w,h,cols,rows,pad_x=16,pad_y=16);fl,tx=bc.map_rdbu_r(val,vlim=3.5)#[r][c]=(cx,cy,cw,ch)
+xs=bc.distribute_row(ix,y,iw,n);ys=bc.distribute_col(x,iy,ih,n)
+c=bc.Canvas(width=1320,height=840,title="",subtitle="",case_id="",quant_vlim=3.5,quant_label="log2FC",lang="en",default_source_ref=None)
+r=c.add_panel(pid,title,x,y,w,h,letter=None)#->(ix,iy,iw,ih)
+r=c.add_compartment(cid,label,x,y,w,h,kind="cytosol",dashed=False)#extracellular|cytosol|nucleus|er|golgi|vesicle|lysosome
 c.add_membrane(mid,x1,y1,x2,y2,thickness=20,label=None,style="bilayer")
-c.add_cell(cid,label,x,y,w,h,kind="t_cell",membrane_thickness=11,row_label=None)
-c.add_organelle(oid,label,x,y,w,h,kind="mitochondrion")#nucleus|er|golgi|vesicle
-c.add_receptor(rid,label,cx,cy,w=130,h=46,orientation="h",archetype="single_pass",sublabel=None,log2fc=None,is_na=0,lof=0,ptm=None)
+r=c.add_cell(cid,label,x,y,w,h,kind="t_cell",membrane_thickness=11,row_label=None)
+r=c.add_organelle(oid,label,x,y,w,h,kind="mitochondrion")#nucleus|er|golgi|vesicle
+c.add_receptor(rid,label,cx,cy,w=130,h=46,orientation="h",archetype="dimer",sublabel=None,log2fc=None,is_na=False,lof=False,ptm=None,compartment=None,source_ref=None)
 #h|v; single_pass|dimer|channel|gpcr|peripheral|antibody_y
-c.add_node(nid,label,cx,cy,w=136,h=48,kind="protein",shape=None,sublabel=None,log2fc=None,is_na=0,lof=0,ptm=None,ptm_pos="ne",conflict=0,italic=None,auto_size=1)
+c.add_node(nid,label,cx,cy,w=136,h=48,kind="protein",shape=None,sublabel=None,log2fc=None,is_na=False,lof=False,ptm=None,ptm_pos="ne",conflict=False,italic=None,auto_size=True,compartment=None,species="human",weight=None,significance=None,source_ref=None)
 #protein|receptor|kinase|enzyme|phosphatase|tf|gene|complex|metabolite|drug|cytokine|process|cell
-c.add_dna_tss(did,gene_label,cx,cy,w=170,motif=None,log2fc=None,is_na=0)
-c.add_domain_bar(bid,protein_label,x,y,w,length_aa,domains,sites=None,h=30)#(s,e,lbl,col);(pos,lbl,col)
-nids,eids=c.add_cycle_nodes(prefix,items,cx,cy,rx,ry,start_deg=-90,clockwise=1,auto_edges=1,edge_polarity="conversion")#[{id,label,kind?,log2fc?,is_na?}]
-c.place_ring_enzymes(eids,specs,offset=76)#[{id,label,log2fc?,is_na?}]|(i,dict)
-eid,mid=c.add_edge(src,dst,polarity="activation",directness="direct",label=None,ptm=None,style="auto",port_src="auto",port_dst="auto",via=None,curve=0,eid=None)
+c.add_dna_tss(did,gene_label,cx,cy,w=170,motif=None,log2fc=None,is_na=False,compartment=None,species="human",source_ref=None)
+c.add_domain_bar(bid,protein_label,x,y,w,length_aa,domains,sites=None,h=30,source_ref=None)#(s,e,lbl,col);(pos,lbl,col)
+nids,eids=c.add_cycle_nodes(prefix,items,cx,cy,rx,ry,start_deg=-90,clockwise=1,auto_edges=1,edge_polarity="conversion",compartment=None)
+c.place_ring_enzymes(eids,specs,offset=76,compartment=None)# [{id,label,log2fc?,source_ref?}]|(i,dict)
+eid,mid=c.add_edge(src,dst,polarity="activation",directness="direct",label=None,ptm=None,style="auto",port_src="auto",port_dst="auto",via=None,curve=0,weight=None,source_ref=None,eid=None)
 #activation|inhibition|catalysis|conversion|reversible|binding|recruitment|translocation|cleavage|unspecified
 #direct|indirect|hypothetical; auto|straight|ortho|curve; auto|n|s|e|w
-c.add_catalysis_to_edge(enz_id,edge_id,label=None,polarity="catalysis",style="curve",curve=0)
-c.add_cofactor_arc(edge_id,sub_lbl,prod_lbl,side="auto",radius=26)
+c.add_catalysis_to_edge(enz_id,edge_id,label=None,polarity="catalysis",style="curve",curve=0,source_ref=None)#pointer only; place enz at real cx,cy
+c.add_cofactor_arc(edge_id,sub_lbl,prod_lbl,side="auto",radius=26)# "" for 1-sided
 c.add_text_note(text,x,y,w=None,fs=11,color="#334155",bold=0,italic=0,align="start",bg=None,border=None)
-c.add_conflict_callout(x,y,w,items,title="")
-c.add_diverging_bar_panel(x,y,w,h,items,title,metric_label="NES",vlim=None,letter=None,show_balance=1,summary_bullets=None)#[{label,value,sem?,pval?,is_na?}]
+c.add_conflict_callout(x,y,w,items,title="Notes & Data Conflicts")
+c.add_diverging_bar_panel(x,y,w,h,items,title,metric_label="NES",vlim=None,letter=None,show_balance=1,summary_bullets=None)
 c.add_matplotlib_panel(fig,x,y,w,h,panel_id="mpl",letter=None,title=None)
 c.add_auto_legend(x=24,y=None,w=None,lang=None,extra_items=None,show_italic_rule=1)
 c.add_decision("...");c.save("work/fig.svg","work/manifest.json")
-t,r=se.load_svg(p);el=se.find_by_id(r,"id");se.find_text(r,"q")
+t,r=se.load_svg(p);el=se.find_by_id(r,"id");els=se.find_text(r,"q")
 se.set_text(el,"t");se.set_attr(el,stroke="#B91C1C");se.set_style_prop(el,"fill","#FFF")
 se.ensure_marker(r,mid,kind);se.set_edge_marker(r,el,marker_end=mid,stroke="#B91C1C")
 se.add_ptm_badge(r,par,bid,"P",x,y,avoid_borders=[y1,y2]);se.save_svg_and_diff(t,orig,out,rec,notes)
-se.edit_drawio(src,out,edits,rec)#set_label|set_style|set_geometry|add_cell|add_edge|remove_cell
-# export: python -B <SKILL_DIR>/scripts/audit_export.py --mode checkpoint|fast|final|blocked --svg work/fig.svg --out /app/output [--run-script f --manifest m --intake i --diff-source s --status partial --preview-checked --decision d --extra-json x]
+se.edit_drawio(src,out,edits,rec)#set_label(id,label)|set_style(id,props|style)|set_geometry(id,x,y,width,height)|add_cell(id,label,x,y,w,h)|add_edge(id,source,target)|remove_cell(id)
+# export: python -B /skills/weekly-skill/scripts/audit_export.py --mode checkpoint|fast|final|blocked --svg work/fig.svg --out-dir /app/output [--run-script f --manifest m --intake i --diff-source s --edited-drawio d --status partial --preview-checked --decision d --uncertainty u --confirm-item c --extra-json x]
 ```
-Refs: references/{layout_recipes,bio_visual_grammar}.md, examples/*.md
+Refs: `references/{layout_recipes,bio_visual_grammar}.md`, `examples/*.md`.

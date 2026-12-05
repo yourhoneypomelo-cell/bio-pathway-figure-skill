@@ -11,7 +11,7 @@ except ImportError:
   import xml.etree.ElementTree as _ET
   USING_LXML = False
 SVG_NS, XLINK_NS = "http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"
-_FONT = "Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans','Noto Sans CJK SC',sans-serif"
+_FONT = "Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans','Noto Sans CJK SC','Source Han Sans SC','WenQuanYi Micro Hei','WenQuanYi Zen Hei','Microsoft YaHei','SimHei',sans-serif"
 _CSS = frozenset("stroke fill stroke-width stroke-dasharray opacity marker-end marker-start marker-mid font-family font-size font-weight font-style text-anchor display visibility".split())
 _LV = frozenset("rect circle ellipse polygon polyline line path text image use".split())
 _CAM = {"viewbox": "viewBox", "refx": "refX", "refy": "refY", "markerwidth": "markerWidth", "markerheight": "markerHeight", "markerunits": "markerUnits", "preserveaspectratio": "preserveAspectRatio"}
@@ -78,10 +78,12 @@ def set_style_prop(elem, prop, val):
 def set_attr(elem, **attrs):
   for rk, val in attrs.items():
     k = f"{{{XLINK_NS}}}{rk[6:]}" if rk.startswith("xlink_") else (_CAM.get(rk.lower(), rk) if "_" not in rk else rk.replace("_", "-"))
-    sv = None if val is None else str(val)
+    kl, sv = k.lower(), (None if val is None else str(val))
     elem.attrib.pop(k, None) if sv is None else elem.set(k, sv)
-    if k.lower() in _CSS and (any(pk.lower() == k.lower() for pk, _ in _ps(elem.get("style"))) or (elem.get("class") and sv is not None)):
-      set_style_prop(elem, k, sv)
+    if kl in _CSS:
+      ov = "none" if sv is None and kl in ("stroke-dasharray", "marker-end", "marker-start") else sv
+      if any(pk.lower() == kl for pk, _ in _ps(elem.get("style"))) or elem.get("class") or (sv is None and ov == "none"):
+        set_style_prop(elem, k, ov)
   return elem
 def _fit(node, txt, toks):
   pat = re.compile(rf"(?<!\w)({'|'.join(re.escape(t) for t in sorted(set(toks), key=len, reverse=True))})(?!\w)")
@@ -113,8 +115,14 @@ def set_text(elem, new_text, italic_tokens=None):
   if len(lns) == 1:
     _fit(elem, lns[0], toks) if toks else setattr(elem, "text", lns[0])
     return elem
-  elem.text, xa = None, elem.get("x") or fx or "0"
-  mf = re.search(r"[\d.]+", elem.get("font-size") or next((v for k, v in _ps(elem.get("style")) if k.lower() == "font-size"), "12"))
+  px, p_ = None, elem.getparent() if hasattr(elem, "getparent") else None
+  par = p_ if p_ is not None and _ln(p_.tag) in ("text", "tspan") else None
+  while p_ is not None and px is None and _ln(p_.tag) in ("text", "tspan"):
+    px, p_ = p_.get("x"), p_.getparent()
+  elem.text, xa = None, elem.get("x") or px or fx or "0"
+  fs = elem.get("font-size") or next((v for k, v in _ps(elem.get("style")) if k.lower() == "font-size"), None)
+  if not fs and par is not None: fs = par.get("font-size") or next((v for k, v in _ps(par.get("style")) if k.lower() == "font-size"), None)
+  mf = re.search(r"[\d.]+", fs or "12")
   lh = f"{(float(mf[0]) if mf else 12.0) * 1.25:.1f}"
   for i, ln in enumerate(lns):
     ts = _ET.SubElement(elem, _st("tspan"), x=xa, dy="0" if i == 0 else lh)
@@ -136,7 +144,7 @@ def ensure_marker(root, mid, kind="inhibition", color="#B91C1C"):
 def set_edge_marker(root, edge_elem, marker_end=None, marker_start=None, stroke=None, dasharray=None):
   r = _rt(root)
   col = stroke or edge_elem.get("stroke") or next((v for k, v in _ps(edge_elem.get("style")) if k.lower() == "stroke"), None)
-  upd = ({} if stroke is None else {"stroke": stroke}) | ({} if dasharray is None else {"stroke-dasharray": None if dasharray in ("", "none") else dasharray})
+  upd = ({} if stroke is None else {"stroke": stroke}) | ({} if dasharray is None else {"stroke-dasharray": None if str(dasharray).strip().lower() in ("", "none") else dasharray})
   for at, sp in (("marker-end", marker_end), ("marker-start", marker_start)):
     if sp is None: continue
     s = sp.strip()
@@ -156,7 +164,8 @@ def add_ptm_badge(root, parent, bid, text, x, y, w=None, h=22.0, fill="#FEF3C7",
   req = bh / 2 + 16.0
   if ys and not all(abs(cy - by) >= req - 1e-6 for by in ys):
     pts = re.split(r"[\s,]+", (r.get("viewBox") or "").strip())
-    vb = (float(pts[1]), float(pts[1]) + float(pts[3])) if len(pts) == 4 and pts[0] else None
+    try: vb = (float(pts[1]), float(pts[1]) + float(pts[3])) if len(pts) == 4 and pts[0] else None
+    except ValueError: vb = None
     ok = lambda v: all(abs(v - by) >= req - 1e-6 for by in ys)
     cs = [v for by in ys for v in (by - req - .5, by + req + .5)] + [cy + s * k * 4 for k in range(1, 32) for s in (-1, 1)]
     cy = min([c for c in cs if ok(c) and (not vb or vb[0] <= c - bh / 2 and c + bh / 2 <= vb[1])] or [c for c in cs if ok(c)] or [cy], key=lambda c: abs(c - cy))
