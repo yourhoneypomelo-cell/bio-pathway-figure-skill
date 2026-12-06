@@ -244,7 +244,10 @@ def _dr(v):
   b=i=0;rs=[]
   for tk in re.split(r"(<[^>]+>)",rl):
    if tk[:1]=="<"and tk[-1:]==">":t=(tk[1:-1].lower().split()or[""])[0];b+=(t in("b","strong"))-(t in("/b","/strong")and b>0);i+=(t in("i","em"))-(t in("/i","/em")and i>0)
-   elif t:=_rs(r"[ \t]+"," ",html.unescape(tk).replace("\xa0"," ")):st=(b>0,i>0);rs[-1:]=[(rs[-1][0]+t,*st)]if rs and rs[-1][1:]==st else[(t,*st)]
+   elif t:=_rs(r"[ \t]+"," ",html.unescape(tk).replace("\xa0"," ")):
+    st=(b>0,i>0)
+    if rs and rs[-1][1:]==st:rs[-1]=(rs[-1][0]+t,*st)
+    else:rs.append((t,*st))
   if rs:
    rs[0],rs[-1]=(rs[0][0].lstrip(),*rs[0][1:]),(rs[-1][0].rstrip(),*rs[-1][1:])
    if rs:=[r for r in rs if r[0]]:o.append(rs)
@@ -370,8 +373,9 @@ def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
   lc=elbs.get(c[0]);lr,lkv=(_dr(c[1]),kv)if c[1].strip()else((_dr(lc[1]),{**kv,**lc[3]})if lc else([],kv))
   if lr:
    i=max(range(len(ps)-1),key=lambda j:_hy(ps[j+1][0]-ps[j][0],ps[j+1][1]-ps[j][1]));fs=max(8.5,_df(lkv.get("fontSize"),10.5))
-   lw,lh=max(_ew("".join(z[0]for z in ln),fs)for ln in lr)+10,len(lr)*fs*1.28+4;bx,by=(ps[i][0]+ps[i+1][0]-lw)/2,(ps[i][1]+ps[i+1][1]-lh)/2
-   els+=[f'<path d="M{bx:.1f},{by:.1f}h{lw:.1f}v{lh:.1f}h{-lw:.1f}z" fill="#fff"/>',*_dt(lr,bx,by,lw,lh,lkv,sc,10.5)]
+   lw,lh=max(_ew("".join(z[0]for z in ln),fs)for ln in lr)+10,len(lr)*fs*1.28+4;dx,dy=ps[i+1][0]-ps[i][0],ps[i+1][1]-ps[i][1];mx,my=(ps[i][0]+ps[i+1][0])/2,(ps[i][1]+ps[i+1][1])/2
+   bx,by=(mx+8,my-lh/2)if abs(dx)<abs(dy)*.7 else(mx-lw/2,my-lh-6)
+   els+=[f'<rect data-halo="1" x="{bx:.1f}" y="{by:.1f}" width="{lw:.1f}" height="{lh:.1f}" rx="3" fill="#fff" fill-opacity="0.93"/>',*_dt(lr,bx,by,lw,lh,lkv,sc,10.5)]
   ge_.append(f'<g id="{_sid(c[0])}">{"".join(els)}</g>')
- op.write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="{vw}" height="{vh}" viewBox="{vx} {vy} {vw} {vh}" font-family="{_dq(_F)}">\n'+((f'<defs>{"".join(defs.values())}</defs>\n')if defs else"")+f'<rect id="drawio-bg" x="{vx}" y="{vy}" width="{vw}" height="{vh}" fill="#FFFFFF"/>\n'+"\n".join(f'<g id="layer-{n}">{"".join(a)}</g>'for n,a in(("compartments",gc),("nodes",gn),("edges",ge_))if a)+"\n</svg>\n",_U,newline="\n")
+ op.write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="{vw}" height="{vh}" viewBox="{vx} {vy} {vw} {vh}" font-family="{_dq(_F)}">\n'+((f'<defs>{"".join(defs.values())}</defs>\n')if defs else"")+f'<rect id="drawio-bg" x="{vx}" y="{vy}" width="{vw}" height="{vh}" fill="#FFFFFF"/>\n'+"\n".join(f'<g id="drawio-layer-{n}">{"".join(a)}</g>'for n,a in(("compartments",gc),("nodes",gn),("edges",ge_))if a)+"\n</svg>\n",_U,newline="\n")
  return{"ok":T,"svg_path":_S(op),"backend":"stdlib_mxgraph","width":float(vw),"height":float(vh),"nodes":len(ct_)+len(nd_),"edges":len(ge_)}

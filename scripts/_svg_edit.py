@@ -22,7 +22,7 @@ _pd=lambda e:{a.strip().lower():b.strip()for x in(e.get("style")or"").split(";")
 _ch=lambda p,t:next((c for c in p if _tg(c)==t),N)
 _gp=lambda e,p:e.get(p)or _pd(e).get(p)
 def _wb(p,d):q=_P(p);q.parent.mkdir(parents=T,exist_ok=T);q.write_bytes(d)
-_wj=lambda p,o:p is not N and _wb(p,(json.dumps(o,ensure_ascii=F,indent=2)+"\n").encode(_U))
+_wj=lambda p,o:_is(p,(_s,_P))and bool(_s(p).strip())and _wb(p,(json.dumps(o,ensure_ascii=F,indent=2)+"\n").encode(_U))
 def _pb(r):
  r=r.removeprefix(b"\xef\xbb\xbf")
  if USING_LXML:return _E.fromstring(r,parser=_E.XMLParser(remove_comments=F,strip_cdata=F,resolve_entities=F,huge_tree=T))
