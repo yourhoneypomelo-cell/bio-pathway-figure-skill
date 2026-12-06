@@ -165,9 +165,10 @@ def edit_drawio(src_path,out_path,edits,record_path=N):
  if not pgs:raise ValueError(f"No diagram in {src_path}")
  oc=sum(sum(1 for c in gr(m)if _tg(c)in(M,*_W))for _,_,m,_ in pgs);ap,sk,ad,rm,md,sq=[],[],[],[],set(),1
  for i,ed in enumerate(edits):
-  eg=ed.get;a,ps,cid=_s(eg("op","")).lower(),eg("page"),_s(eg("id",""))
+  eg=ed.get;ra,ps,cid=_s(eg("op","")).lower(),eg("page"),_s(eg("id",""))
+  a={"set_text":"set_label","text":"set_label","rename":"set_label","add_node":"add_cell","add_vertex":"add_cell","delete_cell":"remove_cell","delete":"remove_cell","remove":"remove_cell"}.get(ra,ra)
   g=gr((pgs[ps]if _is(ps,int)and 0<=ps<len(pgs)else next((p for p in pgs if ps is not N and p[1]==_s(ps)),pgs[0]))[2])
-  lb,pa=_s(eg("label",eg("value",""))),_s(eg("parent")or"1")
+  lb,pa=_s(eg("label",eg("text",eg("value","")))),_s(eg("parent")or"1")
   if a in("add_cell","add_edge"):
    while not cid or df(g,cid)[0]is not N:cid,sq=f"edit-{a[4:]}-{sq}",sq+1
    ie=a=="add_edge";gm=_S(_S(g,M,id=cid,value=lb,style=_s(eg("style")or("edgeStyle=orthogonalEdgeStyle;html=1;endArrow=classic;"if ie else"rounded=1;whiteSpace=wrap;html=1;")),parent=pa,**({"edge":"1",**{k:_s(ed[k])for k in("source","target")if eg(k)}}if ie else{"vertex":"1"})),G,**({"relative":"1"}if ie else{k:_s(eg(k,eg(ak,dv)))for k,ak,dv in(("x","x",0),("y","y",0),("width","w",120),("height","h",48))}),**A)
