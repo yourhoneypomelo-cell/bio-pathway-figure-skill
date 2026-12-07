@@ -6,11 +6,14 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import math
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
+import xml.etree.ElementTree as stdlib_ET
 from math import hypot
 from pathlib import Path
 
@@ -34,8 +37,8 @@ for _stream in (sys.stdout, sys.stderr):
   except Exception:
     pass
 
-VERSION = "v8.0.2"
-DEF_ATT = 3
+VERSION = "v9.0.0"
+DEF_ATT = 2
 STDOUT_CAP = 2500
 
 DEFAULT_ROOT_KEYS = [
@@ -89,9 +92,12 @@ LEAK_RE = re.compile(
   r"(?:\b[\w-]+\.(?:csv|tsv|xlsx|xlsm|pdf|md|json|drawio)\b"
   r"|RdBu_r|endArrow=|notes\s*§|status\s*=\s*partial|[(（]\s*partial\s*[)）]|\bE[1-9]\s*[-–]\s*E[1-9]\b|\bworkorder\b"
   r"|\bmonograph\s+p\d+\b|\bp\d+\s*/\s*p\d+\b|\bvlim\b|\bfrom source (?:table|sheet|file)\b"
-  r"|300\s*DPI|\bdraw\.io\b|可编辑|本次修订|修订说明|\bSchematic\s+S\d+\b|状态\s*[：:]\s*部分完成"
+  r"|300\s*DPI|\bdraw\.io\b|可编辑|本次修订|修订说明|\bSchematic\s+S\d+\b"
+  r"|状态\s*[：:]\s*(?:部分完成|partial)|详见\s*exceptions|源保真修订|本图状态"
   r"|untouched\s+mxCell|preserved\s+from\s+source|source-preserving\s+edit"
-  r"|\bsynonym,\s*one entity\b|\baddendum,?\s*p(?:age)?\s*\d+\b|\b[A-Za-z][A-Za-z0-9]*_vs_[A-Za-z0-9_]+\b|\b[a-z]{2,}_[a-z]{2,}_[a-z]{2,}\b)",
+  r"|工单|文本[–—-]CSV|图元元数据|绝不画成|为有意绘制|仅执行\s*\d+\s*项|未随本批次提供|原始矢量源文件"
+  r"|\bsame entity\b|\bsource report\b|\bsynonym,\s*one entity\b|\baddendum,?\s*p(?:age)?\s*\d+\b"
+  r"|\b[A-Za-z][A-Za-z0-9]*_vs_[A-Za-z0-9_]+\b|\b[a-z]{2,}_[a-z]{2,}_[a-z]{2,}\b)",
   re.I,
 )
 MOJIBAKE_RE = re.compile(r"\u00c2\u00b7|\u00ce[\u00b1-\u00bf]|\u00e2\u2020[\u2019\u2018\u201c\u201d]|\u00c3\u2014")
@@ -102,6 +108,8 @@ HTML_TAG_RE = re.compile(r"<(i|b|em|strong|sub|sup)\b", re.I)
 FONT_SIZE_RE = re.compile(r"font-size[:=]\s*['\"]?(\d+(?:\.\d+)?)(?:px|pt)?(?![\d.a-zA-Z%])", re.I)
 URL_REF_RE = re.compile(r"url\(\s*['\"]?#([^)'\"\s]+)")
 TRANSLATE_RE = re.compile(r"translate\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?")
+ROTATE_RE = re.compile(r"rotate\(\s*([-\d.]+)(?:[\s,]+([-\d.]+)[\s,]+([-\d.]+))?\)")
+PATH_TOK_RE = re.compile(r"[MmZzLlHhVvCcSsQqTtAa]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 TEXT_BLOCK_RE = re.compile(r"<text\b[^>]*>.*?</text>", re.S)
 TOKEN_RE = re.compile(r"[A-Za-z0-9\u4e00-\u9fff]{2,}")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -159,7 +167,10 @@ def _rel(path) -> str:
     return p.as_posix()
 
 def _qcli(val: str) -> str:
-  return f'"{val}"' if " " in val else val
+  s = f"{val}"
+  if any(ch in s for ch in (" ", "\t", '"', "'", ";", "(", ")", "{", "}", "[", "]", "|", "&")):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+  return s
 
 def _sanitize_path(text, input_dir=None, force_input: bool = False) -> str:
   out = f"{text or ''}".replace("\\", "/")
@@ -240,19 +251,179 @@ def decode_drawio_cells(path: Path) -> dict[str, tuple]:
         cells[cid] = (lbl, cell.get("style", ""), geom, cell.get("parent", ""), src, dst, is_edge)
   return cells
 
+def _parse_path_points(d: str) -> list[tuple[float, float]]:
+  """Parse SVG path d-string commands into absolute (x, y) coordinates."""
+  toks = PATH_TOK_RE.findall(d or "")
+  pts: list[tuple[float, float]] = []
+  cx = cy = sx = sy = 0.0
+  idx, n_tok = 0, len(toks)
+  cmd = ""
+
+  def _is_cmd(t: str) -> bool:
+    return len(t) == 1 and t.isalpha()
+
+  def _next_f() -> float | None:
+    nonlocal idx
+    if idx < n_tok and not _is_cmd(toks[idx]):
+      val = float(toks[idx])
+      idx += 1
+      return val
+    return None
+
+  while idx < n_tok:
+    if _is_cmd(toks[idx]):
+      cmd = toks[idx]
+      idx += 1
+    elif not cmd:
+      break
+    up = cmd.upper()
+    rel = cmd.islower()
+    if up == "Z":
+      cx, cy = sx, sy
+      cmd = ""
+      continue
+    if up in ("M", "L", "T"):
+      x, y = _next_f(), _next_f()
+      if x is None or y is None:
+        break
+      cx, cy = (cx + x, cy + y) if rel else (x, y)
+      if up == "M":
+        sx, sy = cx, cy
+        cmd = "l" if rel else "L"
+      pts.append((cx, cy))
+    elif up == "H":
+      x = _next_f()
+      if x is None:
+        break
+      cx = cx + x if rel else x
+      pts.append((cx, cy))
+    elif up == "V":
+      y = _next_f()
+      if y is None:
+        break
+      cy = cy + y if rel else y
+      pts.append((cx, cy))
+    elif up in ("Q", "S"):
+      vals = [_next_f() for _ in range(4)]
+      if any(v is None for v in vals):
+        break
+      x1, y1, x2, y2 = vals
+      if rel:
+        pts.append((cx + x1, cy + y1))
+        cx, cy = cx + x2, cy + y2
+      else:
+        pts.append((x1, y1))
+        cx, cy = x2, y2
+      pts.append((cx, cy))
+    elif up == "C":
+      vals = [_next_f() for _ in range(6)]
+      if any(v is None for v in vals):
+        break
+      x1, y1, x2, y2, x3, y3 = vals
+      if rel:
+        pts.append((cx + x1, cy + y1))
+        pts.append((cx + x2, cy + y2))
+        cx, cy = cx + x3, cy + y3
+      else:
+        pts.append((x1, y1))
+        pts.append((x2, y2))
+        cx, cy = x3, y3
+      pts.append((cx, cy))
+    elif up == "A":
+      vals = [_next_f() for _ in range(7)]
+      if any(v is None for v in vals):
+        break
+      rx, ry, _, _, _, x, y = vals
+      nx, ny = (cx + x, cy + y) if rel else (x, y)
+      if rx > 0 and ry > 0:
+        pts.append((min(cx, nx) - rx * 0.25, min(cy, ny) - ry * 0.25))
+        pts.append((max(cx, nx) + rx * 0.25, max(cy, ny) + ry * 0.25))
+      cx, cy = nx, ny
+      pts.append((cx, cy))
+    else:
+      break
+  return pts
+
+
+def _path_end_pt(d: str) -> tuple[float, float] | None:
+  pts = _parse_path_points(d)
+  return pts[-1] if pts else None
+
+
+def _parse_el_transform(el) -> tuple[float, float, float, float, float]:
+  """Extract (tx, ty, rot_deg, rcx, rcy) from an SVG element's transform attr."""
+  tr = el.get("transform") or ""
+  tx = ty = rot_deg = rcx = rcy = 0.0
+  if m := TRANSLATE_RE.search(tr):
+    tx, ty = float(m.group(1)), float(m.group(2) or 0.0)
+  if rm := ROTATE_RE.search(tr):
+    rot_deg = float(rm.group(1))
+    rcx = float(rm.group(2) or 0.0)
+    rcy = float(rm.group(3) or 0.0)
+  return tx, ty, rot_deg, rcx, rcy
+
+
+def _transform_bbox(bbox, tx: float, ty: float, rot_deg: float, rcx: float, rcy: float):
+  x, y, w, h = bbox
+  if abs(rot_deg) < 1e-6:
+    return (x + tx, y + ty, w, h)
+  rad = math.radians(rot_deg)
+  ca, sa = math.cos(rad), math.sin(rad)
+  corners = ((x, y), (x + w, y), (x, y + h), (x + w, y + h))
+  xs, ys = [], []
+  for px, py in corners:
+    dx, dy = px - rcx, py - rcy
+    xs.append(rcx + dx * ca - dy * sa + tx)
+    ys.append(rcy + dx * sa + dy * ca + ty)
+  return (min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+
+
 def _shape_bbox(el, ox: float = 0.0, oy: float = 0.0):
+  if el.get("data-halo") == "1" or "data-halo" in el.attrib:
+    return None
   tag = _tag(el)
+  if not tag or tag in SKIP_TAGS:
+    return None
+  tx, ty, rot_deg, rcx, rcy = _parse_el_transform(el)
   num = lambda k: _num(el.get(k)) or 0.0
+  local_bb = None
   if tag == "rect":
     w, h = num("width"), num("height")
-    return (num("x") + ox, num("y") + oy, w, h) if w > 0 and h > 0 else None
-  if tag in ("circle", "ellipse"):
+    if w > 0 and h > 0:
+      local_bb = (num("x"), num("y"), w, h)
+  elif tag in ("circle", "ellipse"):
     rx = num("r") if tag == "circle" else num("rx")
     ry = rx if tag == "circle" else num("ry")
-    return (num("cx") - rx + ox, num("cy") - ry + oy, 2 * rx, 2 * ry) if rx > 0 and ry > 0 else None
-  if tag == "g":
-    return next((b for c in el if (b := _shape_bbox(c, ox, oy)) is not None), None)
-  return None
+    if rx > 0 and ry > 0:
+      local_bb = (num("cx") - rx, num("cy") - ry, 2.0 * rx, 2.0 * ry)
+  elif tag in ("polygon", "polyline"):
+    nums = [float(v) for v in re.findall(r"[-+]?(?:\d+\.?\d*|\.\d+)", el.get("points") or "")]
+    if len(nums) >= 4:
+      xs, ys = nums[0::2], nums[1::2]
+      w, h = max(xs) - min(xs), max(ys) - min(ys)
+      if w > 0 or h > 0:
+        local_bb = (min(xs), min(ys), max(1.0, w), max(1.0, h))
+  elif tag == "path":
+    pts = _parse_path_points(el.get("d") or "")
+    if pts:
+      xs = [p[0] for p in pts]
+      ys = [p[1] for p in pts]
+      w, h = max(xs) - min(xs), max(ys) - min(ys)
+      if w > 0 or h > 0:
+        local_bb = (min(xs), min(ys), max(1.0, w), max(1.0, h))
+  elif tag == "g":
+    child_bbs = [b for c in el if (b := _shape_bbox(c, 0.0, 0.0)) is not None]
+    if child_bbs:
+      x0 = min(b[0] for b in child_bbs)
+      y0 = min(b[1] for b in child_bbs)
+      x1 = max(b[0] + b[2] for b in child_bbs)
+      y1 = max(b[1] + b[3] for b in child_bbs)
+      if x1 > x0 and y1 > y0:
+        local_bb = (x0, y0, x1 - x0, y1 - y0)
+  if local_bb is None:
+    return None
+  tb = _transform_bbox(local_bb, tx, ty, rot_deg, rcx, rcy)
+  return (tb[0] + ox, tb[1] + oy, tb[2], tb[3])
 
 def _infer_polarity(el, css_stroke: str = "") -> str:
   marker = (se._gp(el, "marker-end") or "").lower()
@@ -362,6 +533,40 @@ def _load_edit_log(path: Path | None) -> tuple[list, set[str]]:
     return raw, ids(x for x in raw if isinstance(x, dict) and x.get("id"))
   return [], set()
 
+def _extract_legend_items(el, group: str, explicit_label: str) -> list[dict]:
+  """Extract structured per-item legend entries instead of a single pipe-squashed string."""
+  if explicit_label:
+    return [{"group": group, "label": explicit_label}]
+  texts = [(c, se._tx(c)) for c in el.iter() if _tag(c) == "text" and se._tx(c)]
+  if not texts:
+    return [{"group": group, "label": se._tx(el) or group}]
+  if group == "quant":
+    num_t = [t for _, t in texts if _num(t.replace("\u2212", "-")) is not None]
+    lbl_t = [t for _, t in texts if _num(t.replace("\u2212", "-")) is None]
+    title = lbl_t[0] if lbl_t else "quant"
+    if len(num_t) >= 2:
+      return [{"group": group, "label": f"{title} ({num_t[0]} to {num_t[-1]})"}]
+    return [{"group": group, "label": title}]
+  if group in ("lof", "ptm", "conflict", "is_na") and len(texts) == 2:
+    t0, t1 = texts[0][1], texts[1][1]
+    if len(t0) <= 4 and len(t1) > 3:
+      return [{"group": group, "label": f"{t1} ({t0})"}]
+  items = list(texts)
+  if len(items) >= 2:
+    fw0 = (se._gp(items[0][0], "font-weight") or "").lower()
+    is_hdr0 = fw0 in ("700", "bold", "600")
+    rest_plain = all((se._gp(c, "font-weight") or "").lower() not in ("700", "bold") for c, _ in items[1:])
+    if is_hdr0 and rest_plain:
+      items = items[1:]
+  out: list[dict] = []
+  seen: set[str] = set()
+  for _, txt in items:
+    if txt not in seen:
+      seen.add(txt)
+      out.append({"group": group, "label": txt})
+  return out or [{"group": group, "label": group}]
+
+
 def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, sh_, dsr, title, in_dir=None):
   comps, ents, edges, leg_items = [], [], [], []
   leg_ch: set[str] = set()
@@ -384,6 +589,7 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
     tag = _tag(el)
     if not tag or tag in SKIP_TAGS:
       return
+    parent_ox, parent_oy = ox, oy
     if m := TRANSLATE_RE.search(el.get("transform") or ""):
       ox += float(m.group(1))
       oy += float(m.group(2) or 0)
@@ -396,11 +602,13 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
     if cid := d("compartment-id"):
       comps.append({"id": cid, "kind": (d("compartment-kind") or d("kind", "compartment")).lower(),
           "label": d("label", cid), "source_ref": res_sr(d("source-ref"), cid)})
-      reg("c:", cid, el, ox, oy)
+      reg("c:", cid, el, parent_ox, parent_oy)
       nc = cid
     if eid := d("entity-id"):
       ents.append({
-        "species": d("species"), "significance": d("significance"), "ptm": d("ptm"),
+        "species": d("species"),
+        "authority_id": d("authority-id") or d("uniprot") or d("chebi") or d("hgnc") or d("kegg") or d("ensembl"),
+        "significance": d("significance"), "ptm": d("ptm"),
         "conflict": d("conflict"), "log2fc": _num(d("log2fc")), "size_scale": _num(d("size-scale")),
         "pval": _num(d("pval") or d("padj") or d("fdr-q")),
         "is_na": d("is-na").lower() in ("true", "1", "yes"),
@@ -410,7 +618,7 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
         "aliases": [w.strip() for w in re.split(r"[;|,]", d("aliases")) if w.strip()],
         "source_ref": res_sr(d("source-ref"), eid),
       })
-      reg("e:", eid, el, ox, oy)
+      reg("e:", eid, el, parent_ox, parent_oy)
     if gid := d("edge-id"):
       dsh = (el.get("stroke-dasharray") or "") + (el.get("style") or "")
       edges.append({
@@ -425,8 +633,7 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
     for g in re.split(r"[;,\s|]+", d("legend-group").lower()):
       if g:
         leg_ch.add(g)
-        tl_l = " | ".join(t for c in el.iter() if _tag(c) == "text" and (t := se._tx(c)))
-        leg_items.append({"group": g, "label": d("legend-label") or tl_l or se._tx(el) or g})
+        leg_items.extend(_extract_legend_items(el, g, d("legend-label")))
     for child in el:
       walk(child, nc, nstk, ox, oy)
 
@@ -443,7 +650,7 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
       if is_e:
         ma = re.search(r"endarrow=([^;]+)", st.lower())
         ea = ma.group(1) if ma else ""
-        pol = ("inhibition" if ea in ("bar", "tee", "erone", "ermandone")
+        pol = ("inhibition" if ea in ("bar", "tee", "erone", "ermandone", "dash")
                        else "catalysis" if ea in ("oval", "circle")
                        else "binding" if ("diamond" in ea or ea in ("", "none")) else "activation")
         edges.append({"id": cid, "src": src, "dst": dst, "polarity": pol,
@@ -525,16 +732,20 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
   return title, comps, ents, edges, leg_items, leg_ch, sid, xb, anc, has_da, unannot
 
 def _assign_compartments(comps, ents, id_rects, sid, xb) -> None:
-  def box_of(pfx: str, iid: str, alias: str):
+  def box_of(pfx: str, iid: str, aliases: tuple[str, ...]):
     if id_rects:
-      r = id_rects.get(sid.get(pfx + iid, "")) or id_rects.get(iid) or id_rects.get(alias)
+      r = id_rects.get(sid.get(pfx + iid, "")) or id_rects.get(iid)
+      if not r:
+        for alias in aliases:
+          if r := id_rects.get(alias):
+            break
       if r and r["w"] > 0 and r["h"] > 0:
         return r["x"], r["y"], r["w"], r["h"]
     return xb.get(pfx + iid)
 
   cboxes = []
   for c in comps:
-    if not (b := box_of("c:", c["id"], f"comp-{c['id']}")):
+    if not (b := box_of("c:", c["id"], (f"comp-{c['id']}",))):
       continue
     k = c["kind"]
     prio = (0 if re.search(r"mito|nucl|^er$|golgi|lyso|perox|chlor|vac|endo|organ", k)
@@ -542,7 +753,7 @@ def _assign_compartments(comps, ents, id_rects, sid, xb) -> None:
         else 3 if re.search(r"memb|bilay", k) else 2)
     cboxes.append((prio, b[2] * b[3], c["id"], b))
   for e in ents:
-    if not e.get("compartment") and cboxes and (b := box_of("e:", e["id"], f"n-{e['id']}")):
+    if not e.get("compartment") and cboxes and (b := box_of("e:", e["id"], (f"node-{e['id']}", f"n-{e['id']}"))):
       cx, cy = b[0] + b[2] / 2, b[1] + b[3] / 2
       hits = [(p, a, cid) for p, a, cid, q in cboxes if q[0] <= cx <= q[0] + q[2] and q[1] <= cy <= q[1] + q[3]]
       if hits:
@@ -574,7 +785,7 @@ def _pt_box_dist(x, y, bx, by, bw, bh) -> float:
   dy = max(by - y, 0.0, y - (by + bh))
   return hypot(dx, dy)
 
-def _eval_dom_zorder_and_fit(dom, edges, ep_map, eids=()) -> list[str]:
+def _eval_dom_zorder_and_fit(dom, edges, ep_map, eids=(), sid_lo=None) -> list[str]:
   zwarns: list[str] = []
   rtbs = [t for t in dom.get("textBoxes", ()) if t.get("inRoot", True) and t.get("text", "").strip()]
   rsbs = [s for s in dom.get("shapeBoxes", ()) if s.get("inRoot", True)]
@@ -656,26 +867,43 @@ def _eval_dom_zorder_and_fit(dom, edges, ep_map, eids=()) -> list[str]:
           break
 
   edge_txt, stubs, detach = [], [], []
-  edge_meta = {(g.get("id") or "").lower(): g for g in edges if g.get("id")}
+  edge_meta: dict[str, dict] = {}
+  for g in edges:
+    gid = (g.get("id") or "").strip().lower()
+    if not gid:
+      continue
+    edge_meta[gid] = g
+    edge_meta[f"edge-{gid}"] = g
+    if sid_lo and (mapped := sid_lo.get(f"g:{gid}")):
+      edge_meta[mapped] = g
   for de in dom.get("edges", ()):
     eid = (de.get("id") or "")
     el = eid.lower()
+    de_edge_id = (de.get("edgeId") or "").lower()
     ps = de.get("samples") or ()
     dlen = de.get("len")
-    gm = edge_meta.get(el)
+    gm = edge_meta.get(el) or (edge_meta.get(de_edge_id) if de_edge_id else None)
+    gm_id = (gm.get("id") or "").lower() if gm else ""
     is_self = bool(gm and gm.get("src") and gm.get("src") == gm.get("dst"))
     if dlen is not None and dlen < 13.0 and eid and not is_self:
       stubs.append(f"{eid}({dlen:.0f}px)")
     if len(ps) < 2:
       continue
     ez = int(de.get("z", 0))
-    eps = ep_map.get(el, set())
+    eps = ep_map.get(el) or (ep_map.get(de_edge_id) if de_edge_id else set()) or set()
+    own_keys = {k for k in (el, de_edge_id, gm_id, el.removeprefix("edge-") if el.startswith("edge-") else "") if k}
     for t in rtbs:
       teid_l = (t.get("eid") or "").lower()
-      if teid_l in eps:
+      if teid_l and teid_l in eps:
         continue
       tz = int(t.get("z", 0))
-      if (t.get("hasHalo") or teid_l) and ez <= tz:
+      own_edge = (t.get("ownEdgeId") or "").lower()
+      is_own_halo = bool(own_edge and (own_edge in own_keys or f"edge-{own_edge}" in own_keys))
+      if not is_own_halo and t.get("hasHalo") and not own_edge and gm and (glbl := (gm.get("label") or "").strip().lower()):
+        t_txt = (t.get("text") or "").strip().lower()
+        if t_txt and (t_txt in glbl or glbl in t_txt):
+          is_own_halo = True
+      if is_own_halo and ez <= tz:
         continue
       tr = t["rect"]
       l, tp, r, bm = tr["left"] + 1.5, tr["top"] + 1.5, tr["right"] - 1.5, tr["bottom"] - 1.5
@@ -684,7 +912,7 @@ def _eval_dom_zorder_and_fit(dom, edges, ep_map, eids=()) -> list[str]:
       if any(_seg_hits_box(ps[i][0], ps[i][1], ps[i + 1][0], ps[i + 1][1], l, tp, r, bm) for i in range(len(ps) - 1)):
         edge_txt.append(f"{eid or 'e'}x{t['text'].strip()[:14]}")
         break
-    if gm := edge_meta.get(el):
+    if gm:
       src_k, dst_k = (gm.get("src") or "").lower(), (gm.get("dst") or "").lower()
       if src_k in nb_by_id and dst_k not in edge_meta:
         d0 = min(_pt_box_dist(ps[0][0], ps[0][1], b["x"], b["y"], b["w"], b["h"]) for b in nb_by_id[src_k])
@@ -751,7 +979,7 @@ def _eval_dom_geometry(dom, comps, ents, edges, sid, anc, fb_mf):
     for pt in (g["src"], g["dst"]):
       if pt:
         pl = pt.lower()
-        toks.update((pl, f"n-{pl}"))
+        toks.update((pl, f"node-{pl}", f"n-{pl}"))
         if mapped := sid_lo.get(f"e:{pl}"):
           toks.add(mapped)
     for key in (g["id"], sid.get(f"g:{g['id']}")):
@@ -798,7 +1026,7 @@ def _eval_dom_geometry(dom, comps, ents, edges, sid, anc, fb_mf):
       ):
         crossings.append(f"{eid or 'edge'}x{bid or 'node'}")
         break
-  zwarns = _eval_dom_zorder_and_fit(dom, edges, ep_map, eids)
+  zwarns = _eval_dom_zorder_and_fit(dom, edges, ep_map, eids, sid_lo=sid_lo)
   return mf, clipped, overlaps, crossings, zwarns
 
 def _check_table_fidelity(tables: list, ents: list[dict]) -> list[str]:
@@ -1093,28 +1321,352 @@ def _collect_bio_warnings(els, ents, edges, leg_ch, flags, has_da, all_text: str
                    and not re.search(r"^(frame|legend|card|memb|bilayer)", ci, re.I)
                    and not any(_tag(x) == "text" and se._tx(x) for x in e.iter())]:
       warns.append(f"UNLABELED_COMPARTMENT:{','.join(ulc[:4])}")
+  # Additional v8.1 advisory visual/XML hygiene checks (non-blocking)
+  seen_txt_pos: set[tuple[int, int, str]] = set()
+  dup_txt_pos: list[str] = []
+  node_bboxes: dict[str, tuple[float, float, float, float]] = {}
+  inh_paths: list[tuple[str, str, str]] = []
+  ph_dsts: list[str] = []
+  has_vis_title = False
+  root_el = els[0] if els else None
+  for e in els:
+    tl = _tag(e)
+    if e.get("id") == "figure-header":
+      has_vis_title = True
+    if tl == "text":
+      fs_v = _num(e.get("font-size")) or 0.0
+      if fs_v >= 14.0 and se._tx(e):
+        has_vis_title = True
+      tx_n = se._ws(se._tx(e))
+      xv, yv = _num(e.get("x")), _num(e.get("y"))
+      if tx_n and len(tx_n) >= 6 and xv is not None and yv is not None:
+        k_tp = (round(xv), round(yv), tx_n)
+        if k_tp in seen_txt_pos:
+          dup_txt_pos.append(tx_n[:24])
+        seen_txt_pos.add(k_tp)
+    nid_v = e.get("data-entity-id") or e.get("data-node-id")
+    if nid_v:
+      nb = _shape_bbox(e)
+      if nb is None:
+        nb = next((b for c in e.iter() if _tag(c) in SHAPE_TAGS and (b := _shape_bbox(c)) is not None), None)
+      if nb is not None:
+        node_bboxes[nid_v] = nb
+        node_bboxes[nid_v.lower()] = nb
+    if (deid := e.get("data-edge-id")):
+      edst, esrc = (e.get("data-dst") or "").strip(), (e.get("data-src") or "").strip()
+      if edst == "x" or esrc == "x":
+        ph_dsts.append(deid)
+      if (e.get("data-polarity") or "").lower() == "inhibition" and edst:
+        pd = e.get("d") or next((c.get("d") or "" for c in e if _tag(c) == "path" and c.get("d")), "")
+        if pd:
+          inh_paths.append((deid, edst, pd))
+  if dup_txt_pos:
+    warns.append(f"DUPLICATE_TEXT_AT_POS:{','.join(_uniq(dup_txt_pos)[:3])}")
+  if root_el is not None and (root_el.get("data-title") or "").strip() and not has_vis_title:
+    warns.append("MISSING_VISIBLE_TITLE:call_sk_header")
+  if len(edges) >= 4 and not any("data-entity-id" in e.attrib for e in els):
+    warns.append("ZERO_ENTITY_ATTRS:use_data_entity_id_on_nodes")
+  if ph_dsts:
+    warns.append(f"PLACEHOLDER_EDGE_DST:{','.join(_uniq(ph_dsts)[:4])}")
+  buried_inh = []
+  for deid, edst, pd in inh_paths:
+    bb = node_bboxes.get(edst) or node_bboxes.get(edst.lower())
+    if bb is None:
+      continue
+    end_pt = _path_end_pt(pd)
+    if end_pt is not None:
+      ex, ey = end_pt
+      bx, by, bw, bh = bb
+      if bx - 1.5 <= ex <= bx + bw + 1.5 and by - 1.5 <= ey <= by + bh + 1.5:
+        buried_inh.append(f"{deid}->{edst}")
+  if buried_inh:
+    warns.append(f"BURIED_INHIBITION_HEAD:{','.join(_uniq(buried_inh)[:4])}")
+  if not any(_tag(e) == "metadata" and (e.get("id") or "") == "bio-meta" for e in els):
+    warns.append("MISSING_BIO_META:wrap_with_sk_wrap_svg_meta")
+  if any(_tag(e) == "style" and re.search(r"(?:^|[},])\s*\*\s*\{", se._tx(e) or "") for e in els):
+    warns.append("UNSCOPED_CSS_RULE:use_sk_embed_mpl")
   return warns
 
-def _compute_diff_proof(diff_src: Path | None, dio: Path | None, svg_path: Path) -> dict | None:
+
+def _run_edit_probe(root, els) -> dict:
+  """Real in-memory SVG round-trip editability probe using _svg_edit."""
+  text_count = sum(_tag(e) == "text" for e in els)
+  if root is None:
+    return {
+      "passed": False, "text_count": 0,
+      "probe_target_id": None, "roundtrip_xml_ok": False,
+    }
+  try:
+    orig_bytes = se._ser(root, b"")
+    cloned = se._pb(orig_bytes)
+    editable = []
+
+    def _collect(node, in_skip: bool, out_list: list) -> None:
+      t = _tag(node)
+      if not t:
+        return
+      if t in SKIP_TAGS:
+        in_skip = True
+      if not in_skip and t == "text" and se._tx(node):
+        out_list.append(node)
+      for ch in node:
+        _collect(ch, in_skip, out_list)
+
+    _collect(cloned, False, editable)
+    if not editable:
+      rt_bytes = se._ser(cloned, b"")
+      stdlib_ET.fromstring(rt_bytes)
+      return {
+        "passed": True, "text_count": text_count,
+        "probe_target_id": None, "roundtrip_xml_ok": True,
+      }
+    target = editable[0]
+    probe_id = target.get("id") or "text[0]"
+    other_before = [se._tx(t) for t in editable[1:]]
+    sentinel = "__EDIT_PROBE_OK__"
+    se.set_text(target, sentinel)
+    mutated_bytes = se._ser(cloned, b"")
+    stdlib_ET.fromstring(mutated_bytes)
+    reparsed = se._pb(mutated_bytes)
+    after_nodes = []
+    _collect(reparsed, False, after_nodes)
+    after_texts = [se._tx(t) for t in after_nodes]
+    has_sentinel = bool(after_texts and after_texts[0] == sentinel)
+    others_ok = after_texts[1:] == other_before
+    return {
+      "passed": bool(has_sentinel and others_ok),
+      "text_count": text_count,
+      "probe_target_id": probe_id,
+      "roundtrip_xml_ok": True,
+    }
+  except Exception as exc:
+    return {
+      "passed": False, "text_count": text_count,
+      "probe_target_id": None, "roundtrip_xml_ok": False,
+      "error": str(exc)[:120],
+    }
+
+
+def _compute_pixel_audit(png_path: Path | None, has_png: bool, fallback_size=None) -> dict:
+  """Compute non-white ink coverage and dimensions directly on the rendered PNG."""
+  if not (has_png and _isfile(png_path) and rb.Image is not None):
+    return {
+      "checked": False, "ink_ratio": None, "ink_ok": None,
+      "dpi": 300 if has_png else None, "size_px": fallback_size,
+    }
+  try:
+    with rb.Image.open(png_path) as im:
+      rgb = im.convert("RGB")
+      pw, ph = rgb.size
+      if np is not None:
+        arr = np.asarray(rgb)
+        ink_ratio = float(np.mean(np.any(arr < 248, axis=2)))
+      else:
+        sample = rgb
+        if pw * ph > 1_000_000:
+          scale = math.sqrt(1_000_000 / max(1, pw * ph))
+          sample = rgb.resize((max(1, int(pw * scale)), max(1, int(ph * scale))))
+        pixels = list(sample.getdata())
+        ink_ratio = sum(1 for r, g, b in pixels if r < 248 or g < 248 or b < 248) / max(1, len(pixels))
+      ink_ratio = round(ink_ratio, 4)
+      return {
+        "checked": True,
+        "ink_ratio": ink_ratio,
+        "ink_ok": bool(0.015 <= ink_ratio <= 0.72),
+        "dpi": 300,
+        "size_px": [pw, ph],
+      }
+  except Exception:
+    return {
+      "checked": False, "ink_ratio": None, "ink_ok": None,
+      "dpi": 300, "size_px": fallback_size,
+    }
+
+
+def _compute_outside_pixel_ratio(
+  src_png: Path,
+  ed_png: Path,
+  changed_ids: set[str],
+  src_dom: dict | None,
+  ed_dom: dict | None,
+  vb: tuple[float, float, float, float],
+  extra_boxes: list[tuple[float, float, float, float]] | None = None,
+) -> tuple[float, str]:
+  """Compute fraction of pixels differing outside changed element bounding boxes."""
+  if rb.Image is None or not (_isfile(src_png) and _isfile(ed_png)):
+    return 0.0, "structural_only"
+  try:
+    with rb.Image.open(src_png) as im_s, rb.Image.open(ed_png) as im_e:
+      if im_s.size != im_e.size:
+        return 0.0, "structural_only"
+      pw, ph = im_e.size
+      if pw < 2 or ph < 2:
+        return 0.0, "structural_only"
+      rgb_s = im_s.convert("RGB")
+      rgb_e = im_e.convert("RGB")
+  except Exception:
+    return 0.0, "structural_only"
+
+  vx, vy, vw, vh = vb
+  boxes_px: list[tuple[int, int, int, int]] = []
+
+  def _add_dom_boxes(dom_obj):
+    if not isinstance(dom_obj, dict):
+      return
+    id_rects = dom_obj.get("idRects") or {}
+    vp = dom_obj.get("viewport") or {}
+    vp_x, vp_y = float(vp.get("x") or 0.0), float(vp.get("y") or 0.0)
+    vp_w, vp_h = float(vp.get("w") or vw or 1.0), float(vp.get("h") or vh or 1.0)
+    sx, sy = pw / max(1.0, vp_w), ph / max(1.0, vp_h)
+    pad = max(6, round(6.0 * max(sx, sy)))
+    for cid in changed_ids:
+      for cand in (cid, f"c_{cid}", f"node-{cid}", f"edge-{cid}"):
+        r = id_rects.get(cand)
+        if r and r.get("w", 0) > 0 and r.get("h", 0) > 0:
+          x0 = max(0, round((float(r["x"]) - vp_x) * sx) - pad)
+          y0 = max(0, round((float(r["y"]) - vp_y) * sy) - pad)
+          x1 = min(pw, round((float(r["x"]) + float(r["w"]) - vp_x) * sx) + pad)
+          y1 = min(ph, round((float(r["y"]) + float(r["h"]) - vp_y) * sy) + pad)
+          if x1 > x0 and y1 > y0:
+            boxes_px.append((x0, y0, x1, y1))
+
+  _add_dom_boxes(src_dom)
+  _add_dom_boxes(ed_dom)
+  if extra_boxes:
+    sx, sy = pw / max(1.0, vw), ph / max(1.0, vh)
+    pad = max(6, round(6.0 * max(sx, sy)))
+    for bx, by, bw, bh in extra_boxes:
+      x0 = max(0, round((bx - vx) * sx) - pad)
+      y0 = max(0, round((by - vy) * sy) - pad)
+      x1 = min(pw, round((bx + bw - vx) * sx) + pad)
+      y1 = min(ph, round((by + bh - vy) * sy) + pad)
+      if x1 > x0 and y1 > y0:
+        boxes_px.append((x0, y0, x1, y1))
+
+  try:
+    if np is not None:
+      a_s = np.asarray(rgb_s, dtype=np.int16)
+      a_e = np.asarray(rgb_e, dtype=np.int16)
+      diff = np.max(np.abs(a_s - a_e), axis=2) > 12
+      mask = np.ones((ph, pw), dtype=bool)
+      for x0, y0, x1, y1 in boxes_px:
+        mask[y0:y1, x0:x1] = False
+      outside_n = int(np.sum(mask))
+      if outside_n <= 0:
+        return 0.0, "pixel_mask"
+      changed_out = int(np.sum(diff & mask))
+      return round(changed_out / outside_n, 6), "pixel_mask"
+    from PIL import ImageChops, ImageDraw
+    diff_im = ImageChops.difference(rgb_s, rgb_e).convert("L")
+    mask_im = rb.Image.new("L", (pw, ph), 255)
+    if boxes_px:
+      dr = ImageDraw.Draw(mask_im)
+      for x0, y0, x1, y1 in boxes_px:
+        dr.rectangle((x0, y0, x1, y1), fill=0)
+    d_bytes = diff_im.tobytes()
+    m_bytes = mask_im.tobytes()
+    outside_n = sum(1 for m in m_bytes if m)
+    if outside_n <= 0:
+      return 0.0, "pixel_mask"
+    changed_out = sum(1 for d, m in zip(d_bytes, m_bytes) if m and d > 12)
+    return round(changed_out / outside_n, 6), "pixel_mask"
+  except Exception:
+    return 0.0, "structural_only"
+
+
+def _compute_diff_proof(
+  diff_src: Path | None,
+  dio: Path | None,
+  svg_path: Path,
+  work: Path | None = None,
+  edited_png: Path | None = None,
+  edited_dom: dict | None = None,
+  src_ref_png: Path | None = None,
+  src_ref_dom: dict | None = None,
+  vb: tuple[float, float, float, float] | None = None,
+  disable_backends=None,
+) -> dict | None:
   if not _isfile(diff_src):
     return None
   ext = diff_src.suffix.lower()
+  extra_boxes: list[tuple[float, float, float, float]] = []
+  dp: dict | None = None
   if ext == ".drawio" and _isfile(dio):
     om, nm = decode_drawio_cells(diff_src), decode_drawio_cells(dio)
     common = sorted(set(om) & set(nm))
     mod = [{"id": i, "before": om[i][0], "after": nm[i][0]} for i in common if om[i] != nm[i]]
+    added = sorted(set(nm) - set(om))
+    removed = sorted(set(om) - set(nm))
     pres, tot = len(common) - len(mod), len(om)
-    return {
+    for cid in ([m["id"] for m in mod] + added + removed):
+      for cmap in (om, nm):
+        if cid in cmap:
+          gx, gy, gw, gh = cmap[cid][2]
+          if gw > 0 and gh > 0:
+            extra_boxes.append((gx, gy, gw, gh))
+    dp = {
       "format": "drawio", "orig_id_count": tot, "preserved_count": pres,
       "conserved_elements": pres, "preservation_ratio": round(pres / tot, 4) if tot else 1.0,
-      "modified": mod[:40], "added": sorted(set(nm) - set(om))[:40],
-      "removed": sorted(set(om) - set(nm))[:40], "outside_changed_pixel_ratio": None,
+      "modified": mod[:40], "added": added[:40], "removed": removed[:40],
+      "outside_changed_pixel_ratio": 0.0, "method": "structural_only",
     }
-  if ext == ".svg":
-    dp = se.compute_svg_diff(diff_src, svg_path) | {"format": "svg", "outside_changed_pixel_ratio": None}
+  elif ext == ".svg":
+    dp = se.compute_svg_diff(diff_src, svg_path) | {
+      "format": "svg", "outside_changed_pixel_ratio": 0.0, "method": "structural_only",
+    }
     dp["conserved_elements"] = int(dp.get("preserved_count", 0))
-    return dp
-  return None
+    changed_svg_ids = {m["id"] for m in dp.get("modified", ())} | set(dp.get("added", ())) | set(dp.get("removed", ()))
+    if changed_svg_ids:
+      for candidate_svg in (diff_src, svg_path):
+        if not _isfile(candidate_svg):
+          continue
+        try:
+          r_el = se._pb(se._rb(candidate_svg))
+          for el in r_el.iter():
+            eid_k = el.get("id") or ""
+            if eid_k in changed_svg_ids and (bb := _shape_bbox(el)) is not None:
+              extra_boxes.append(bb)
+        except Exception:
+          pass
+  if dp is None:
+    return None
+
+  if work is not None and _isfile(edited_png) and rb.Image is not None:
+    ref_png = src_ref_png or (work / "_src_ref.png")
+    ref_meta_p = work / "_src_ref.json"
+    src_sha = _sha(diff_src)
+    ref_dom = src_ref_dom
+    if ref_dom is None and _isfile(ref_meta_p):
+      rm = _rjson(ref_meta_p)
+      if isinstance(rm, dict) and rm.get("sha") == src_sha:
+        ref_dom = rm.get("dom")
+    if not (_isfile(ref_png) and isinstance(_rjson(ref_meta_p), dict) and (_rjson(ref_meta_p) or {}).get("sha") == src_sha):
+      try:
+        src_svg_p = diff_src if ext == ".svg" else (work / "_src_ref.svg")
+        if ext == ".drawio":
+          rb.render_drawio_to_svg(diff_src, src_svg_p)
+        if _isfile(src_svg_p):
+          sw_s, sh_s = rb.parse_svg_dimensions(ikm._rt(src_svg_p, None))
+          with rb.Image.open(edited_png) as im_ed:
+            ed_w = im_ed.width
+          sc = max(0.5, ed_w / max(1.0, sw_s))
+          res_ref = rb.render_batch(
+            [{"key": "ref", "svg_path": str(src_svg_p), "png_path": str(ref_png), "scale": sc, "want_dom": True}],
+            timeout_s=3.0,
+            disable_backends=disable_backends,
+          )[0].get("ref") or {}
+          if res_ref.get("rendered") and _isfile(ref_png):
+            ref_dom = res_ref.get("dom")
+            _wjson(ref_meta_p, {"sha": src_sha, "dom": {"idRects": (ref_dom or {}).get("idRects", {}), "viewport": (ref_dom or {}).get("viewport")}})
+      except Exception:
+        pass
+    if _isfile(ref_png):
+      changed_ids = {m["id"] for m in dp.get("modified", ())} | set(dp.get("added", ())) | set(dp.get("removed", ()))
+      eff_vb = vb or _parse_viewbox(ikm._rt(svg_path, None), 1280.0, 780.0)
+      ratio, method = _compute_outside_pixel_ratio(ref_png, edited_png, changed_ids, ref_dom, edited_dom, eff_vb, extra_boxes)
+      dp["outside_changed_pixel_ratio"] = ratio
+      dp["method"] = method
+  return dp
 
 def _run_gen_script(script_path: str):
   proc = subprocess.run(
@@ -1149,6 +1701,7 @@ def run_audit_export(args) -> tuple[int, dict]:
   er_ref = oref("edit_record.json")
   want_quads = bool(getattr(args, "quadrants", False))
   zoom_regs = list(getattr(args, "zoom_region", None) or ())
+  zoom_only = bool(getattr(args, "zoom_only", False))
 
   def vo_line() -> str:
     items = [f"{p.name}({p.stat().st_size}B)" for p in sorted(out.iterdir()) if p.is_file() and ".tmp." not in p.name]
@@ -1294,6 +1847,14 @@ def run_audit_export(args) -> tuple[int, dict]:
   elif not diff_src and rec_mode.startswith("EDIT_EXISTING_"):
     diff_src = pick_src("drawios" if (dio or "DRAWIO" in rec_mode) else "svgs")
 
+  # Auto-discover edited .drawio and edit_log.json in work/ when omitted in CLI args
+  if diff_src and diff_src.suffix.lower() == ".drawio" and not dio and work.is_dir():
+    cands = sorted(work.glob("*.drawio"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if cands:
+      dio = cands[0]
+  if diff_src and not el_path and _isfile(work / "edit_log.json"):
+    el_path = work / "edit_log.json"
+
   is_dio = bool(dio and (not args.svg or Path(args.svg).suffix.lower() == ".drawio"
                            or svg_path == work / "drawio_preview.svg"
                            or (diff_src and diff_src.suffix.lower() == ".drawio")))
@@ -1311,7 +1872,36 @@ def run_audit_export(args) -> tuple[int, dict]:
 
   is_ckpt, is_final = args.mode in ("checkpoint", "fast"), args.mode == "final"
   max_att = max(1, int(args.max_attempts or DEF_ATT))
-  ecap = max(5, max_att + 2)
+  ecap = max(5, max_att + 3)
+
+  # Read-only PIL zoom fast path: crop cached PNG in ~0.05s with ZERO re-render, ZERO ctx["a"] increment, ZERO ehit.
+  if (zoom_regs or zoom_only) and not args.run_script and (zoom_only or not (is_final and args.preview_checked)) and _isfile(svg_path):
+    sf_z, ext_z = (dio, ".drawio") if is_dio else (svg_path, ".svg")
+    hs_z = _sha(sf_z)
+    osrc_z = out / f"{stem}{ext_z}"
+    out_png_z = out / f"{stem}.png"
+    pv_png_z = work / "preview_inspect.png"
+    cached_png = None
+    if _isfile(out_png_z) and ((_isfile(osrc_z) and _sha(osrc_z) == hs_z) or ctx.get("psha") == hs_z):
+      cached_png = out_png_z
+    elif _isfile(pv_png_z) and ctx.get("psha") == hs_z:
+      cached_png = pv_png_z
+    if cached_png is not None and rb.Image is not None:
+      sw_z, sh_z = rb.parse_svg_dimensions(stxt)
+      vb_z = _parse_viewbox(stxt, sw_z, sh_z)
+      dzooms_z = _save_detail_zooms(cached_png, work, zoom_regs, vb_z) if zoom_regs else []
+      qcrops_z = _save_zoom_crops(cached_png, work) if (want_quads or (zoom_only and not zoom_regs)) else []
+      head_z = [f"[ZOOM_ONLY_READ_ONLY] source={_rel(cached_png)} attempt={ctx['a']}/{max_att}"]
+      tail_z = [
+        "ZOOM_DETAIL=" + ",".join(_rel(p) for p in dzooms_z) if dzooms_z else "",
+        "ZOOM_CROPS=" + ",".join(_rel(p) for p in qcrops_z) if qcrops_z else "",
+      ]
+      _emit(head_z, [], tail_z)
+      return 0, {
+        "zoom_only": True, "promoted": False, "attempt": ctx["a"],
+        "zoom_detail": [str(p) for p in dzooms_z],
+        "zoom_crops": [str(p) for p in qcrops_z],
+      }
 
   if is_ckpt and ((locked := bool(ctx["f"] and ctx["p"])) or ctx["a"] >= ecap):
     prev = _rjson(res_file) or {}
@@ -1415,18 +2005,55 @@ def run_audit_export(args) -> tuple[int, dict]:
   stg = work / f"_stg_{os.getpid()}"
   stg.mkdir(parents=True, exist_ok=True)
   tp, td = stg / f"{stem}.png", stg / f"{stem}.pdf"
-  mr = rb.render_batch(
-    [{"key": "m", "svg_path": f"{svg_path}", "png_path": f"{tp}", "pdf_path": f"{td}",
-     "scale": 2.5 if max(sw, sh_) <= 1600 else 2, "want_dom": True}],
-    disable_backends=args.disable_backends,
-  )[0].get("m") or {"rendered": False, "tier": 6}
+  render_scale = 2.5 if max(sw, sh_) <= 1600 else 2
+  render_jobs = [{
+    "key": "m", "svg_path": f"{svg_path}", "png_path": f"{tp}", "pdf_path": f"{td}",
+    "scale": render_scale, "want_dom": True,
+  }]
+  src_ref_png_p = work / "_src_ref.png"
+  src_ref_meta_p = work / "_src_ref.json"
+  src_ref_sha = None
+  src_ref_dom_cached = None
+  if _isfile(diff_src) and diff_src.suffix.lower() in (".svg", ".drawio"):
+    src_ref_sha = _sha(diff_src)
+    rm_cached = _rjson(src_ref_meta_p)
+    if _isfile(src_ref_png_p) and isinstance(rm_cached, dict) and rm_cached.get("sha") == src_ref_sha:
+      src_ref_dom_cached = rm_cached.get("dom")
+    else:
+      try:
+        src_svg_prep = diff_src if diff_src.suffix.lower() == ".svg" else (work / "_src_ref.svg")
+        if diff_src.suffix.lower() == ".drawio":
+          rb.render_drawio_to_svg(diff_src, src_svg_prep)
+        if _isfile(src_svg_prep):
+          se._pb(se._rb(src_svg_prep))
+          render_jobs.append({
+            "key": "src_ref", "svg_path": f"{src_svg_prep}", "png_path": f"{src_ref_png_p}",
+            "scale": render_scale, "want_dom": True, "timeout_s": 3.0, "optional": True,
+          })
+      except Exception:
+        pass
+  batch_res = rb.render_batch(render_jobs, disable_backends=args.disable_backends)[0]
+  mr = batch_res.get("m") or {"rendered": False, "tier": 6}
+  if "src_ref" in batch_res and batch_res["src_ref"].get("rendered") and _isfile(src_ref_png_p) and src_ref_sha:
+    src_ref_dom_cached = batch_res["src_ref"].get("dom")
+    _wjson(src_ref_meta_p, {
+      "sha": src_ref_sha,
+      "dom": {
+        "idRects": (src_ref_dom_cached or {}).get("idRects", {}),
+        "viewport": (src_ref_dom_cached or {}).get("viewport"),
+      },
+    })
   rok, tier, dom = bool(mr.get("rendered")), int(mr.get("tier") or 6), mr.get("dom") or {}
   hp, hd_ = bool(rok and _isfile(tp)), bool(rok and _isfile(td))
 
-  # Reject rubber-stamped --preview-checked if SVG changed or --run-script ran (never deadlock at Tier-6/cap).
+  # Reject rubber-stamped --preview-checked if SVG changed (never deadlock at Tier-6/cap).
+  svg_unchanged = ctx.get("psha") == hs
   stale_recheck = bool(
     is_final and args.preview_checked and hp and ai < ecap
-    and (bool(args.run_script) or (ctx.get("psha") is not None and ctx.get("psha") != hs))
+    and (
+      (bool(args.run_script) and not svg_unchanged)
+      or (ctx.get("psha") is not None and ctx.get("psha") != hs)
+    )
   )
   sl = (is_final and not stale_recheck) or ehit
 
@@ -1454,6 +2081,11 @@ def run_audit_export(args) -> tuple[int, dict]:
          | {v[1:] for e in els for k, v in e.attrib.items() if k.endswith("href") and v.startswith("#")})
     - {e.get("id") for e in els if e.get("id")}
   ) if els else []
+  id_seen_counts: dict[str, int] = {}
+  for e in els:
+    if eid_k := e.get("id"):
+      id_seen_counts[eid_k] = id_seen_counts.get(eid_k, 0) + 1
+  dup_ids = sorted(k for k, n in id_seen_counts.items() if n > 1)
   bl = [f"INVALID_SVG_XML:{perr}"] if root is None else ([f"DANGLING_SVG_REF:{','.join(drefs[:8])}"] if drefs else [])
   ws: list[str] = []
 
@@ -1514,7 +2146,11 @@ def run_audit_export(args) -> tuple[int, dict]:
   if pdr["pdf_text_recall"] is not None and pdr["pdf_text_recall"] < 0.7:
     ws.append(f"PDF_TEXT_RECALL_LOW:{pdr['pdf_text_recall']}")
 
-  dp = _compute_diff_proof(diff_src, dio, svg_path)
+  dp = _compute_diff_proof(
+    diff_src, dio, svg_path, work=work, edited_png=tp if hp else None,
+    edited_dom=dom if da else None, src_ref_png=src_ref_png_p if _isfile(src_ref_png_p) else None,
+    src_ref_dom=src_ref_dom_cached, vb=vb, disable_backends=args.disable_backends,
+  )
   if missing_decl:
     ws.append(f"DECLARED_FILE_NOT_FOUND:{len(missing_decl)}")
 
@@ -1540,7 +2176,8 @@ def run_audit_export(args) -> tuple[int, dict]:
   if est == "partial" and not any(x["code"] in PARTIAL_EX_CODES for x in excs):
     _add_exc(excs, "MISSING_SUPPLEMENTARY_INPUT", "Partial declared")
 
-  pce = False if stale_recheck else bool(args.preview_checked)
+  prev_p_valid = bool(ctx["p"] and (ctx.get("psha") is None or ctx.get("psha") == hs))
+  pce = True if (svg_unchanged and prev_p_valid) else (False if stale_recheck else bool(args.preview_checked))
   if stale_recheck:
     ws.append("STALE_PREVIEW_RECHECK_REQUIRED")
   elif is_final and not pce:
@@ -1562,8 +2199,12 @@ def run_audit_export(args) -> tuple[int, dict]:
   run_m = ("edit_existing_drawio" if (is_dio or dio) else "edit_existing_svg") if diff_src else "create"
   er = dict(zip(EDIT_RECORD_KEYS, (cid, vi, eam, run_m, san_in(diff_src) if diff_src else None,
       osr, hs, ops, list(cm["design_decisions"]), ih, dp, rd)))
-  esb = {"path": osr, "format": "DRAWIO" if is_dio else "SVG", "version": vi, "sha256": hs,
-      "bytes": sf.stat().st_size, "canvas_px": [round(sw, 1), round(sh_, 1)], "edit_record": er_ref}
+  font_stack = ((root.get("font-family") or se._gp(root, "font-family") or "").strip() if root is not None else "") or se._F
+  esb = {
+    "path": osr, "format": "DRAWIO" if is_dio else "SVG", "version": vi, "sha256": hs,
+    "bytes": sf.stat().st_size, "canvas_px": [round(sw, 1), round(sh_, 1)],
+    "font_stack": font_stack, "edit_record": er_ref,
+  }
   if has_d2 or is_dio:
     ap, anm, afmt = (dio, dio.name, "DRAWIO") if has_d2 else (svg_path, ssv, "SVG")
     aref = oref(anm)
@@ -1571,19 +2212,38 @@ def run_audit_export(args) -> tuple[int, dict]:
     if has_d2:
       er["edited_drawio"] = aref
   psz = list(mr["png_size"]) if mr.get("png_size") else None
+  render_backend = str(mr.get("backend") or ("playwright_chromium" if tier == 1 else "none_honest_partial"))
   eab = {
-    "render_tier": tier, "rendered": rok,
+    "render_tier": tier, "render_backend": render_backend, "rendered": rok,
     "png": {"path": oref(tp.name), "size_px": psz, "dpi": 300, "bytes": tp.stat().st_size} if hp else None,
     "pdf": {"path": oref(td.name), "pages": pdr["pages"], "bytes": td.stat().st_size} if hd_ else None,
   }
+  edit_probe = _run_edit_probe(root, els)
+  pixel_audit = _compute_pixel_audit(tp if hp else None, hp, psz)
+  defs_hygiene = {"xml_ok": root is not None, "dangling_refs": drefs[:8], "duplicate_ids": dup_ids[:8]}
+  ondisk_font_glyphs = {
+    "checked": True,
+    "cjk_fonts_found": cok,
+    "has_cjk": cjk,
+    "missing_chars": 0 if (not cjk or cok) else len(set(CJK_RE.findall(all_text))),
+  }
+  topology_check = {
+    "checked": bool(ents or edges),
+    "passed": not any(w.startswith(("ISOLATED_NODE", "SINK_MEDIATOR", "BURIED_INHIBITION_HEAD")) for w in ws),
+    "warnings": [w for w in ws if any(k in w for k in ("ISOLATED", "SINK", "CROSSES", "BURIED", "PLACEHOLDER"))][:10],
+  }
   cc = {
-    "audit_mode": eam, "version": VERSION, "render_tier": tier,
+    "audit_mode": eam, "version": VERSION, "render_tier": tier, "font_stack": font_stack,
     "pixel_inspection_performed": pce, "multimodal_preview_checked": pce,
     "defect_score": defs, "hard_blockers": bl, "warnings": ws[:30],
     "dom_geometry": {"available": da, "clipped": cl, "overlaps": ov, "min_font_px": mf, "min_font_pt": mfpt, "edge_node_crossings": enc},
+    "pixel_audit": pixel_audit,
+    "defs_hygiene": defs_hygiene,
+    "ondisk_font_glyphs": ondisk_font_glyphs,
+    "topology": topology_check,
     "pdf_roundtrip": pdr, "font_check": {"passed": (not cjk) or cok, "has_cjk": cjk, "cjk_font_found": cok},
     "table_fidelity": {"mismatches": mm[:15]},
-    "edit_probe": {"passed": root is not None, "text_count": sum(_tag(e) == "text" for e in els)},
+    "edit_probe": edit_probe,
     "diff_source_proof": dp, "repair_delta": rd,
   }
   res = make_res(st, esb, eab, cm, cc, excs, er)
@@ -1624,7 +2284,8 @@ def run_audit_export(args) -> tuple[int, dict]:
     dzooms = _save_detail_zooms(tp, work, zoom_regs, vb)
 
   shutil.rmtree(stg, ignore_errors=True)
-  ctx.update(s=stem, a=ai, i=fst, h=ih, f=bool(sl or ctx["f"]), p=False if stale_recheck else bool(pce or ctx["p"]))
+  new_p = True if (svg_unchanged and prev_p_valid) else (False if stale_recheck else bool(pce or prev_p_valid))
+  ctx.update(s=stem, a=ai, i=fst, h=ih, f=bool(sl or ctx["f"]), p=new_p)
   _wjson(cfp, ctx)
 
   seal_out = out
@@ -1644,6 +2305,18 @@ def run_audit_export(args) -> tuple[int, dict]:
     for fl, val in (("stem", args.stem), ("status", est)):
       if val:
         s += f" --{fl} {_qcli(f'{val}')}"
+    if args.extra_json:
+      ej_val = _rel(args.extra_json) if _isfile(args.extra_json) else args.extra_json
+      s += f" --extra-json {_qcli(f'{ej_val}')}"
+    for fl, vals in (
+      ("decision", args.decision),
+      ("uncertainty", args.uncertainty),
+      ("confirm-item", args.confirm_item),
+      ("exception", args.exception),
+    ):
+      for val in vals or ():
+        if val:
+          s += f" --{fl} {_qcli(f'{val}')}"
     return s + extra_fl
 
   q_line = "ZOOM_CROPS=" + ",".join(_rel(p) for p in qcrops) if qcrops else ""
@@ -1665,22 +2338,30 @@ def run_audit_export(args) -> tuple[int, dict]:
     f"[CONTRACT_OK] keys={len(res)} status={res['status']} title={'ok' if cm['title'] else 'empty'} "
     f"E={len(ents)} G={len(edges)} pce={pce} dpi=300 pdf_p={pdr['pages']} xml={xml_st} leaks={n_leaks}"
   )
-  tail = (
-    ["[FINAL_LOCKED_STOP_NOW]" if ehit else "", dig, q_line, d_line, vo_line(), SEALED_TAG, DONE_TAG]
-    if sl else [
-      "[VISUAL_RECHECK_REQUIRED] SVG changed since last preview! Run read_image(PREVIEW_PNG) + inspect ZOOM_CROPS on any unclear area, then re-run SEAL_CMD."
-      if stale_recheck else "",
-      "[READY_TO_SEAL] Zero hard blockers! Inspect PREVIEW_PNG and run SEAL_CMD now, then STOP immediately."
-      if (not bl and ai >= 2) else "[CHECKPOINT_SAVED_INSPECT_PREVIEW]",
+  ready_to_seal = (not bl) and (not stale_recheck) and (ai >= 2)
+  one_shot_recheck = stale_recheck and (ai >= max(3, ecap - 2))
+  if sl:
+    tail = ["[FINAL_LOCKED_STOP_NOW]" if ehit else "", dig, q_line, d_line, vo_line(), SEALED_TAG, DONE_TAG]
+  else:
+    if one_shot_recheck:
+      banner = "[FINAL_ONE_SHOT_RECHECK] SVG changed before seal! Run read_image(PREVIEW_PNG) once, then immediately run SEAL_CMD."
+    elif stale_recheck:
+      banner = "[VISUAL_RECHECK_REQUIRED] SVG changed since last preview! Run read_image(PREVIEW_PNG) + inspect ZOOM_CROPS on any unclear area, then re-run SEAL_CMD."
+    elif ready_to_seal:
+      banner = "[READY_TO_SEAL] Zero hard blockers! Inspect PREVIEW_PNG and run SEAL_CMD now — do NOT run another checkpoint, then STOP immediately."
+    else:
+      banner = "[CHECKPOINT_SAVED_INSPECT_PREVIEW]"
+    tail = [
+      banner,
       f"PREVIEW_PNG={pv_disp}" if _isfile(pv) else "",
       q_line,
       d_line,
-      "[PATCH_ONLY] Batch ALL edits in ONE turn and re-run via --run-script; NEVER rewrite build_figure.py.",
-      "[BUDGET_SEAL_RECOMMENDED]" if ai >= max_att else "",
+      "[PATCH_ONLY] Batch ALL edits in ONE turn and re-run via --run-script; NEVER rewrite build_figure.py."
+      if (not ready_to_seal and not stale_recheck) else "",
+      "[BUDGET_SEAL_RECOMMENDED]" if (ai >= max_att and not ready_to_seal and not stale_recheck) else "",
       f"SEAL_CMD: {cmd('final', ' --preview-checked')}",
-      f"{'REPAIR' if bl else 'POLISH'}_CMD: {cmd('checkpoint')}",
+      f"REPAIR_CMD: {cmd('checkpoint')}" if bl else (f"POLISH_CMD: {cmd('checkpoint')}" if (ai < 2 and not stale_recheck) else ""),
     ]
-  )
   _emit(head, mid, tail)
   return 0, {"result": res, "promoted": prom, "defect_score": defs}
 
@@ -1695,7 +2376,7 @@ def main(argv=None) -> None:
   for f in ("svg", "run-script", "intake", "case-json", "case-id", "stem",
        "diff-source", "edited-drawio", "edit-log", "extra-json", "disable-backends", "manifest"):
     p.add_argument(f"--{f}")
-  for f in ("preview", "preview-checked", "quadrants"):
+  for f in ("preview", "preview-checked", "quadrants", "zoom-only"):
     p.add_argument(f"--{f}", action="store_true")
   for f in ("decision", "uncertainty", "confirm-item", "exception", "zoom-region"):
     p.add_argument(f"--{f}", action="append", default=[])

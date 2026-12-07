@@ -6,7 +6,11 @@ try:from lxml import etree as _E;USING_LXML=T
 except ImportError:import xml.etree.ElementTree as _E;USING_LXML=F
 SVG_NS,XLINK_NS="http://www.w3.org/2000/svg","http://www.w3.org/1999/xlink"
 _X,_is,_S,_U,_W,_s=Exception,isinstance,_E.SubElement,"utf-8",("object","UserObject"),str
-_F="Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans CJK SC',sans-serif"
+_F = (
+  "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', "
+  "'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', "
+  "'WenQuanYi Zen Hei', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+)
 _CSS=set("stroke fill stroke-width stroke-dasharray opacity marker-end marker-start marker-mid font-family font-size font-weight font-style text-anchor display visibility".split())
 _CAM={k.lower():k for k in"viewBox refX refY markerWidth markerHeight markerUnits preserveAspectRatio".split()}
 _q=lambda s:html.escape(_s(s),T)
@@ -43,11 +47,37 @@ def _dd(d):
    if"<"in(s:=rs if w and rs.lstrip()[:1]=="<"else _u.unquote(rs)):return _pb(s.encode(_U)),bool(w)
   except _X:pass
  return N,F
+def decode_drawio_pages(path_or_root):
+  """Decode a draw.io file/XML into [(diagram_name, mxGraphModel), ...] pairs."""
+  source = path_or_root
+  if isinstance(source, str):
+    source = (
+      source.encode("utf-8")
+      if source.lstrip("\ufeff \t\r\n")[:1] == "<"
+      else _P(source)
+    )
+  if isinstance(source, (_P, bytes, bytearray)):
+    root = _pb(_rb(source) if isinstance(source, _P) else bytes(source))
+  else:
+    root = _rt(source)
+  if _tg(root) == "mxGraphModel":
+    return [("Page-1", root)]
+  pages = []
+  page_idx = 0
+  for diagram in root.iter():
+    if _tg(diagram) != "diagram":
+      continue
+    page_idx += 1
+    model, _ = _dd(diagram)
+    if model is not None:
+      page_name = (diagram.get("name") or "").strip() or f"Page-{page_idx}"
+      pages.append((page_name, model))
+  return pages
+
+
 def decode_drawio_models(path_or_root):
- x=path_or_root
- if _is(x,_s):x=x.encode(_U)if x.lstrip("\ufeff \t\r\n")[:1]=="<"else _P(x)
- r=_pb(_rb(x)if _is(x,_P)else bytes(x))if _is(x,(_P,bytes,bytearray))else _rt(x)
- return[r]if _tg(r)=="mxGraphModel"else[m for d in r.iter()if _tg(d)=="diagram"and(m:=_dd(d)[0])is not N]
+  """Decode a draw.io file/XML into a list of mxGraphModel elements."""
+  return [model for _, model in decode_drawio_pages(path_or_root)]
 def load_svg(path):r=_pb(_rb(path));return _E.ElementTree(r),r
 def find_by_id(root,eid):return next((e for e in _rt(root).iter()if _tg(e)and e.get("id")==eid),N)
 def find_text(root,query,regex=F,case_sensitive=T):
@@ -192,3 +222,9 @@ def edit_drawio(src_path,out_path,edits,record_path=N):
  d=_ser(_E.ElementTree(rt),ob);_wb(out_path,d);pr=max(0,oc-len(md)-len(rm))
  r={"mode":"EDIT_EXISTING_DRAWIO","source_drawio":_s(src_path),"edited_drawio":_s(out_path),"sha256_before":_sha(ob),"sha256_after":_sha(d),"orig_cell_count":oc,"preserved_count":pr,"preservation_ratio":round(pr/oc,4)if oc else 1.,"applied_count":len(ap),"skipped_count":len(sk),"modified_ids":sorted(md),"added_ids":ad,"removed_ids":rm,"applied":ap,"skipped":sk}
  _wj(record_path,r);return r
+def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
+ try:import _render_backends as _rb
+ except ImportError:
+  import importlib.util as _iu
+  sm=_iu.spec_from_file_location("_render_backends",_P(__file__).with_name("_render_backends.py"));_rb=_iu.module_from_spec(sm);sm.loader.exec_module(_rb)
+ return _rb.render_drawio_to_svg(drawio_path,out_svg_path,page_index=page_index)

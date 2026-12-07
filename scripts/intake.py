@@ -33,18 +33,23 @@ if _SCRIPT_DIR not in sys.path:
   sys.path.insert(0, _SCRIPT_DIR)
 
 from _render_backends import Image as PILImage, _run, fitz, probe_backends
-from _svg_edit import decode_drawio_models
+from _svg_edit import decode_drawio_models, decode_drawio_pages
 
 SKILL_DIR = Path(_SCRIPT_DIR).parent
 STDOUT_CAP = 3200
 PAPER_INDEX_CAP = 7400
 BUDGET_S = 28.0
 PDF_BUDGET_S = 22.0
+PDF_TABLE_BUDGET_S = 4.0
 DEFAULT_MAX_PAGES = 12
 CSV_READ_CAP = 20_000_000
 XLSX_MAX_ROWS = 10_000
 XLSX_FORMULA_ROWS = 500
 XLSX_SCAN_CAP = 50_000
+SMALL_TABLE_MAX_ROWS = 25
+OOXML_MEDIA_MAX_FILES = 12
+OOXML_MEDIA_MAX_BYTES = 4 * 1024 * 1024
+OOXML_MEDIA_EXTS = frozenset({".png", ".jpg", ".jpeg"})
 DRAW_SLOW_S = 0.8
 DENSE_DRAW_COUNT = 99
 STREAM_DENSE_BYTES = 12_000
@@ -438,11 +443,13 @@ def _parse_table(path, wd, rel, force_stdlib=False):
       return _bad(rel, exc)
     if not rows:
       return _bad(rel, "Empty")
-    hdr, body = [c.strip() for c in rows[0]], rows[1:]
+    hdr, body, hi, pre = _split_hdr(rows)
+    hdr = [str(c).strip() for c in hdr]
     op = _unique_out(tdir, f"{path.stem}.json", path)
     tm = {"truncated_bytes": tb, "warning": f"Truncated beyond 20MB cap ({tb}B omitted)."} if tb else {}
-    _wjson(op, {"file": rel, "source_path": ab, "headers": hdr, "rows": body, **tm})
-    return {"file": rel, "corrupt": False, "backend": "stdlib_csv", "json_path": str(op), **_profile_table(hdr, body), **tm}
+    hdr_meta = {"header_row_idx": hi, **({"pre_header_rows": pre} if pre else {})}
+    _wjson(op, {"file": rel, "source_path": ab, "header_row_idx": hi, "pre_header_rows": pre, "headers": hdr, "rows": body, **tm})
+    return {"file": rel, "corrupt": False, "backend": "stdlib_csv", "json_path": str(op), **_profile_table(hdr, body), **hdr_meta, **tm}
 
   extra_meta = {}
   if ex == ".xls":
@@ -705,7 +712,111 @@ def _build_paper_index(rel, fp, full_text, texts, chunks, ocr_map, page_caps, hi
   mk = f"\n...[TRUNC<={PAPER_INDEX_CAP}]"
   return cand[: lim - len(mk)] + mk
 
-def _parse_pdf(path, wd, rdir, hints, explicit_ocr, max_pages, t0, budget_s, rel):
+def _extract_pdf_tables(fdoc, rel, texts, budget_s=PDF_TABLE_BUDGET_S):
+  """Extract embedded PDF tables via PyMuPDF find_tables() within a strict time budget."""
+  if fdoc is None or len(fdoc) == 0 or not hasattr(fdoc[0], "find_tables"):
+    return []
+  t_start = time.monotonic()
+  tab_pages = [i for i, txt in enumerate(texts) if any(TAB_RE.match(ln.strip()) for ln in txt.splitlines())]
+  other_pages = [i for i in range(len(texts)) if i not in set(tab_pages)]
+  ordered_pages = tab_pages + other_pages
+  extracted = []
+  try:
+    for idx in ordered_pages:
+      if time.monotonic() - t_start >= budget_s:
+        break
+      try:
+        finder = fdoc[idx].find_tables()
+        tables = getattr(finder, "tables", None) or ()
+      except Exception:
+        continue
+      for tidx, tbl in enumerate(tables):
+        if time.monotonic() - t_start >= budget_s:
+          break
+        try:
+          raw_rows = tbl.extract() or []
+        except Exception:
+          continue
+        clean_rows = []
+        for row in raw_rows[:506]:
+          cleaned = [" ".join(str(cell or "").split()) for cell in (row or ())]
+          if any(cleaned):
+            clean_rows.append(cleaned)
+        if len(clean_rows) < 2 or max((len([c for c in r if c]) for r in clean_rows), default=0) < 2:
+          continue
+        hdr, body, hi, pre = _split_hdr(clean_rows)
+        body = body[:500]
+        if not body:
+          continue
+        extracted.append({
+          "file": rel,
+          "page": idx + 1,
+          "table_index": tidx + 1,
+          "header_row_idx": hi,
+          **({"pre_header_rows": pre} if pre else {}),
+          "headers": hdr,
+          "rows": body,
+          **_profile_table(hdr, body),
+        })
+  except Exception:
+    return extracted
+  return extracted
+
+
+def _write_small_tables_preview(tables, wd):
+  """Write compact exact TSV previews for small tables/sheets (<= 25 rows)."""
+  sections = []
+  max_chars = 65_536
+  used = 48
+
+  def _fmt_tsv(hdr, rows, pre):
+    lines = []
+    for pre_row in pre or ():
+      joined = " ".join(str(c).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip() for c in pre_row if str(c).strip())
+      if joined:
+        lines.append(f"# pre-header: {joined}")
+    if hdr:
+      lines.append("\t".join(str(c).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip() for c in hdr))
+    for row in rows:
+      lines.append("\t".join(str(_ncell(c)).replace("\t", " ").replace("\r", " ").replace("\n", " ").strip() for c in row))
+    return "\n".join(lines)
+
+  for tbl in tables:
+    if tbl.get("corrupt") or tbl.get("unsupported_format") or not tbl.get("json_path"):
+      continue
+    jp = Path(tbl["json_path"])
+    if not jp.is_file():
+      continue
+    try:
+      data = json.loads(_rt(jp))
+    except Exception:
+      continue
+    if "sheets" in data and isinstance(data["sheets"], dict):
+      items = [
+        (f"{tbl['file']} :: {sname}", sdata.get("headers") or [], sdata.get("rows") or [], sdata.get("pre_header_rows") or [])
+        for sname, sdata in data["sheets"].items()
+        if isinstance(sdata, dict)
+      ]
+    else:
+      items = [(tbl["file"], data.get("headers") or [], data.get("rows") or [], data.get("pre_header_rows") or [])]
+    for title, hdr, rows, pre in items:
+      if not (1 <= len(rows) <= SMALL_TABLE_MAX_ROWS):
+        continue
+      block = f"## {title} ({len(rows)} rows)\n```tsv\n{_fmt_tsv(hdr, rows, pre)}\n```\n"
+      if used + len(block) > max_chars:
+        break
+      sections.append(block)
+      used += len(block)
+
+  if not sections:
+    return None
+  out_md = wd / "intake/tables_preview.md"
+  out_md.parent.mkdir(parents=True, exist_ok=True)
+  out_md.write_text("# Small Tables Exact Preview (<= 25 rows)\n\n" + "\n".join(sections), encoding="utf-8", newline="\n")
+  return out_md
+
+
+def _parse_pdf(path, wd, rdir, hints, explicit_ocr, max_pages, t0, budget_s, rel, pdf_tables_out=None):
   with path.open("rb") as fh:
     head = fh.read(65_536)
   size = path.stat().st_size
@@ -808,11 +919,12 @@ def _parse_pdf(path, wd, rdir, hints, explicit_ocr, max_pages, t0, budget_s, rel
 
     rdir.mkdir(parents=True, exist_ok=True)
     on, ol, rp, rpn, ppm = 0, "", [], [], shutil.which("pdftoppm")
-    scan_s, ocr_s = set(scans), set(explicit_ocr)
+    scan_s, ocr_s, chit_s = set(scans), set(explicit_ocr), set(chits)
     for pn in chosen:
       if el() > budget_s:
         break
-      pp, dpi, ok = rdir / f"{slug}_p{pn}.png", 180 if pn in scan_s or pn in ocr_s else 150, False
+      dpi = 220 if pn in chit_s else (180 if pn in scan_s or pn in ocr_s else 150)
+      pp, ok = rdir / f"{slug}_p{pn}.png", False
       if fdoc is not None:
         try:
           fdoc[pn - 1].get_pixmap(dpi=dpi, alpha=False).save(pp)
@@ -834,6 +946,20 @@ def _parse_pdf(path, wd, rdir, hints, explicit_ocr, max_pages, t0, budget_s, rel
           ocm[pn - 1] = ot
           chunks.append(f"=== PAGE {pn} OCR ({lg}) ===\n{ot}")
 
+    pdf_tables = []
+    if fdoc is not None and el() < budget_s:
+      tbl_budget = min(PDF_TABLE_BUDGET_S, max(0.5, budget_s - el()))
+      pdf_tables = _extract_pdf_tables(fdoc, rel, texts, budget_s=tbl_budget)
+    pdf_tables_path = None
+    if pdf_tables:
+      if pdf_tables_out is not None:
+        pdf_tables_out.extend(pdf_tables)
+        pdf_tables_path = str(wd / "intake/pdf_tables.json")
+      else:
+        pt_file = wd / "intake/pdf_tables.json"
+        _wjson(pt_file, {"count": len(pdf_tables), "tables": pdf_tables})
+        pdf_tables_path = str(pt_file)
+
     ft = "\n\n".join(chunks)
     fp = od / "full_text.txt"
     fp.write_text(ft + "\n", encoding="utf-8", newline="\n")
@@ -847,6 +973,8 @@ def _parse_pdf(path, wd, rdir, hints, explicit_ocr, max_pages, t0, budget_s, rel
       "is_scanned": is_scanned, "scan_pages": scans, "caption_hit_pages": chits, "caption_pages": acaps,
       "rendered_pages": rpn, "rendered_png_paths": rp, "ocr_pages_done": on,
       "ocr_lang_used": ol or None, "full_text_path": str(fp), "paper_index": ip_str,
+      "pdf_tables_count": len(pdf_tables),
+      **({"pdf_tables_path": pdf_tables_path} if pdf_tables_path else {}),
     }
   finally:
     if fdoc is not None:
@@ -892,12 +1020,38 @@ def _parse_ooxml(path, wd, rel, is_pptx=False):
                        + [(n, Path(n).name) for n in ns if re.match(r"word/footer\d*\.xml$", n)])
         secs = [f"=== {lbl} ===\n" + "\n".join(ls) for n, lbl in pts if (ls := _ooxml_lines(ET.fromstring(zf.read(n))))]
       media = [n for n in ns if n.startswith("ppt/media/" if is_pptx else "word/media/") and not n.endswith("/")]
+      extracted_media = []
+      media_dir = wd / "intake/media"
+      safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", path.stem).strip("_") or tp
+      abs_src = os_path.abspath(path)
+      for member in media:
+        if len(extracted_media) >= OOXML_MEDIA_MAX_FILES:
+          break
+        m_ext = Path(member).suffix.lower()
+        if m_ext not in OOXML_MEDIA_EXTS:
+          continue
+        try:
+          info = zf.getinfo(member)
+          if info.file_size <= 0 or info.file_size > OOXML_MEDIA_MAX_BYTES:
+            continue
+          raw_img = zf.read(member)
+          if not raw_img or len(raw_img) > OOXML_MEDIA_MAX_BYTES:
+            continue
+          out_img = _unique_out(media_dir, f"{safe_stem}_{Path(member).name}", f"{abs_src}::{member}")
+          out_img.write_bytes(raw_img)
+          extracted_media.append(str(out_img))
+        except Exception:
+          continue
   except Exception as exc:
     return _bad(rel, exc, tp)
   txt = "\n\n".join(secs)
   op = _unique_out(wd / "intake/docs", f"{path.stem}.txt", path)
   op.write_text(txt + "\n", encoding="utf-8", newline="\n")
-  return {"file": rel, "corrupt": False, "type": tp, "chars": len(txt), **({"slides_count": n_slides} if is_pptx else {}), "media": media, "text_path": str(op)}
+  return {
+    "file": rel, "corrupt": False, "type": tp, "chars": len(txt),
+    **({"slides_count": n_slides} if is_pptx else {}),
+    "media": media, "extracted_media": extracted_media, "text_path": str(op),
+  }
 
 def _parse_docx(path, wd, rel):
   return _parse_ooxml(path, wd, rel, False)
@@ -909,7 +1063,7 @@ def _parse_drawio(path, wd, rel):
   nodes, edges, pages = [], [], []
   try:
     raw = _rt(path)
-    ms = decode_drawio_models(raw.encode("utf-8"))
+    ms = decode_drawio_pages(raw.encode("utf-8"))
     if not ms and re.search(r"<diagram\b[^>]*>\s*\S", raw):
       raise ValueError("Corrupt diagram")
     for i, m in enumerate(ms):
@@ -926,7 +1080,11 @@ def _parse_drawio(path, wd, rel):
         src, tgt, ge = c.get("source") or "", c.get("target") or "", c.find("mxGeometry")
         gm = ({k: float(v) for k in ("x", "y", "width", "height") if (v := ge.get(k)) and re.match(r"^-?\d+(\.\d+)?$", v)} or None) if ge is not None else None
         cl = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", rl)).split())
-        base = {"id": cid, "label": cl, "geometry": gm}
+        cell_style = c.get("style") or ""
+        base = {
+          "id": cid, "label": cl, "style": cell_style, "geometry": gm,
+          **({"page": dn} if len(ms) > 1 else {}),
+        }
         if c.get("edge") == "1" or src or tgt:
           edges.append({**base, "source": src, "target": tgt})
           pe += 1
@@ -1161,8 +1319,20 @@ def run_intake(input_dir, out_path, render_pages_dir=None, max_pages=DEFAULT_MAX
   # Process PDFs first with their own independent 22s render budget.
   pdf_t0 = time.monotonic()
   eff_pdf_bud = max(5.0, min(pdf_budget_s, time_budget_s) if time_budget_s < pdf_budget_s else pdf_budget_s)
+  all_pdf_tables = []
   for path, rel in pdf_queue:
-    record(pdfs, _parse_pdf(path, work_dir, rdir, hints, list(explicit_ocr or ()), max_pages, pdf_t0, eff_pdf_bud, rel))
+    record(
+      pdfs,
+      _parse_pdf(
+        path, work_dir, rdir, hints, list(explicit_ocr or ()), max_pages,
+        pdf_t0, eff_pdf_bud, rel, pdf_tables_out=all_pdf_tables,
+      ),
+    )
+  pdf_tables_path = None
+  if all_pdf_tables:
+    pt_file = work_dir / "intake/pdf_tables.json"
+    _wjson(pt_file, {"count": len(all_pdf_tables), "tables": all_pdf_tables})
+    pdf_tables_path = str(pt_file)
 
   for path, rel, ext in rest_queue:
     if ext in ("csv", "tsv", "xlsx", "xlsm", "xls"):
@@ -1256,6 +1426,7 @@ def run_intake(input_dir, out_path, render_pages_dir=None, max_pages=DEFAULT_MAX
   else:
     mode = "CREATE_FROM_SOURCE"
 
+  tables_preview_p = _write_small_tables_preview(tables, work_dir)
   env = _probe_env(inp, bool(pdfs or re.search(r"[\u4e00-\u9fff]", full_blob)))
   summary = {
     "input_dir": str(inp),
@@ -1275,6 +1446,8 @@ def run_intake(input_dir, out_path, render_pages_dir=None, max_pages=DEFAULT_MAX
     "pdfs": pdfs, "tables": tables, "svgs": svgs, "drawios": drawios,
     "docs": docs, "json_files": json_files, "images": images,
     "other_files": other_files, "skipped_scaffold_files": skipped,
+    "tables_preview_path": str(tables_preview_p) if tables_preview_p else None,
+    "pdf_tables_path": pdf_tables_path,
     "fonts": {"latin": env["latin_font_files"], "cjk": env["cjk_font_files"]},
     "render_backends": env["renderers"],
     "environment": env,
@@ -1335,6 +1508,8 @@ def format_stdout(s):
         ls.append(f"{tag}={p[k]}")
     if p.get("rendered_png_paths"):
       ls.append("PDF_PAGES=" + ",".join(p["rendered_png_paths"][:DEFAULT_MAX_PAGES]))
+  if s.get("pdf_tables_path"):
+    ls.append(f"PDF_TABLES={s['pdf_tables_path']}")
 
   def fmt_table(t):
     if t.get("corrupt"):
@@ -1356,6 +1531,8 @@ def format_stdout(s):
 
   if s["tables"]:
     ls.append("TABLES=" + " ; ".join(map(fmt_table, s["tables"])))
+  if s.get("tables_preview_path"):
+    ls.append(f"TABLES_PREVIEW={s['tables_preview_path']}")
   for x in s["svgs"]:
     ls.append(f"SVG {x['file']}: CORRUPT" if x["corrupt"] else f"SVG {x['file']}: vb={x['viewBox']} el={x['element_count']} broken={len(x['broken_url_refs'])}")
   for d in s["drawios"]:
@@ -1364,6 +1541,9 @@ def format_stdout(s):
       ls.append("DRAWIO_CELLS=" + ", ".join(d["cells_preview"][:14]))
   if s["docs"]:
     ls.append("DOCS=" + ",".join(f"{d['file']}({d.get('chars', d.get('bytes', 0))})" + (f"->{d['text_path']}" if d.get("text_path") else "") for d in s["docs"][:6]))
+    doc_media = [m for d in s["docs"] for m in (d.get("extracted_media") or ())]
+    if doc_media:
+      ls.append("DOC_MEDIA=" + ",".join(doc_media[:OOXML_MEDIA_MAX_FILES]))
   if s["images"]:
     ls.append("IMAGES=" + ",".join(f"{i['file']}({i['width']}x{i['height']})" for i in s["images"][:8]))
 

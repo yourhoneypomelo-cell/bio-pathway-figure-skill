@@ -11,20 +11,24 @@ _X,_R,_W,_S,_wh,_ce,_hy,_ev,_U,_he,_rs,_rh=Exception,RuntimeError,sys.platform==
 _CA="--no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage --disable-gpu".split()
 _AL={a:v for g in"pw,playwright_chromium:playwright;browser,chrome,chromium,edge,msedge:browser_cli;rsvg-convert,rsvg_convert:rsvg;inkscape_cli:inkscape".split(";")for ks,v in[g.split(":")]for a in ks.split(",")}
 _PLEG={}
-_F="Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans CJK SC',sans-serif"
+_F = (
+  "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', "
+  "'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', "
+  "'WenQuanYi Zen Hei', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+)
 _rd=lambda p:_P(p).read_text(_U,"replace")
 _mk=lambda p:p.parent.mkdir(parents=T,exist_ok=T)
 _op=lambda v:_P(v)if v else N
 _sc=lambda w,h,s:min(max(.5,s),MAX_FB/max(w,h,1.))
-JS_DOM=r"""()=>{const s=document.querySelector('svg');if(!s)return{available:false,error:'no_svg'};
+JS_DOM = r"""()=>{const s=document.querySelector('svg');if(!s)return{available:false,error:'no_svg'};
 const B=e=>e.getBoundingClientRect(),G=getComputedStyle,F=parseFloat,H=Math.hypot,L=x=>(x||'').toLowerCase(),T=e=>(e.textContent||'').trim(),C=e=>e.getScreenCTM&&e.getScreenCTM(),A=(e,k)=>e.getAttribute(k)||'',Q=p=>s.querySelectorAll(p),J=r=>r.toJSON();
 const sr=B(s),sm=C(s),ss=sm?H(sm.a,sm.b)||1:1,bad=e=>!!e.closest('defs,marker,clipPath,pattern,mask'),ok=e=>{if(bad(e))return 0;const c=G(e);return c.display!='none'&&c.visibility!='hidden'&&F(c.opacity||1)>.01;},fld=f=>!!(f&&f!='none'&&f!='transparent'&&f!='rgba(0, 0, 0, 0)');
-const tb=[],sb=[],nb=[],eg=[],ir={},vA=Math.max(1,sr.width*sr.height),Z=new Map();let _zi=0;Q('*').forEach(e=>Z.set(e,_zi++));
-Q('text').forEach((t,i)=>{if(!ok(t))return;const cs=G(t),tz=Z.get(t)||0,inR=t.closest('svg')===s,hh=!!t.closest('[data-halo]'),ent=t.closest('g[data-entity-id]'),eid=ent?A(ent,'data-entity-id'):'',gg=t.closest('g[id]:not([id^="layer-"])'),gid=gg?gg.id:'',ts=[...t.querySelectorAll('tspan')].filter(x=>!x.querySelector('tspan')&&T(x));(ts.length?ts:T(t)?[t]:[]).forEach(l=>{const r=B(l);if(r.width<=.2&&r.height<=.2)return;const lc=G(l),lm=C(l)||C(t),ls=lm?H(lm.a,lm.b)||ss:ss;tb.push({parentIdx:i,id:l.id||t.id||'',text:T(l),fontPx:F(lc.fontSize||cs.fontSize||12)*ls/ss,fontStyle:lc.fontStyle||cs.fontStyle||'normal',z:tz,inRoot:inR,hasHalo:hh,eid,gid,rect:J(r)});});});
-Q('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!ok(sh))return;const r=B(sh),{left:x,top:y,width:w,height:h}=r;if(w<=.1&&h<=.1)return;const tg=L(sh.tagName),cs=G(sh),fl=L(cs.fill),sk=L(cs.stroke),fa=(fl.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/)||[])[1],eff=fld(fl)?F(cs.fillOpacity||1)*F(cs.opacity||1)*(fa?F(fa):1):0;if(eff<=.15&&!fld(sk))return;const inR=sh.closest('svg')===s,isH=!!sh.closest('[data-halo]'),cg=sh.closest('g[data-entity-id],g[data-compartment-id],g[data-legend-group],g[id]:not([id^="layer-"])'),sid=sh.id||A(sh,'data-entity-id')||(cg&&(A(cg,'data-entity-id')||A(cg,'data-compartment-id')||cg.id))||'';sb.push({tag:tg,id:sid,rect:J(r),fill:fl,stroke:sk,z:Z.get(sh)||0,fop:eff,inRoot:inR,isHalo:isH});if(tg!='path'&&fld(fl)&&w>=12&&h>=12&&w*h/vA<=.18&&inR&&!/pat-bilayer/i.test(fl)&&!sh.closest('[data-halo],[data-membrane]')&&!/^(comp|zone|panel)[-_]/i.test(sid)&&(sh.closest('g[data-entity-id]')||!sh.closest('g[data-compartment-id],g[data-legend-group]')))nb.push({id:sid,tag:tg,x,y,w,h});});
-Q('g[data-entity-id][data-kind="receptor"]').forEach(g=>{if(!ok(g)||g.closest('svg')!==s)return;const sid=A(g,'data-entity-id')||g.id||'';const ch=[...g.children].filter(c=>!c.hasAttribute('data-halo')&&ok(c));if(!ch.length)return;let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;ch.forEach(c=>{const r=B(c);if(r.width>0||r.height>0){x0=Math.min(x0,r.left);y0=Math.min(y0,r.top);x1=Math.max(x1,r.right);y1=Math.max(y1,r.bottom);}});if(x1>x0+6&&y1>y0+6)nb.push({id:sid,tag:'receptor',x:x0,y:y0,w:x1-x0,h:y1-y0});});
-Q('path,line,polyline').forEach(ed=>{if(!ok(ed)||ed.closest('g[data-legend-group]')||ed.closest('svg')!==s)return;const cs=G(ed),me=A(ed,'marker-end')||cs.markerEnd||'',ms=A(ed,'marker-start')||cs.markerStart||'';if(fld(L(cs.fill))||L(ed.tagName)=='path'&&/[zZ]\s*$/.test(A(ed,'d').trim()))return;const eg_=ed.closest('g[data-edge-id]'),eid=ed.id||A(ed,'data-edge-id')||(eg_&&A(eg_,'data-edge-id'))||'';if(!(me&&me!='none'||ms&&ms!='none'||eid&&/edge|arrow|link/i.test(eid)||A(ed,'data-edge-id')||eg_))return;try{const ln=ed.getTotalLength(),m=C(ed);if(!m)return;if(ln<12){if(A(ed,'data-edge-id')||eg_){const p0=ed.getPointAtLength(0),p1=ed.getPointAtLength(ln);eg.push({id:eid,z:Z.get(ed)||0,len:ln,samples:[[m.a*p0.x+m.c*p0.y+m.e,m.b*p0.x+m.d*p0.y+m.f],[m.a*p1.x+m.c*p1.y+m.e,m.b*p1.x+m.d*p1.y+m.f]],rect:J(B(ed))});}return;}const ps=[];for(let i=0;i<=10;i++){const p=ed.getPointAtLength(ln*i/10);ps.push([m.a*p.x+m.c*p.y+m.e,m.b*p.x+m.d*p.y+m.f]);}eg.push({id:eid,z:Z.get(ed)||0,len:ln,samples:ps,rect:J(B(ed))});}catch{}});
-Q('[id],[data-entity-id],[data-compartment-id]').forEach(e=>{if(!bad(e)){const{left:x,top:y,width:w,height:h}=B(e),k=e.id||A(e,'data-entity-id')||A(e,'data-compartment-id');if(k&&w+h>0)ir[k]={tag:L(e.tagName),x,y,w,h};}});
+const tb=[],sb=[],nb=[],eg=[],ir={},entRects={},vA=Math.max(1,sr.width*sr.height),Z=new Map();let _zi=0;Q('*').forEach(e=>Z.set(e,_zi++));
+Q('text').forEach((t,i)=>{if(!ok(t))return;const cs=G(t),tz=Z.get(t)||0,inR=t.closest('svg')===s,haloG=t.closest('[data-halo]'),hh=!!haloG,ent=t.closest('g[data-entity-id]'),eid=ent?A(ent,'data-entity-id'):'',gg=t.closest('g[id]:not([id^="layer-"])'),gid=gg?gg.id:'',fe=t.closest('[data-for-edge]'),edg=t.closest('g[data-edge-id]');let ownEdgeId=fe?A(fe,'data-for-edge'):(edg?A(edg,'data-edge-id'):'');if(!ownEdgeId){const host=haloG||t,prev=host.previousElementSibling;if(prev){const direct=A(prev,'data-edge-id');if(direct)ownEdgeId=direct;else if(prev.querySelector){const sub=prev.querySelector('[data-edge-id]');if(sub)ownEdgeId=A(sub,'data-edge-id');}}}const ts=[...t.querySelectorAll('tspan')].filter(x=>!x.querySelector('tspan')&&T(x));(ts.length?ts:T(t)?[t]:[]).forEach(l=>{const r=B(l);if(r.width<=.2&&r.height<=.2)return;const lc=G(l),lm=C(l)||C(t),ls=lm?H(lm.a,lm.b)||ss:ss;tb.push({parentIdx:i,id:l.id||t.id||'',text:T(l),fontPx:F(lc.fontSize||cs.fontSize||12)*ls/ss,fontStyle:lc.fontStyle||cs.fontStyle||'normal',z:tz,inRoot:inR,hasHalo:hh,eid,gid,ownEdgeId,rect:J(r)});});});
+Q('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!ok(sh))return;const r=B(sh),{left:x,top:y,width:w,height:h}=r;if(w<=.1&&h<=.1)return;const tg=L(sh.tagName),cs=G(sh),fl=L(cs.fill),sk=L(cs.stroke),fa=(fl.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/)||[])[1],eff=fld(fl)?F(cs.fillOpacity||1)*F(cs.opacity||1)*(fa?F(fa):1):0;if(eff<=.15&&!fld(sk))return;const inR=sh.closest('svg')===s,isH=!!sh.closest('[data-halo]'),cg=sh.closest('g[data-entity-id],g[data-compartment-id],g[data-legend-group],g[id]:not([id^="layer-"])'),sid=sh.id||A(sh,'data-entity-id')||(cg&&(A(cg,'data-entity-id')||A(cg,'data-compartment-id')||cg.id))||'';sb.push({tag:tg,id:sid,rect:J(r),fill:fl,stroke:sk,z:Z.get(sh)||0,fop:eff,inRoot:inR,isHalo:isH});if(tg!='path'&&fld(fl)&&w>=12&&h>=12&&w*h/vA<=.18&&inR&&!/pat-bilayer/i.test(fl)&&!sh.closest('[data-halo],[data-membrane]')&&!/^(comp|zone|panel)[-_]/i.test(sid)&&!sh.closest('g[data-entity-id]')&&!sh.closest('g[data-compartment-id],g[data-legend-group]'))nb.push({id:sid,tag:tg,x,y,w,h});});
+Q('g[data-entity-id]').forEach(g=>{if(!ok(g)||g.closest('svg')!==s)return;const sid=A(g,'data-entity-id')||g.id||'',kind=A(g,'data-kind')||'entity';const shapes=[...g.querySelectorAll('path,polygon,circle,ellipse,rect')].filter(c=>!c.closest('[data-halo]')&&c.closest('g[data-entity-id]')===g&&ok(c));if(!shapes.length)return;let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;shapes.forEach(c=>{const r=B(c);if(r.width>0||r.height>0){x0=Math.min(x0,r.left);y0=Math.min(y0,r.top);x1=Math.max(x1,r.right);y1=Math.max(y1,r.bottom);}});const uw=x1-x0,uh=y1-y0;if(uw>6&&uh>6&&uw*uh/vA<=.28){const box={id:sid,tag:kind,x:x0,y:y0,w:uw,h:uh};nb.push(box);entRects[sid]={tag:kind,x:x0,y:y0,w:uw,h:uh};if(g.id)entRects[g.id]={tag:kind,x:x0,y:y0,w:uw,h:uh};}});
+Q('path,line,polyline').forEach(ed=>{if(!ok(ed)||ed.closest('g[data-legend-group]')||ed.closest('svg')!==s)return;const cs=G(ed),me=A(ed,'marker-end')||cs.markerEnd||'',ms=A(ed,'marker-start')||cs.markerStart||'';if(fld(L(cs.fill))||L(ed.tagName)=='path'&&/[zZ]\s*$/.test(A(ed,'d').trim()))return;const eg_=ed.closest('g[data-edge-id]'),edgeId=A(ed,'data-edge-id')||(eg_&&A(eg_,'data-edge-id'))||'',eid=ed.id||edgeId||'';if(!(me&&me!='none'||ms&&ms!='none'||eid&&/edge|arrow|link/i.test(eid)||edgeId))return;try{const ln=ed.getTotalLength(),m=C(ed);if(!m)return;if(ln<12){if(edgeId){const p0=ed.getPointAtLength(0),p1=ed.getPointAtLength(ln);eg.push({id:eid,edgeId,z:Z.get(ed)||0,len:ln,samples:[[m.a*p0.x+m.c*p0.y+m.e,m.b*p0.x+m.d*p0.y+m.f],[m.a*p1.x+m.c*p1.y+m.e,m.b*p1.x+m.d*p1.y+m.f]],rect:J(B(ed))});}return;}const ps=[];for(let i=0;i<=10;i++){const p=ed.getPointAtLength(ln*i/10);ps.push([m.a*p.x+m.c*p.y+m.e,m.b*p.x+m.d*p.y+m.f]);}eg.push({id:eid,edgeId,z:Z.get(ed)||0,len:ln,samples:ps,rect:J(B(ed))});}catch{}});
+Q('[id],[data-entity-id],[data-compartment-id]').forEach(e=>{if(!bad(e)){const{left:x,top:y,width:w,height:h}=B(e),k=e.id||A(e,'data-entity-id')||A(e,'data-compartment-id');if(k&&w+h>0)ir[k]={tag:L(e.tagName),x,y,w,h};const de=A(e,'data-entity-id');if(de&&entRects[de]){ir[de]=entRects[de];if(e.id)ir[e.id]=entRects[de];}}});
 return{available:true,viewport:{x:sr.left,y:sr.top,w:sr.width,h:sr.height},textBoxes:tb,shapeBoxes:sb,nodeBoxes:nb,edges:eg,idRects:ir};}"""
 def parse_svg_dimensions(svg_text):
  hd=(_rh(r"<svg\b[^>]*>",svg_text,re.I|re.S)or[svg_text[:4096]])[0]
@@ -106,26 +110,32 @@ def _t1_pw(jobs,to):
    br=ln(executable_path=exe)
   try:
    for i,j in enumerate(jobs):
-    jg=j.get;st=_rd(j["svg_path"]);w,h=parse_svg_dimensions(st);vw,vh,dpr=_vp(w,h,jg("scale",2.))
-    hp=td/f"j{i}.html";hp.write_text(_html(st,vw,vh),_U);pp,dp=_op(jg("png_path")),_op(jg("pdf_path"))
-    ctx=br.new_context(viewport={"width":vw,"height":vh},device_scale_factor=dpr)
+    jg=j.get
     try:
-     pg=ctx.new_page()
-     pg.route("**/*",lambda r:r.continue_()if r.request.url.startswith(("file:","data:","about:"))else r.abort())
-     pg.goto(hp.resolve().as_uri(),wait_until="load",timeout=tms)
-     try:pg.evaluate("()=>document.fonts&&document.fonts.ready")
-     except _X:pass
-     pg.wait_for_timeout(80);dom,ps=pg.evaluate(JS_DOM)if jg("want_dom")else N,N
-     if isinstance(dom,dict)and dom.get("available"):dom["texts"]=dom["textBoxes"]
-     if pp:
-      _mk(pp);pg.screenshot(path=_S(pp),type="png")
-      if not _ok(pp,"png"):raise _R("bad PNG")
-      ps=_stamp(pp)
-     if dp:
-      _mk(dp);pg.pdf(path=_S(dp),print_background=T,prefer_css_page_size=T,page_ranges="1")
-      if not _ok(dp,"pdf"):raise _R("bad PDF")
-    finally:ctx.close()
-    out[j["key"]]=_res(1,"playwright_chromium",w,h,vw,vh,dpr,pp,dp,ps,dom)
+     st=_rd(j["svg_path"]);w,h=parse_svg_dimensions(st);vw,vh,dpr=_vp(w,h,jg("scale",2.))
+     hp=td/f"j{i}.html";hp.write_text(_html(st,vw,vh),_U);pp,dp=_op(jg("png_path")),_op(jg("pdf_path"))
+     jtms=int(max(1.5,float(jg("timeout_s",to)))*1000)if jg("optional")else tms
+     ctx=br.new_context(viewport={"width":vw,"height":vh},device_scale_factor=dpr)
+     try:
+      pg=ctx.new_page()
+      pg.route("**/*",lambda r:r.continue_()if r.request.url.startswith(("file:","data:","about:"))else r.abort())
+      pg.goto(hp.resolve().as_uri(),wait_until="load",timeout=jtms)
+      try:pg.evaluate("()=>document.fonts&&document.fonts.ready")
+      except _X:pass
+      pg.wait_for_timeout(80);dom,ps=pg.evaluate(JS_DOM)if jg("want_dom")else N,N
+      if isinstance(dom,dict)and dom.get("available"):dom["texts"]=dom["textBoxes"]
+      if pp:
+       _mk(pp);pg.screenshot(path=_S(pp),type="png",timeout=jtms)
+       if not _ok(pp,"png"):raise _R("bad PNG")
+       ps=_stamp(pp)
+      if dp:
+       _mk(dp);pg.pdf(path=_S(dp),print_background=T,prefer_css_page_size=T,page_ranges="1")
+       if not _ok(dp,"pdf"):raise _R("bad PDF")
+     finally:ctx.close()
+     out[j["key"]]=_res(1,"playwright_chromium",w,h,vw,vh,dpr,pp,dp,ps,dom)
+    except _X:
+     if not jg("optional"):raise
+     out[j["key"]]=_res(1,"playwright_chromium",0.,0.,0,0,0.,N,N,N,N,ok=F)
   finally:br.close()
  return out
 def _t2_cli(sp,pp,dp,sc,to):
@@ -181,7 +191,14 @@ def render_batch(jobs,timeout_s=DEFAULT_TIMEOUT_S,disable_backends=N,disabled=()
  else:es.append("T1_playwright: disabled")
  for i,(nm,fn)in enumerate((("browser_cli",_t2_cli),("inkscape",_t3_ink),("rsvg",_t4_rsvg),("cairosvg",_t5_cairo)),2):
   if dis&{"all",nm}:es.append(f"T{i}_{nm}: disabled");continue
-  try:return{j["key"]:fn(_P(j["svg_path"]),_op(j.get("png_path")),_op(j.get("pdf_path")),float(j.get("scale",2.)),float(j.get("timeout_s",timeout_s)))for j in jobs},es
+  try:
+   res_map={}
+   for j in jobs:
+    try:res_map[j["key"]]=fn(_P(j["svg_path"]),_op(j.get("png_path")),_op(j.get("pdf_path")),float(j.get("scale",2.)),float(j.get("timeout_s",timeout_s)))
+    except _X:
+     if not j.get("optional"):raise
+     res_map[j["key"]]=_res(i,nm,0.,0.,0,0,0.,N,N,N,N,ok=F)
+   return res_map,es
   except _X as e:es.append(f"T{i}_{nm}: {e}")
  return{j["key"]:{**_res(6,"none_honest_partial",*(wh:=_dim(j["svg_path"])if _P(j["svg_path"]).is_file()else(0.,0.)),_ce(wh[0]),_ce(wh[1]),0.,N,N,N,ok=F),"errors":list(es)}for j in jobs},es
 def probe_backends():
@@ -341,7 +358,7 @@ def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
   y0=y+5+fs*.95 if va=="top"else y+h-5-(len(rl)-1)*lh-fs*.2 if va=="bottom"else y+h/2-(len(rl)-1)*lh/2+fs*.35
   return[f'<text x="{tx:.1f}" y="{y0+li*lh:.1f}" text-anchor="{an}" font-size="{fs:.1f}" fill="{fc}"'+(f'{bi(*rs[0][1:])}>{_he(rs[0][0])}</text>'if len(rs)==1 else f'>{"".join(f"<tspan{bi(b,i)}>{_he(t)}</tspan>"for t,b,i in rs)}</text>')for li,rs in enumerate(rl)]
  ct_,nd_=sorted([v for v in vs if v[6]],key=lambda v:-v[3]*v[4]),[v for v in vs if not v[6]]
- defs,gc,gn,ge_={},[],[],[]
+ defs,gc,gn,ge_,gl_={},[],[],[],[]
  id_m={}
  for bk,tgt,is_c in((ct_,gc,1),(nd_,gn,0)):
   for c,x,y,w,h,kd,_ in bk:
@@ -357,7 +374,7 @@ def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
    else:els=([rc_(x,y,w,h,(f' rx="{min(8.,h*.25,w*.25):.1f}"'if rn else"")+sa)]if not ig and kd!="text"else[])+_dt(rl,x,y,w,h,kv)
    if els:
     sid=_sid(c[0]);id_m[c[0]]=sid;pt_=" ".join("".join(z[0]for z in r)for r in rl).strip()
-    da_a=(f' data-compartment-id="{sid}"'if is_c else f' data-entity-id="{sid}"')+(f' data-label="{_dq(pt_)}"'if pt_ else"")
+    da_a=(f' data-compartment-id="{sid}"'if is_c else f' data-entity-id="{sid}"')+(f' data-label="{_dq(pt_)}"'if pt_ else"")+f' data-source-ref="{_dq(sp.name)}"'
     tgt.append(f'<g id="{sid}"{da_a}{oa("opacity","opacity")}>{"".join(els)}</g>')
  for c in od:
   if not c[8]:continue
@@ -367,22 +384,49 @@ def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
   p0,p1=ep(si,ti,wp[0]if wp else N,c[12],c[13],"exit"),ep(ti,si,wp[-1]if wp else N,c[13],c[12],"entry")
   if not(p0 and p1):continue
   ps=[p0,*wp,p1]
-  if not wp and"orthogonal"in(g("edgeStyle")or"").lower()and abs(p0[0]-p1[0])>14 and abs(p0[1]-p1[1])>14:my=(p0[1]+p1[1])/2;ps=[p0,(p0[0],my),(p1[0],my),p1]
+  if not wp and"orthogonal"in(g("edgeStyle")or"").lower()and abs(p0[0]-p1[0])>14 and abs(p0[1]-p1[1])>14:
+   dx=(ti[0]+ti[2]/2.0)-(si[0]+si[2]/2.0)if(si and ti)else(p1[0]-p0[0])
+   dy=(ti[1]+ti[3]/2.0)-(si[1]+si[3]/2.0)if(si and ti)else(p1[1]-p0[1])
+   ex_v=_df(kv["exitX"],-1.0)if"exitX"in kv else N
+   ey_v=_df(kv["exitY"],-1.0)if"exitY"in kv else N
+   nx_v=_df(kv["entryX"],-1.0)if"entryX"in kv else N
+   ny_v=_df(kv["entryY"],-1.0)if"entryY"in kv else N
+   exit_h=ex_v is not N and(abs(ex_v)<=.05 or abs(ex_v-1.0)<=.05)
+   exit_v=ey_v is not N and(abs(ey_v)<=.05 or abs(ey_v-1.0)<=.05)and not exit_h
+   entry_h=nx_v is not N and(abs(nx_v)<=.05 or abs(nx_v-1.0)<=.05)
+   entry_v=ny_v is not N and(abs(ny_v)<=.05 or abs(ny_v-1.0)<=.05)and not entry_h
+   if exit_h and entry_v:
+    ps=[p0,(p1[0],p0[1]),p1]
+   elif exit_v and entry_h:
+    ps=[p0,(p0[0],p1[1]),p1]
+   elif exit_h or(not exit_v and(entry_h or abs(dx)>abs(dy))):
+    mx_b=(p0[0]+p1[0])/2.0
+    ps=[p0,(mx_b,p0[1]),(mx_b,p1[1]),p1]
+   else:
+    my_b=(p0[1]+p1[1])/2.0
+    ps=[p0,(p0[0],my_b),(p1[0],my_b),p1]
   sc=_dcol(g("strokeColor"),"#334155");sc="#334155"if sc=="none"else sc;sw=max(.8,_df(g("strokeWidth"),1.6))
   em,sm=_dm(defs,g("endArrow","classic"),sc,g("endFill","1")!="0",0),_dm(defs,g("startArrow","none"),sc,g("startFill","1")!="0",1)
-  for i,j,mk in((-1,-2,em),(0,1,sm)):
-   ax,ay=ps[i];bx,by=ps[j]
-   if mk and(dl:=_hy(ax-bx,ay-by))>10:ps[i]=(ax-(ax-bx)/dl*2,ay-(ay-by)/dl*2)
+  for end_i,prev_i,mk_id in((-1,-2,em),(0,1,sm)):
+   ax,ay=ps[end_i];bx,by=ps[prev_i]
+   seg_len=_hy(ax-bx,ay-by)
+   if mk_id and seg_len>10.0:
+    pb=5.5 if(len(ps)>2 or not(em and sm)or seg_len>13.0)else seg_len*.4
+    ps[end_i]=(ax-(ax-bx)/seg_len*pb,ay-(ay-by)/seg_len*pb)
   ma=(f' marker-end="url(#{em})"'if em else"")+(f' marker-start="url(#{sm})"'if sm else"")
-  els=[f'<path d="M{" L".join(f"{a:.1f},{b:.1f}"for a,b in ps)}" fill="none" stroke="{_dq(sc)}" stroke-width="{sw:.2f}"{da_(g)}{ma}/>']
+  path_el=f'<path d="M{" L".join(f"{a:.1f},{b:.1f}"for a,b in ps)}" fill="none" stroke="{_dq(sc)}" stroke-width="{sw:.2f}"{da_(g)}{ma}/>'
   lc=elbs.get(c[0]);lr,lkv=(_dr(c[1]),kv)if c[1].strip()else((_dr(lc[1]),{**kv,**lc[3]})if lc else([],kv))
-  if lr:
-   i=max(range(len(ps)-1),key=lambda j:_hy(ps[j+1][0]-ps[j][0],ps[j+1][1]-ps[j][1]));fs=max(8.5,_df(lkv.get("fontSize"),10.5))
-   lw,lh=max(_ew("".join(z[0]for z in ln),fs)for ln in lr)+10,len(lr)*fs*1.28+4;dx,dy=ps[i+1][0]-ps[i][0],ps[i+1][1]-ps[i][1];mx,my=(ps[i][0]+ps[i+1][0])/2,(ps[i][1]+ps[i+1][1])/2
-   bx,by=(mx+8,my-lh/2)if abs(dx)<abs(dy)*.7 else(mx-lw/2,my-lh-6)
-   els+=[f'<rect data-halo="1" x="{bx:.1f}" y="{by:.1f}" width="{lw:.1f}" height="{lh:.1f}" rx="3" fill="#fff" fill-opacity="0.93"/>',*_dt(lr,bx,by,lw,lh,lkv,sc,10.5)]
   ea_=(g("endArrow","classic")or"").strip().lower();epol="inhibition"if ea_ in("dash","bar","erone","ermandone","tee")else("binding"if ea_.startswith("diamond")else("catalysis"if ea_.startswith("oval")else("activation"if ea_ and ea_!="none"else"unspecified")))
-  esid=_sid(c[0]);el_s=" ".join("".join(z[0]for z in r)for r in lr).strip();sa_=(f' data-src="{_dq(id_m.get(c[6],c[6]))}"'if c[6]else"")+(f' data-dst="{_dq(id_m.get(c[7],c[7]))}"'if c[7]else"")+(f' data-label="{_dq(el_s)}"'if el_s else"")
-  ge_.append(f'<g id="{esid}" data-edge-id="{esid}" data-polarity="{epol}"{sa_}>{"".join(els)}</g>')
- op.write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="{vw}" height="{vh}" viewBox="{vx} {vy} {vw} {vh}" font-family="{_dq(_F)}">\n'+((f'<defs>{"".join(defs.values())}</defs>\n')if defs else"")+f'<rect id="drawio-bg" x="{vx}" y="{vy}" width="{vw}" height="{vh}" fill="#FFFFFF"/>\n'+"\n".join(f'<g id="drawio-layer-{n}">{"".join(a)}</g>'for n,a in(("compartments",gc),("nodes",gn),("edges",ge_))if a)+"\n</svg>\n",_U,newline="\n")
+  esid=_sid(c[0]);el_s=" ".join("".join(z[0]for z in r)for r in lr).strip();sa_=(f' data-src="{_dq(id_m.get(c[6],c[6]))}"'if c[6]else"")+(f' data-dst="{_dq(id_m.get(c[7],c[7]))}"'if c[7]else"")+(f' data-label="{_dq(el_s)}"'if el_s else"")+f' data-source-ref="{_dq(sp.name)}"'
+  ge_.append(f'<g id="{esid}" data-edge-id="{esid}" data-polarity="{epol}"{sa_}>{path_el}</g>')
+  if lr:
+   seg_i=max(range(len(ps)-1),key=lambda j:_hy(ps[j+1][0]-ps[j][0],ps[j+1][1]-ps[j][1]));fs=max(8.5,_df(lkv.get("fontSize"),10.5))
+   lw,lh=max(_ew("".join(z[0]for z in ln),fs)for ln in lr)+10,len(lr)*fs*1.28+4;dx_l,dy_l=ps[seg_i+1][0]-ps[seg_i][0],ps[seg_i+1][1]-ps[seg_i][1];mx,my=(ps[seg_i][0]+ps[seg_i+1][0])/2,(ps[seg_i][1]+ps[seg_i+1][1])/2
+   bx,by=(mx+8,my-lh/2)if abs(dx_l)<abs(dy_l)*.7 else(mx-lw/2,my-lh-6)
+   lbl_id=_sid(f"{esid}_label")
+   halo_r=f'<rect data-halo="1" x="{bx:.1f}" y="{by:.1f}" width="{lw:.1f}" height="{lh:.1f}" rx="3" fill="#fff" fill-opacity="0.93"/>'
+   gl_.append(f'<g id="{lbl_id}" data-for-edge="{esid}" data-halo="1">{halo_r}{"".join(_dt(lr,bx,by,lw,lh,lkv,sc,10.5))}</g>')
+ layers_xml="\n".join(f'<g id="layer-{n}">{"".join(a)}</g>'for n,a in(("compartments",gc),("edges",ge_),("nodes",gn),("edge-labels",gl_))if a)
+ meta_xml=f'<metadata id="bio-meta" type="application/json"><![CDATA[{{"source_drawio":"{sp.name}"}}]]></metadata>\n'
+ op.write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="{vw}" height="{vh}" viewBox="{vx} {vy} {vw} {vh}" font-family="{_dq(_F)}">\n'+meta_xml+((f'<defs>{"".join(defs.values())}</defs>\n')if defs else"")+f'<rect id="drawio-bg" x="{vx}" y="{vy}" width="{vw}" height="{vh}" fill="#FFFFFF"/>\n'+layers_xml+"\n</svg>\n",_U,newline="\n")
  return{"ok":T,"svg_path":_S(op),"backend":"stdlib_mxgraph","width":float(vw),"height":float(vh),"nodes":len(ct_)+len(nd_),"edges":len(ge_)}
