@@ -140,7 +140,17 @@ def _parse_table(p):
         if not rows:
             raise ValueError("Empty")
         return {"backend": "csv", **_profile_table(rows)}
+    if ex == ".xls":
+        pd = _opt("pandas")
+        if pd is not None:
+            with suppress(Exception):
+                dfs = pd.read_excel(p, sheet_name=None)
+                sheets = {str(sn): _profile_table([list(df.columns)] + df.fillna("").astype(str).values.tolist()) for sn, df in dfs.items()}
+                return {"backend": "pandas_xls", "sheets": sheets}
+        return {"backend": "xls_legacy_unparsed", "sheets": {}, "note": "Legacy .xls skipped (install xlrd or export .xlsx/.csv to profile)"}
     ox = _opt("openpyxl")
+    if ox is None:
+        return {"backend": "openpyxl_missing", "sheets": {}, "note": "openpyxl not installed"}
     wv, wf = (ox.load_workbook(p, data_only=d, read_only=True) for d in (True, False))
     sheets, uc_t, cl = {}, 0, lambda x: "" if x is None or x != x else x
     with closing(wv), closing(wf):
@@ -428,7 +438,16 @@ def format_stdout(s):
         ls += [f"{k}={v}" for k, v in (("PDF_INDEX", p.get("paper_index")), ("PDF_PAGES", ",".join(p.get("rendered_png_paths", ())[:12]))) if v]
     for k, fld in (("svgs", "dimensions"), ("drawios", "page_names")):
         ls += [f"{k[:-1].upper()} {x['file']}: {'CORRUPT' if x['corrupt'] else x[fld]}" for x in s[k]]
-    ft = (f"BLOCKED_CMD: {s['blocked_cmd']}\n" if s["blocked_cmd"] else "") + f"SUMMARY_JSON={s['summary_path']}"
+    nxt = (
+        "NEXT_STEP=write work/plan.json ONLY (<=25L entities/edges/values/conflicts, ZERO x/y coords or code, <=100w thinking) -> end turn"
+        if s["recommended_mode"] == "CREATE_FROM_SOURCE"
+        else (
+            "NEXT_STEP=write work/edit_src.py using _svg_edit.edit_drawio + ea.render_drawio_to_svg (keeps data-* provenance) -> export_audit --diff-source --edited-drawio"
+            if s["recommended_mode"] == "EDIT_EXISTING_DRAWIO"
+            else ("NEXT_STEP=write work/edit_src.py via _svg_edit (<=95L, <=100w thinking) -> export_audit --diff-source" if s["recommended_mode"].startswith("EDIT_") else "")
+        )
+    )
+    ft = (f"BLOCKED_CMD: {s['blocked_cmd']}\n" if s["blocked_cmd"] else (f"{nxt}\n" if nxt else "")) + f"SUMMARY_JSON={s['summary_path']}"
     bd = "\n".join(ls)
     return f"{bd}\n{ft}" if len(bd) + len(ft) + 1 <= 2500 else bd[: max(0, 2480 - len(ft))] + "\n...[TRUNC<=2500]\n" + ft
 

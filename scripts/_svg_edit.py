@@ -142,7 +142,7 @@ def ensure_marker(root, mid, kind="activation", color=None):
     c = _q(str(color or ("#B91C1C" if k == "i" else "#1E293B")))
     if (df := _ch(r, "defs")) is None:
         r.insert(0, df := _E.Element(f"{{{SVG_NS}}}defs"))
-    rx, b = {"i": (5, f'path d="M5,1V9" stroke="{c}" stroke-width="2.4"'), "c": (5, f'circle cx="5" cy="5" r="3.6" fill="#FFF" stroke="{c}" stroke-width="1.8"'), "b": (5, f'circle cx="5" cy="5" r="3.5" fill="{c}"'), "a": (9, f'path d="M0,1L10,5 0,9Z" fill="{c}"')}[k]
+    rx, b = {"i": (5, f'path d="M5,1V9" stroke="{c}" stroke-width="2.4"'), "c": (5, f'circle cx="5" cy="5" r="3.6" fill="#FFF" stroke="{c}" stroke-width="1.8"'), "b": (5, f'path d="M0,5L5,1 10,5 5,9Z" fill="{c}"'), "a": (9, f'path d="M0,1L10,5 0,9Z" fill="{c}"')}[k]
     return _add(df, f'<marker id="{_q(str(mid))}" markerWidth="10" markerHeight="10" refX="{rx}" refY="5" orient="auto" markerUnits="userSpaceOnUse"><{b}/></marker>')
 
 
@@ -215,7 +215,8 @@ def edit_drawio(src_path, out_path, edits, record_path=None):
         eg = ed.get
         a, ps, cid = _AL.get(ra := str(eg("op", "")).lower(), ra), eg("page"), str(eg("id", ""))
         g = pgs[ps][4] if isinstance(ps, int) and 0 <= ps < len(pgs) else next((p[4] for p in pgs if p[1] == ps), pgs[0][4])
-        lb, pa = str(eg("label", eg("text", eg("value", "")))), str(eg("parent") or "1")
+        raw_lb = eg("label", eg("text", eg("value", "")))
+        lb, pa = ("" if raw_lb is None else str(raw_lb)), str(eg("parent") or "1")
         if a in ("add_cell", "add_edge"):
             while not cid or _df(g, cid)[0] is not None:
                 cid, sq = f"edit-{a[4:]}-{sq}", sq + 1

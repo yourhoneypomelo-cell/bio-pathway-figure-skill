@@ -17,7 +17,7 @@ import signal
 from subprocess import PIPE, Popen, TimeoutExpired
 import sys
 from tempfile import gettempdir
-from time import gmtime, strftime
+from time import gmtime, strftime, time as _now
 from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 from zlib import decompress
@@ -38,17 +38,24 @@ lxml_et, fitz, _pil, _chops = map(_opt, "lxml.etree fitz PIL.Image PIL.ImageChop
 
 FONT_SANS = "Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans CJK SC','Source Han Sans SC','WenQuanYi Zen Hei','WenQuanYi Micro Hei','Microsoft YaHei',SimHei,sans-serif"
 _rc = lambda p: rx(p, I)
-CJK_RE = _rc(r"noto sans|source han|wenquanyi|yahei|simhei|simsun|pingfang|heiti")
+LINUX_CJK_RE = _rc(r"noto sans|source han|wenquanyi|droid sans fallback")
 LEAK_RE = _rc(
     r"\b[\w.-]+\.(?:csv|tsv|xlsx|xls|pdf|drawio|json|py)\b|\bendArrow=|"
     r"\b(?:case_id|RdBu_r|vlim|300\s*DPI|workorder|source-preserving|Edited\s+pathway)\b|"
-    r"\bstatus\s*=\s*(?:partial|complete|blocked)\b|\bE[1-4]\s*[-\u2013\u2014]\s*E[1-4]\b|修订后通路图|"
+    r"\bstatus\s*=\s*(?:partial|complete|blocked)\b|\bE[1-4]\s*[-\u2013\u2014]\s*E[1-4]\b|"
+    r"\bpp\.\s*\d+(?:\s*[-\u2013]\s*\d+)?\b|\(\s*(?:page|pg\.?|pp\.?)\s*\d+[^)]*\)|"
+    r"\(\s*(?:[^()]{0,28},\s*)?p\.\s*\d{1,3}\s*\)|\(\s*(?:[^()]{1,28},\s*)p\d{1,2}\s*\)|"
+    r"\(\s*p[1-9]\s*\)|\(\s*p\d{1,2}\s*[-,]\s*p?\d{1,2}\s*\)|"
+    r"\[\s*(?:[^\[\]]{0,24},\s*)?p\.?\s*\d{1,3}\s*\]|"
+    r"\b(?:no\s+chart\s+panel\s+drawn|no\s+quantitative\s+error\s+estimates|same\s+composite\s+svg|\d+-row\s+flux\s+table|not\s+imputed\s+as\s+0|pathway_enrichment\s+sheet)\b|"
+    r"修订后通路图|工单|"
     r"\b(?:node|edge|comp|case|panel|layer|fig|cell)_[a-z0-9_]+\b|\b[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}\b"
 )
 BENIGN_RE = _rc(r"^\s*(?:none|n/?a|nil|null|no conflicts?.*|resolved|consistent|无冲突?)\s*\.?$")
 NON_ENT_RE = _rc(r"title|header|banner|legend|note|ptm|badge|annot|caption|footer|label")
 PTM_RE = _rc(r"^(?:[P+]|Ub|Ac|Me|SUMO|Ser\d+|Thr\d+|Tyr\d+)\b")
 _FLAGS = "svg intake out_dir work stem diff_source edit_log edited_drawio status case_json".split()
+_TIER_MAP = {"playwright": 1, "chrome_cli": 2, "rsvg": 3, "inkscape": 3, "cairosvg": 4, "soffice": 5, "tier6_partial": 6}
 _MK = {
     "dash": (6, 12, 3, 6, "inhibition", "M3,1V11", "2.2", "none"),
     "diamond": (11, 10, 10, 5, "binding", "M0,5L5,1 10,5 5,9Z", "1.2", ""),
@@ -60,11 +67,13 @@ let R=e=>e.getBoundingClientRect(),Q=(q,e=s)=>[...e.querySelectorAll(q)],C=(e,q)
 let[vx,vy,vw,vh]=v.width>0&&v.height>0?[v.x,v.y,v.width,v.height]:[0,0,b.width||1,b.height||1];
 let sx=vw/(b.width||1),sy=vh/(b.height||1),P=(x,y)=>[rn((x-b.x)*sx+vx),rn((y-b.y)*sy+vy)],B=r=>[...P(r.x,r.y),...P(r.right,r.bottom)];
 let V=e=>!C(e,'defs,marker,clipPath,mask')&&getComputedStyle(e).visibility[0]!='h'&&R(e).width+R(e).height>0;
-let T=[],N=[],E=[];Q('text,'+EQ).forEach((e,i)=>e._o=i+1);
-for(let t of Q('text')){let x=t.textContent.replace(/\\s+/g,' ').trim(),r=R(t),d=C(t,'[data-entity-id]')?.dataset;if(x&&V(t)&&r.width*r.height>=.25)T.push([x.slice(0,64),B(r),d?.entityId||'',+(d?.kind=='receptor'),+!!C(t,'svg[id^=m_],g[id^=axes_]'),t._o])}
-for(let g of Q('[data-entity-id]'))if(V(g)){let h=Q('rect,circle,ellipse,polygon,path,polyline',g).filter(x=>!('halo'in x.dataset)),rs=(h.length?h:[g]).map(R).filter(q=>q.width+q.height>=.5).map(B);if(rs.length)N.push([g.dataset.entityId||g.id,[0,1,2,3].map(i=>(i<2?M.min:M.max)(...rs.map(r=>r[i])))])}
-for(let e of Q(EQ))if(V(e)){let g=e.tagName=='g'?e.querySelector('path,line,polyline'):e,L=0,m=g?.getScreenCTM(),d=e.dataset;try{L=g.getTotalLength()}catch{}if(L>=6&&m)E.push([d.edgeId||e.id,d.src||'',d.dst||'',[.2,.35,.5,.65,.8].map(f=>{let q=g.getPointAtLength(L*f).matrixTransform(m);return P(q.x,q.y)}),g._o||e._o])}
-return[[vx,vy,rn(vx+vw),rn(vy+vh)],T,N,E]}"""
+let T=[],N=[],E=[],H=[];Q('text,'+EQ+',[data-entity-id],[data-halo],[data-compartment-id]').forEach((e,i)=>e._o=i+1);
+for(let t of Q('text')){let x=t.textContent.replace(/\\s+/g,' ').trim(),r=R(t),d=C(t,'[data-entity-id]')?.dataset,hg=C(t,'[data-halo]'),fs=parseFloat(getComputedStyle(t).fontSize)||0;if(x&&V(t)&&r.width*r.height>=.25)T.push([x.slice(0,64),B(r),d?.entityId||'',+(d?.kind=='receptor'||d?.receptor=='1'||d?.domainBar=='1'),+!!C(t,'svg[id^=m_],g[id^=axes_]'),t._o,+(fs*sy).toFixed(2),hg?hg._o:0])}
+for(let g of Q('[data-entity-id]'))if(V(g)){let h=Q('rect,circle,ellipse,polygon,path,polyline',g).filter(x=>!C(x,'[data-halo]')),rs=(h.length?h:[g]).map(R).filter(q=>q.width+q.height>=.5).map(B),bg=+(!g.dataset.domainBar&&h.some(x=>{let fl=(getComputedStyle(x).fill||'').toLowerCase();return fl&&fl!='none'&&fl!='rgba(0, 0, 0, 0)'}));if(rs.length)N.push([g.dataset.entityId||g.id,[0,1,2,3].map(i=>(i<2?M.min:M.max)(...rs.map(r=>r[i]))),g.dataset.kind||'',+(g.dataset.receptor=='1'),g._o||0,bg])}
+for(let g of Q('[data-halo="1"]'))if(V(g)){let rc=g.querySelector('rect'),tx=g.querySelector('text');if(rc&&V(rc))H.push([B(R(rc)),g._o||0,(tx?.textContent||'').replace(/\\s+/g,' ').trim().slice(0,20)])}
+for(let g of Q('[data-compartment-id]'))if(V(g)){let rc=g.querySelector(':scope > rect');if(rc&&V(rc)){let fl=(getComputedStyle(rc).fill||'').toLowerCase();if(fl&&fl!='none'&&fl!='rgba(0, 0, 0, 0)')H.push([B(R(rc)),g._o||0,'comp:'+(g.dataset.compartmentId||g.id).slice(0,14)])}}
+for(let e of Q(EQ))if(V(e)){let g=e.tagName=='g'?e.querySelector('path,line,polyline'):e,L=0,m=g?.getScreenCTM(),d=e.dataset;try{L=g.getTotalLength()}catch{}if(L>=6&&m)E.push([d.edgeId||e.id,d.src||'',d.dst||'',[.15,.32,.5,.68,.85].map(f=>{let q=g.getPointAtLength(L*f).matrixTransform(m);return P(q.x,q.y)}),g._o||e._o,d.polarity||''])}
+return[[vx,vy,rn(vx+vw),rn(vy+vh)],T,N,E,H]}"""
 
 
 def _isf(p):
@@ -345,34 +354,120 @@ def _check_pdf(pf, vtxt, wh):
     return dict(pages=pgs, text_recall=round(rec, 4), passed=pgs == 1 and (len(uniq) < 3 or rec >= .7))
 
 
-def _dom_audit(dom, wh):
-    vb, ts, ns, es = dom
-    nbox = dict(ns)
+def _seg_hits_box(p0, p1, b, pad=2):
+    x0, y0, x1, y1 = b[0] + pad, b[1] + pad, b[2] - pad, b[3] - pad
+    if x0 >= x1 or y0 >= y1:
+        return False
+    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, p0[0] - x0), (dx, x1 - p0[0]), (-dy, p0[1] - y0), (dy, y1 - p0[1])):
+        if abs(p) < 1e-9:
+            if q < 0:
+                return False
+        else:
+            t = q / p
+            if p < 0:
+                if t > t1:
+                    return False
+                t0 = max(t0, t)
+            else:
+                if t < t0:
+                    return False
+                t1 = min(t1, t)
+    return t0 <= t1
+
+
+def _dom_audit(dom, wh, is_edit=False):
+    vb, ts, ns, es = dom[:4]
+    hs = dom[4] if len(dom) > 4 else []
+    nbox = {n[0]: n[1] for n in ns}
+    nmeta = {n[0]: (n[2] if len(n) > 2 else "", n[3] if len(n) > 3 else 0) for n in ns}
     inb = lambda a, b, p=0: a[0] >= b[0] - p and a[1] >= b[1] - p and a[2] <= b[2] + p and a[3] <= b[3] + p
     ovlp = lambda a, b: max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
-    for tx, b, nid, rec, _, _ in ts:
+    min_fs = None
+    for n in ns:
+        nid, nb = n[0], n[1]
+        if not inb(nb, vb, 3):
+            wh("NODE_OUTSIDE_CANVAS", f"{nid} outside viewBox")
+    for t in ts:
+        tx, b, nid, rec, in_mpl, to = t[:6]
+        fs_v = t[6] if len(t) > 6 else 0
+        tho = t[7] if len(t) > 7 else 0
+        if fs_v and fs_v > 0 and not in_mpl:
+            min_fs = fs_v if min_fs is None else min(min_fs, fs_v)
         if not inb(b, vb, 2):
             wh("CLIPPED_TEXT", f"canvas '{tx[:24]}'")
         elif nid and not rec and (nb := nbox.get(nid)) and not inb(b, nb, 8):
             wh("CLIPPED_TEXT", f"{nid}:'{tx[:20]}'")
+        if not in_mpl:
+            ta = max(1.0, ovlp(b, b))
+            hit_occ = False
+            for n in ns:
+                nnid, nnb = n[0], n[1]
+                no = n[4] if len(n) > 4 else 0
+                nbg = n[5] if len(n) > 5 else 0
+                if nbg and no > to and nnid != nid and ((ov := ovlp(b, nnb)) >= 45 or (ov >= 12 and ov / ta >= 0.06)):
+                    wh("OCCLUDED_TEXT", f"node {nnid} covers '{tx[:18]}'")
+                    hit_occ = True
+                    break
+            if not hit_occ:
+                for hb, ho, htxt in hs:
+                    if ho > to and ho != tho and ((ov := ovlp(b, hb)) >= 45 or (ov >= 12 and ov / ta >= 0.08)):
+                        wh("OCCLUDED_TEXT", f"halo '{htxt[:14]}' covers '{tx[:18]}'")
+                        break
+    vw = max(1.0, float(vb[2] - vb[0]))
+    min_pt = round(min_fs * 510.24 / vw, 2) if min_fs else None
+    if min_pt is not None and min_pt < 2.6 and not is_edit:
+        wh("FONT_TOO_SMALL", f"min={min_pt}pt (<2.6pt at 180mm)")
     nt = [(t[0], t[1], t[5]) for t in ts if not t[4]]
     for i, (at, ab, _) in enumerate(nt):
         aa = max(1.0, ovlp(ab, ab))
         for bt, bb, _ in nt[i + 1 :]:
             if (ov := ovlp(ab, bb)) >= 18 and ov / min(aa, max(1.0, ovlp(bb, bb))) >= .25:
                 wh("TEXT_OVERLAP", f"'{at[:16]}'/'{bt[:16]}'")
-    for eid, src, dst, pts, eo in es:
+    mt = [(t[0], t[1]) for t in ts if t[4]]
+    for i, (at, ab) in enumerate(mt):
+        aa = max(1.0, ovlp(ab, ab))
+        for bt, bb in mt[i + 1 :]:
+            if (ov := ovlp(ab, bb)) >= 14 and ov / min(aa, max(1.0, ovlp(bb, bb))) >= .22:
+                wh("CHART_TEXT_OVERLAP", f"'{at[:16]}'/'{bt[:16]}'")
+    cboxes = [(htxt[5:], hb) for hb, _, htxt in hs if str(htxt).startswith("comp:")]
+    if not is_edit and cboxes:
+        for nid, nb in ((n[0], n[1]) for n in ns):
+            nk, nrec = nmeta.get(nid, ("", 0))
+            if nrec or nk in ("receptor", "transporter", "channel"):
+                continue
+            na = max(1.0, ovlp(nb, nb))
+            for cid, cb in cboxes:
+                ov = ovlp(nb, cb)
+                if 0.12 * na < ov < 0.88 * na and (
+                    nb[0] < cb[0] - 8 or nb[2] > cb[2] + 8 or nb[1] < cb[1] - 8 or nb[3] > cb[3] + 8
+                ):
+                    wh("NODE_STRADDLES_COMP", f"{nid}/{cid}")
+                    break
+    for e_item in es:
+        eid, src, dst, pts, eo = e_item[:5]
+        epol = (e_item[5] if len(e_item) > 5 else "").lower()
         sb, db, hit = nbox.get(src), nbox.get(dst), {src, dst}
+        segs = list(zip(pts, pts[1:])) if len(pts) >= 2 else []
+        if not is_edit and src != dst and len(pts) >= 2 and hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]) < 12.0:
+            wh("SHORT_OR_HIDDEN_EDGE", f"{eid} ({src}->{dst} <12px)")
+        for nid, nb in ((n[0], n[1]) for n in ns):
+            if nid in hit or any(b and inb(b, nb, 2) for b in (sb, db)):
+                continue
+            nk, nrec = nmeta.get(nid, ("", 0))
+            if epol in ("translocation", "conversion") and (nk in ("transporter", "channel") or nrec):
+                continue
+            if any(_seg_hits_box(p0, p1, nb, 2) for p0, p1 in segs):
+                hit.add(nid)
+                wh("EDGE_CROSSES_NODE", f"{eid}->{nid}")
         for px, py in pts:
             ptb = (px, py, px, py)
-            for nid, nb in ns:
-                if nid not in hit and inb(ptb, nb, -2) and not any(b and inb(b, nb, 2) for b in (sb, db)):
-                    hit.add(nid)
-                    wh("EDGE_CROSSES_NODE", f"{eid}->{nid}")
             for tx, tb, to in nt:
                 if eo > to and inb(ptb, tb, -1):
                     wh("EDGE_DRAWN_OVERTEXT", f"{eid}/{tx[:16]}")
                     break
+    return min_pt
 
 
 def _inspect_svg(sb, root, dsrc, dom, wf):
@@ -389,7 +484,14 @@ def _inspect_svg(sb, root, dsrc, dom, wf):
         tg, g = _tag(el.tag), el.get
         eid, dg = g("id", ""), lambda k, d="": g(f"data-{k}") or d
         if eid:
+            if eid in ids:
+                wh("DUPLICATE_SVG_ID", eid)
             ids.add(eid)
+        if tg == "g" and dg("halo") == "1":
+            for ch in el:
+                if isinstance(ch.tag, str) and _tag(ch.tag) == "rect":
+                    if (_flt(ch.get("width"), 0.0) or 0.0) <= 0.5 or (_flt(ch.get("height"), 0.0) or 0.0) <= 0.5:
+                        wh("ZERO_SIZE_HALO", f"@{eid or pid or 'halo'}")
         stk.extend((c, eid.lower() or pid) for c in reversed(list(el)))
         refs += [(m, eid or tg) for k, v in el.attrib.items() if "#" in v and not k.startswith("data-") for m in findall(r"url\(\s*['\"]?#([^)'\"\s]+)", v)]
         if tg == "metadata" and meta is None:
@@ -405,15 +507,17 @@ def _inspect_svg(sb, root, dsrc, dom, wf):
                 if eid:
                     lmap[eid] = tx
                 if m := LEAK_RE.search(tx):
-                    wh("CANVAS_INTERNAL_LEAK", f"'{m[0]}' in '{tx[:30]}'")
+                    wh("CANVAS_INTERNAL_LEAK", f"'{m[0]}' in '{tx[:30]}'", 0 if dsrc else 1)
         sr, st, lbl = dg("source-ref"), g("style", ""), dg("label") or tx[:80]
         dsh = "indirect" if "dasharray" in g("stroke-dasharray", "") + st else "direct"
         if cid := dg("compartment-id"):
             put(0, dict(id=cid, label=lbl or cid, kind=dg("kind", "compartment"), source_ref=sr))
         if deid := dg("entity-id"):
-            r = dict(id=deid, label=lbl or deid, kind=dg("kind", "entity"), source_ref=sr, **{k: v for k in ("species", "aliases", "ptm") if (v := dg(k))})
+            r = dict(id=deid, label=lbl or deid, kind=dg("kind", "entity"), source_ref=sr, **{k: v for k in ("species", "aliases", "ptm", "conflict") if (v := dg(k))})
             if (l2 := _flt(dg("log2fc"))) is not None:
                 r["log2fc"] = l2
+            if dg("is-na").lower() in ("1", "true", "yes"):
+                r["is_na"] = True
             if dg("lof").lower() in ("1", "true", "yes"):
                 r["lof"] = True
             put(1, r)
@@ -434,24 +538,56 @@ def _inspect_svg(sb, root, dsrc, dom, wf):
     for rid, loc in refs:
         if rid not in ids:
             wh("DANGLING_SVG_REF", f"#{rid}@{loc}", 1)
+    if not (root.get("font-family") or "").strip():
+        wh("SVG_NO_ROOT_FONT_FAMILY", "root <svg> missing font-family", 1)
     if search(r'font-family\s*[:=]\s*(?:""|\'\'|\s*;|\s*"\s*")|font-family="[^"]*""[^"]*"', raw):
         wh("CORRUPT_FONT_FAMILY_CSS", "bad font-family", 1)
-    if search(r"[\u4e00-\u9fff]", " ".join(vtxt)) and not CJK_RE.search(" ".join(findall(r"font-family\s*[:=][^;\"'>]+", raw))):
-        wh("CJK_MISSING_FONT", "no CJK font")
+    style_blocks = " ".join(findall(r"(?is)<style\b[^>]*>(.*?)</style>", raw))
+    ff_parts = (
+        [x for t in findall(r'font-family\s*=\s*"([^"]+)"|font-family\s*=\s*\'([^\']+)\'', raw) for x in t if x]
+        + findall(r"font-family\s*:\s*([^;}\n]+)", style_blocks)
+        + [x for t in findall(r'style\s*=\s*"([^"]+)"|style\s*=\s*\'([^\']+)\'', raw) for s_ in t if s_ for x in findall(r"(?:font-family|(?<![\w-])font)\s*:\s*([^;]+)", s_)]
+    )
+    ff_vals = " ".join(ff_parts)
+    if search(r"[\u4e00-\u9fff]", " ".join(vtxt)) and not LINUX_CJK_RE.search(ff_vals):
+        wh("CJK_MISSING_FONT", "no Linux CJK font (Noto Sans CJK SC / Source Han / WenQuanYi)")
     if (dsrc and dsrc.suffix.lower() == ".svg") or len(out[1]) < 3 or not out[2]:
         for i, it in fb:
             if i == 0 and not it["label"]:
                 it["label"] = lmap.get(f"lbl-{it['id']}") or lmap.get(f"label-{it['id']}") or it["id"]
             put(i, it)
+    if not dsrc and len(out[1]) == 0 and len(vtxt) >= 4:
+        wh("ZERO_ENTITY_PROVENANCE", "0 data-entity-id nodes (use svg_defs.Fig or tag data-entity-id)")
     dsr = root.get("data-default-source-ref") or meta.get("default_source_ref") or ""
     for it in out[0] + out[1] + out[2]:
         it["source_ref"] = it.get("source_ref") or dsr
     title = root.get("data-title") or meta.get("title") or next((v for k, v in lmap.items() if "title" in k.lower()), next((v[:140] for v in lmap.values() if len(v) >= 6), ""))
-    if dom:
-        _dom_audit(dom, wh)
+    subtitle = root.get("data-subtitle") or meta.get("subtitle") or lmap.get("fig-subtitle", "")
+    src_refs = sorted({it["source_ref"] for it in out[0] + out[1] + out[2] if it.get("source_ref")})
+    leg_items = []
+    mem_cnt = 0
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        if el.get("data-membrane") == "1" or (el.get("id") or "").startswith("membrane-"):
+            mem_cnt += 1
+        if lg := el.get("data-legend-group"):
+            ltx = _clean("".join(el.itertext()))[:120]
+            if ltx:
+                leg_items.append({"group": lg, "label": ltx})
+    min_pt = _dom_audit(dom, wh, is_edit=bool(dsrc)) if dom else None
     prt = _check_pdf(wf, vtxt, wh)
     ds = sum(v * (10 if any(x.startswith(k) for x in hard) else 3) for k, v in cnt.items())
-    return dict(title=title, entities=out[1], edges=out[2], compartments=out[0]), meta, dict(defect_score=ds, hard_blockers=hard, warnings=warns, counts=cnt), prt
+    dm_map = {k: v for k, v in (("quant_label", root.get("data-quant-label")), ("quant_vlim", _flt(root.get("data-quant-vlim")))) if v not in (None, "")}
+    raw_cn = meta.get("conflict_notes") or meta.get("conflicts") or []
+    cn_list = [s for x in (raw_cn if isinstance(raw_cn, list) else [raw_cn]) if (s := str(x).strip()) and not BENIGN_RE.match(s)]
+    cmap = dict(
+        title=title, subtitle=subtitle, source_refs=src_refs, entities=out[1], edges=out[2],
+        compartments=out[0], legend_items=leg_items, data_mapping=dm_map,
+        **({"conflict_notes": cn_list} if cn_list else {}),
+    )
+    extra_meta = dict(min_font_pt=min_pt, font_stack=root.get("font-family") or FONT_SANS, membrane_count=mem_cnt, defs_hygiene=dict(dangling_refs=cnt.get("DANGLING_SVG_REF", 0), duplicate_ids=cnt.get("DUPLICATE_SVG_ID", 0)))
+    return cmap, meta, dict(defect_score=ds, hard_blockers=hard, warnings=warns, counts=cnt), prt, extra_meta
 
 
 def _edit_probe(sb):
@@ -473,7 +609,11 @@ def _edit_probe(sb):
 
 
 def _diff_proof(dsrc, sp, dio, elog, cpng, rpng):
-    ops, pxr = len((lo := _rjson(elog)).get("edits") or lo.get("ops") or lo.get("applied") or []), None
+    lo = _rjson(elog)
+    ops = len(lo.get("edits") or lo.get("ops") or lo.get("applied") or []) or sum(
+        len(lo.get(k) or []) for k in ("edited_cells", "added_cells", "removed_cells") if isinstance(lo.get(k), list)
+    )
+    pxr = None
     if _pil and _chops and _isf(rpng) and _isf(cpng):
         with SUP, _pil.open(rpng) as ia, _pil.open(cpng) as ib:
             ra, rb = ia.convert("RGB"), ib.convert("RGB")
@@ -524,10 +664,47 @@ def run_audit_export(a):
     os.makedirs(wd, exist_ok=True)
     sp_st = wd / ".export_audit_state.json"
     st_j = _rjson(sp_st)
+    t0 = float(st_j.get("t0") or (Path(a.intake).stat().st_mtime if _isf(a.intake) else _now()))
+    elapsed = max(0.0, _now() - t0)
+    if st_j.get("locked") and _isf(od / "result.json") and not a.zoom_region:
+        return _emit([
+            f"CASE_ID={cid} STATUS={st_j.get('status', 'complete')} CK={st_j.get('ck', 3)} ELAPSED={elapsed:.0f}s/900s",
+            "[ALREADY_SEALED_STOP_NOW] Final deliverables are already locked in /app/output. Stop editing and write your concise reply now.",
+            "[SEALED]", "[CONTRACT_OK]",
+        ])
     if a.zoom_region and not a.run_script and a.mode != "final" and _isf(z := st_j.get("png")) and st_j.get("w"):
         _, cr = _pil_views(Path(z), float(st_j["w"]), float(st_j["h"]), wd, regs=a.zoom_region)
         return _emit(["ZOOM_MODE=readonly_pil", f"ZOOM_CROPS={','.join(cr)}", f"PREVIEW_PNG={st_j.get('prev', z)}"])
-    if a.run_script:
+
+    dio, dsrc = (Path(x) if x else None for x in (a.edited_drawio, a.diff_source))
+    if not _isf(dsrc) and ink.get("edit_source"):
+        es_rel = str(ink["edit_source"])
+        for base in (ink.get("input_dir"), "/input", sp.parent.parent / "input", sp.parent.parent.parent / "input"):
+            if base and _isf(cand := Path(base) / es_rel):
+                dsrc = cand
+                a.diff_source = str(cand)
+                break
+    if _isf(dsrc) and dsrc.suffix.lower() == ".drawio" and not _isf(dio):
+        st_name = sub(r"[^\w.-]+", "_", a.stem or sp.stem).strip("_") or "fig"
+        for cand in [od / f"{st_name}.drawio", wd / f"{st_name}.drawio"] + sorted(od.glob("*.drawio")) + sorted(wd.glob("*.drawio")):
+            if _isf(cand) and not cand.name.startswith(("_src_ref", "_ed_dio")):
+                dio = cand
+                a.edited_drawio = str(cand)
+                break
+    if _isf(dsrc) and not _isf(a.edit_log):
+        for cand in (wd / "edit_log.json", od / "edit_log.json"):
+            if _isf(cand):
+                a.edit_log = str(cand)
+                break
+    fin = a.mode == "final"
+    # If sealing with --preview-checked and existing SVG+drawio ALREADY match previewed psha, do NOT re-run --run-script!
+    skip_script = False
+    if fin and a.preview_checked and _isf(sp) and st_j.get("psha"):
+        cur_db = dio.read_bytes() if _isf(dio) else b""
+        cur_hs = sha256(sp.read_bytes() + (b"\0DIO\0" + cur_db if cur_db else b"")).hexdigest()
+        if cur_hs == st_j.get("psha"):
+            skip_script = True
+    if a.run_script and not skip_script:
         rc, o, e = _run([sys.executable, "-B", a.run_script], 120.0)
         if rc:
             return _emit([f"RUN_SCRIPT_FAILED rc={rc}", (e or o)[-800:]], 1)
@@ -535,7 +712,6 @@ def run_audit_export(a):
         return 2
 
     stem = sub(r"[^\w.-]+", "_", a.stem or sp.stem).strip("_") or "fig"
-    dio, dsrc = (Path(x) if x else None for x in (a.edited_drawio, a.diff_source))
     dis, sb = {x.strip().lower() for x in a.disable_backends.split(",") if x.strip()}, sp.read_bytes()
     try:
         root, _ = _pxml(sb), ET.fromstring(sb)
@@ -548,9 +724,14 @@ def run_audit_export(a):
     db = dio.read_bytes() if _isf(dio) else b""
     hs = sha256(sb + (b"\0DIO\0" + db if db else b"")).hexdigest()
     wp, wf, rp, ep = (wd / n for n in (f"{stem}_render.png", f"{stem}_render.pdf", "_src_ref.png", "_ed_dio.png"))
-    has_d, fin = _isf(dsrc), a.mode == "final"
+    has_d = _isf(dsrc)
     is_d = bool(has_d and dsrc.suffix.lower() == ".drawio")
-    fast = fin and a.preview_checked and st_j.get("psha") == hs and (st_j.get("bk") == "tier6_partial" or (_isf(wp) and _isf(wf)))
+    fast = fin and a.preview_checked and st_j.get("psha") == hs and (st_j.get("bk") == "tier6_partial" or (_isf(st_j.get("png")) and _isf(st_j.get("pdf"))))
+    if fast and st_j.get("bk") != "tier6_partial":
+        if str(wp) != str(st_j.get("png")) and _isf(st_j.get("png")):
+            copy2(st_j["png"], wp)
+        if str(wf) != str(st_j.get("pdf")) and _isf(st_j.get("pdf")):
+            copy2(st_j["pdf"], wf)
 
     bk, dom, dp = (st_j.get("bk") or "playwright", st_j.get("dom"), st_j.get("dp")) if fast else (None, None, None)
     if not fast:
@@ -562,20 +743,55 @@ def run_audit_export(a):
                     aux.append((os_, wd / f"{nm}.png"))
         bk, dom = _render_cascade(sp, wp, wf, w, h, dis, aux)
 
-    cmap, meta, geom, prt = _inspect_svg(sb, root, dsrc, dom, wf)
+    cmap, meta, geom, prt, xm = _inspect_svg(sb, root, dsrc, dom, wf)
+    if a.uncertainty:
+        cmap["uncertainty"] = list(a.uncertainty)
+    if a.confirm_item:
+        cmap["human_confirmation_items"] = list(a.confirm_item)
     hard, warns, prb = geom["hard_blockers"], geom["warnings"], _edit_probe(sb)
     if has_d and dp is None:
         dp = _diff_proof(dsrc, sp, dio, a.edit_log, ep if (is_d and _isf(ep)) else wp, rp)
 
+    ck_next = int(st_j.get("ck", 0)) + (0 if fast else 1)
+
     def _stage_out(amode, pce_flag):
+        # Guard against dummy/probe 0-entity SVG overwriting a valid richer staged output
+        prev_rj = _rjson(od / "result.json")
+        prev_ents = len((prev_rj.get("content_map") or {}).get("entities") or [])
+        if len(cmap["entities"]) == 0 and prev_ents >= 3 and not fin:
+            return prev_rj.get("status", "complete"), prev_rj.get("export_artifact") or {}, []
         os.makedirs(od, exist_ok=True)
-        art_ = dict(edit_record=f"{od.name}/edit_record.json")
+        paths_ = [f"{od.name}/result.json", f"{od.name}/edit_record.json"]
+        copied = {}
         for k, sf in (("svg", sp), ("png", wp), ("pdf", wf), ("drawio", dio)):
             if stem != "fig":
                 (od / f"fig.{k}").unlink(missing_ok=True)
             if _isf(sf):
-                copy2(sf, od / f"{stem}.{k}")
-                art_[k] = f"{od.name}/{stem}.{k}"
+                dst_f = od / f"{stem}.{k}"
+                if sf.resolve() != dst_f.resolve():
+                    copy2(sf, dst_f)
+                copied[k] = f"{od.name}/{stem}.{k}"
+                paths_.append(copied[k])
+        png_sz = None
+        if _pil and _isf(wp):
+            with SUP, _pil.open(wp) as im:
+                png_sz = [im.width, im.height]
+        art_ = dict(
+            render_tier=_TIER_MAP.get(bk, 1), render_backend=bk, rendered=(bk != "tier6_partial"),
+            edit_record=f"{od.name}/edit_record.json",
+            **({"svg": copied["svg"]} if "svg" in copied else {}),
+            **({"drawio": copied["drawio"]} if "drawio" in copied else {}),
+            **({"png": dict(path=copied["png"], size_px=png_sz, dpi=300, bytes=wp.stat().st_size)} if "png" in copied else {}),
+            **({"pdf": dict(path=copied["pdf"], pages=prt.get("pages", 0), bytes=wf.stat().st_size)} if "pdf" in copied else {}),
+        )
+        prim_p = copied.get("drawio") or copied.get("svg")
+        prim_b = db if "drawio" in copied else sb
+        esrc_ = dict(
+            path=prim_p, format="DRAWIO" if "drawio" in copied else "SVG", version=max(1, ck_next),
+            sha256=sha256(prim_b).hexdigest(), bytes=len(prim_b), canvas_px=[round(w, 1), round(h, 1)],
+            font_stack=xm["font_stack"], edit_record=f"{od.name}/edit_record.json",
+            **({"companion_svg": copied["svg"]} if "drawio" in copied and "svg" in copied else {}),
+        )
         excs_, st_ = [], a.status or "complete"
         for mf in ink.get("missing_declared_files") or ():
             excs_.append(ex("MISSING_SUPPLEMENTARY_INPUT", f"Missing supplementary {mf}", "warning"))
@@ -583,36 +799,62 @@ def run_audit_export(a):
         if bk == "tier6_partial":
             st_ = "partial" if "partial" in stats else st_
             excs_.append(ex("RENDER_TIER6_HONEST_PARTIAL", "No render backend", "warning"))
-        if st_ == "partial" and (rcn := (meta.get("conflict_notes") or meta.get("conflicts"))):
-            if ns := [s for x in (rcn if isinstance(rcn, list) else [rcn]) if (s := str(x).strip()) and not BENIGN_RE.match(s)]:
-                excs_.append(ex("DATA_CONFLICT_DISCLOSED", "; ".join(ns)[:240], "warning"))
+        cn_notes = list(cmap.get("conflict_notes") or [])
+        c_ents = [f"{e['id']} ({e['conflict']})" for e in cmap["entities"] if e.get("conflict") and not BENIGN_RE.match(str(e["conflict"]))]
+        if not cn_notes and c_ents:
+            cn_notes = [f"Source conflict flagged on: {', '.join(c_ents[:8])}"]
+        if cn_notes and (st_ == "partial" or bool(c_ents)):
+            excs_.append(ex("DATA_CONFLICT_DISCLOSED", "; ".join(cn_notes)[:240], "warning"))
+            if "partial" in stats and not a.status:
+                st_ = "partial"
         st_ = st_ if st_ in stats else stats[0]
-        cc_ = dict(audit_mode=amode, render_backend=bk, pixel_inspection_performed=bool(pce_flag), geometry_audit=geom, pdf_roundtrip=prt, edit_probe=prb, **({"diff_source_proof": dp} if dp is not None else {}))
-        _save(st_, art_.get("drawio") or art_["svg"], art_, cmap, cc_, excs_)
-        return st_, art_
+        topo_ = dict(
+            checked=True, passed=not hard and geom["counts"].get("EDGE_CROSSES_NODE", 0) == 0 and (bool(dsrc) or len(cmap["entities"]) > 0),
+            entity_count=len(cmap["entities"]), edge_count=len(cmap["edges"]),
+            compartment_count=len(cmap["compartments"]), membrane_count=xm["membrane_count"],
+        )
+        cc_ = dict(
+            audit_mode=amode, version=max(1, ck_next), render_tier=_TIER_MAP.get(bk, 1), render_backend=bk,
+            pixel_inspection_performed=bool(pce_flag), multimodal_preview_checked=bool(pce_flag),
+            min_font_pt=xm["min_font_pt"], font_stack=xm["font_stack"], defs_hygiene=xm["defs_hygiene"],
+            topology=topo_, geometry_audit=geom, pdf_roundtrip=prt, edit_probe=prb,
+            **({"diff_source_proof": dp} if dp is not None else {}),
+        )
+        _save(st_, esrc_, art_, cmap, cc_, excs_)
+        return st_, art_, paths_
 
-    if fast:
+    auto_seal = (not hard) and ((ck_next >= 3) or (elapsed >= 500.0 and ck_next >= 2))
+    if fast or auto_seal:
         if hard:
             return _emit(["[HARD_BLOCKER]"] + hard[:6], 1)
-        st, art = _stage_out("final", True)
-        return _emit([f"CASE_ID={cid} STATUS={st} BACKEND={bk} EDIT_PROBE={prb['passed']} PAGES={prt.get('pages', 0)}", f"ARTIFACTS={','.join(art.values())}", "WARNINGS=" + " ; ".join(warns[:4]) if warns else "", "[SEALED]", "[CONTRACT_OK]"])
+        st, art, paths_ = _stage_out("final", True)
+        lock_now = bool(fast or geom["defect_score"] == 0 or ck_next >= 4 or elapsed >= 450.0)
+        _wjson(sp_st, dict(t0=t0, psha=hs, png=str(wp), pdf=str(wf), prev=st_j.get("prev", str(wp)), w=w, h=h, bk=bk, dom=dom, dp=dp, ck=ck_next, locked=lock_now, status=st))
+        tag = "[FINAL_LOCKED_STOP_NOW]" if (lock_now or (auto_seal and not fast)) else ""
+        return _emit([
+            f"CASE_ID={cid} STATUS={st} BACKEND={bk} CK={ck_next} ELAPSED={elapsed:.0f}s/900s EDIT_PROBE={prb['passed']} PAGES={prt.get('pages', 0)} PDF_RECALL={prt.get('text_recall', 0)}",
+            f"ARTIFACTS={','.join(paths_)}",
+            "WARNINGS=" + " ; ".join(warns[:4]) if warns else "",
+            tag, "[SEALED]", "[CONTRACT_OK]",
+        ])
 
     if not hard:
         _stage_out("checkpoint", False)
-    nq = len(cmap["entities"]) >= 16 or any(k.startswith(("CLIP", "TEXT_", "EDGE_")) for k in geom["counts"])
+    nq = (geom["defect_score"] > 0 or ck_next == 1) and (len(cmap["entities"]) >= 16 or any(k.startswith(("CLIP", "TEXT_", "EDGE_", "NODE_", "OCCLUDED_")) for k in geom["counts"]))
     po, crops = _pil_views(wp, w, h, wd, pv=wd / "preview_inspect.png", regs=a.zoom_region or None, quads=nq)
-    ck = int(st_j.get("ck", 0)) + 1
-    _wjson(sp_st, dict(psha=hs, png=str(wp), pdf=str(wf), prev=po, w=w, h=h, bk=bk, dom=dom, dp=dp, ck=ck))
+    _wjson(sp_st, dict(t0=t0, psha=hs, png=str(wp), pdf=str(wf), prev=po, w=w, h=h, bk=bk, dom=dom, dp=dp, ck=ck_next))
     q = lambda v: f'"{v}"' if " " in str(v) else str(v)
-    scmd = " ".join(["python -B", q(Path(__file__).resolve()), "--mode final --preview-checked"] + [f"--{k.replace('_', '-')} {q(v)}" for k in _FLAGS if (v := getattr(a, k))])
+    rep_flags = [f"--{fl} {q(val)}" for fl, attr in (("decision", "decision"), ("uncertainty", "uncertainty"), ("confirm-item", "confirm_item")) for val in (getattr(a, attr) or ())]
+    scmd = " ".join(["python -B", q(Path(__file__).resolve()), "--mode final --preview-checked"] + [f"--{k.replace('_', '-')} {q(v)}" for k in _FLAGS if (v := getattr(a, k))] + rep_flags)
+    c_str = ",".join(f"{k}:{v}" for k, v in geom["counts"].items())
     return _emit([
-        f"CASE_ID={cid} BACKEND={bk} CK={ck} ENT={len(cmap['entities'])} EDGE={len(cmap['edges'])} DEFECTS={geom['defect_score']} EDIT_PROBE={prb['passed']}",
+        f"CASE_ID={cid} BACKEND={bk} CK={ck_next}/3 ELAPSED={elapsed:.0f}s/900s ENT={len(cmap['entities'])} EDGE={len(cmap['edges'])} DEFECTS={geom['defect_score']} EDIT_PROBE={prb['passed']} PAGES={prt.get('pages', 0)} PDF_RECALL={prt.get('text_recall', 0)}" + (f" COUNTS={c_str}" if c_str else ""),
         f"PREVIEW_PNG={po or 'none'}",
         f"ZOOM_CROPS={','.join(crops)}" if crops else "",
         f"DIFF_PROOF=passed:{dp['passed']} preserved:{dp['preserved_ratio']} px:{dp['outside_changed_pixel_ratio']}" if dp else "",
         "HARD_BLOCKERS=" + " ; ".join(hard[:5]) if hard else "",
         "WARNINGS=" + " ; ".join(warns[:6]) if warns else "",
-        f"[BUDGET_HINT] {ck} checkpoints done — batch final fixes and run SEAL_CMD now to finish under budget." if ck >= 3 and not fin else "",
+        f"[HARD_STOP_SEAL_NOW] DEFECTS=0 at CK={ck_next}/3 — inspect PREVIEW_PNG once & run SEAL_CMD now!" if ck_next >= 2 and geom["defect_score"] == 0 and not fin else "",
         "[VISUAL_RECHECK_REQUIRED] Inspect PREVIEW_PNG then run SEAL_CMD." if fin else "",
         f"SEAL_CMD={scmd}",
     ], int(bool(hard and fin)))

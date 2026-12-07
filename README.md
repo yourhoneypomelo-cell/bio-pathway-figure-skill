@@ -1,26 +1,26 @@
-# `bio-pathway-figure` (`v9.5-ultra-lean`)
+# `bio-pathway-figure` (`v10.4-fast-craft`)
 
 Clean-room Harbor Skill for creating and surgically editing publication-grade biological mechanism diagrams, signaling/metabolic pathway figures, and source-grounded quantitative multi-panel figures (`challenge-83d4f050`).
 
 ## Design Philosophy & Innovation Boundaries
 
-Rather than forcing diverse biological topologies through a monolithic layout DSL that degrades unseen real-paper figures, `v9.5-ultra-lean` separates concerns cleanly across **4 lightweight Python modules (`~70 KB` total)**:
+`v10.4-fast-craft` replaces opaque constraint-solver layout DSLs with transparent pure-math slot/ring helpers and zero-lock-in Matplotlib starters across **4 clean PEP-8 Python modules (`~180 KB` total, `8` files)**:
 
-1. **Bespoke Biological Composition (Native Agent + `svg_defs.py`):** Gives the agent complete spatial and aesthetic freedom to compose *Nature Reviews / Cell*-style subcellular architecture, dual-bilayer synapses, metabolic rings, and native Matplotlib panels, while supplying deterministic SVG boilerplate (`<defs>` markers, pure-vector phospholipid bilayers, zero-centered `RdBu_r` WCAG contrast mapping, Unicode/chemical `<tspan>` formatting, box/hex edge docking, and CJK-safe Matplotlib/SVG embedding).
-2. **Inline `data-*` Single-Source-of-Truth Provenance:** Entities, edges, compartments, legends, species, aliases, and `<metadata id="bio-meta">` live directly inside the editable SVG XML so downstream reviewers can inspect, edit any label in Inkscape/Illustrator, and re-export without external manifest drift.
-3. **Lossless Source-Preserving Edits (`_svg_edit.py`):** Edits existing third-party `.svg` and `.drawio` files in place while preserving untouched geometry and generating structured element-level diffs (`edit_record.json`), plus pure-vector `.drawio` SVG rendering with automatic outward detour routing for same-side inhibitory edges.
-4. **Non-Locking Verification & 5-Tier Export (`export_audit.py`):** Runs a 5-tier rendering cascade (Playwright Chromium with DOM bounding-box audit -> system Chromium/Edge -> `rsvg-convert` -> `inkscape` -> `cairosvg` -> honest Tier-6 `partial`), 1-page PDF font/text round-trip check, non-destructive SVG editability round-trip probe (`edit_probe`), 0.05s read-only PIL `--zoom-region` detail inspection, and atomic 7-key `/app/output/result.json` export.
+1. **Bespoke Composition + Thin `Fig` Registry (`svg_defs.py`):** Preserves caller coordinates verbatim (zero opaque solver) while providing transparent slot calculators (`grid_slots`, `row_xs`, `col_ys`, `ring_layout`), publication vector motifs (`comp`, `mito`, `nucleus`, `dna`, `bilayer` with `id="membrane-*"`, auto-fit `node`, auto-perpendicular haloed `receptor`, ID-docked obstacle-detour `edge` with color-matched markers & reaction-midpoint `catalysis`, `cofactor`, `domain_bar`), zero-lock-in Matplotlib starters (`bar_panel`, `grouped_bar_panel`, `line_scatter_panel` returning `(fig, ax)` with deterministic `svg.hashsalt` and outside-whisker labels), and deferred CJK-aware `colorbar`/`legend`, freely mixable with raw SVG via `add()`/`register()`.
+2. **Automatic XML, Font & Legend Hygiene (`wrap_svg` + `legend_svg`):** Deduplicates `<defs>` and body XML `id`s, repairs zero-size `<g data-halo="1">` rects (self-closing and paired), strips raw HTML from `data-label`, enforces readable `>=10.5px` typography and Linux/CJK font stacks (`Noto Sans CJK SC`, `Source Han Sans SC`, `WenQuanYi Zen Hei`), maps signed `log2FC` onto WCAG-checked `RdBu_r`, and shares one canonical polarity table between `Fig.edge()` and `Fig.legend()` (including filled diamond `mk-bind` matching `.drawio` `endArrow=diamond`).
+3. **Inline `data-*` SSOT + Rich Verifiable `result.json`:** Entities, edges, compartments, legends, species, aliases, PTMs, conflicts, and `<metadata id="bio-meta">` live inside editable SVG XML (`svg.fonttype='none'`) in semantic `<g id="layer-...">` layers and automatically populate `editable_source` (`path/format/version/sha256/bytes/canvas_px/font_stack`), `export_artifact` (`render_tier/png/pdf` metadata), `content_map` (`source_refs/legend_items/data_mapping/conflict_notes/uncertainty`), and `compliance_checks` (`topology/defs_hygiene/min_font_pt/pdf_roundtrip/edit_probe/diff_source_proof`).
+4. **Lossless Edits & Convergent 5-Tier Export (`_svg_edit.py`, `export_audit.py`):** Surgically edits `.svg` and `.drawio` files in place with element-level diff proof (`edit_record.json`), renders via a 5-tier cascade (Playwright Chromium + exact segment-box DOM audit -> system Chromium/Edge -> `rsvg-convert` -> `inkscape` -> `cairosvg` -> honest Tier-6 `partial`), verifies Linux CJK font coverage, 1-page PDF text round-trip, and non-destructive `edit_probe`, provides 0.05s read-only PIL `--zoom-region`, and enforces `CK<=3` / `540s` convergence sealing so runs finish fast under budget.
 
 ## Repository Layout
 
 | Path | Role |
 | --- | --- |
-| `SKILL.md` | Self-contained Skill instructions, biological visual grammar, workflow, and complete inline API card |
-| `scripts/intake.py` | Multi-format intake profiler (PDF index + caption-prioritized page rendering, CSV/XLSX/XLSM, DOCX/PPTX media, `.svg`/`.drawio`, missing-input blocking) |
-| `scripts/svg_defs.py` | Stateless SVG boilerplate helpers (`defs_bundle`, `bilayer_svg`, `rdbu_r`, `text_on`, `fmt_chem`, `dock_edge`, `embed_mpl`, `embed_svg`, `wrap_svg`) |
+| `SKILL.md` | Self-contained Skill instructions, biological visual grammar, anti-16K 2-file workflow, 1-pass scientific/visual gate, and inline API card |
+| `scripts/intake.py` | Multi-format intake profiler (PDF index + caption-prioritized page rendering, CSV/TSV/XLSX/XLSM/legacy `.xls`, DOCX/PPTX media, `.svg`/`.drawio`, fast `ENV=` probe, missing-input blocking) |
+| `scripts/svg_defs.py` | Biological motif builders, transparent slot/ring helpers, zero-lock-in Matplotlib starters, thin `Fig` layer/edge registry, and `wrap_svg()` XML hygiene |
 | `scripts/_svg_edit.py` | Lossless `.svg` and `.drawio` surgical editor with element-level diff recording |
-| `scripts/export_audit.py` | 5-tier renderer, `.drawio`-to-SVG converter, DOM/XML/PDF/editability auditor, and atomic contract exporter |
-| `examples/minimal_examples.md` | Minimal synthetic input, CLI invocation, and illustrative `result.json` schema |
+| `scripts/export_audit.py` | 5-tier renderer, `.drawio`-to-SVG converter, segment-box DOM/XML/Linux-CJK/PDF/editability auditor, convergent auto-sealer, and atomic 7-key contract exporter |
+| `examples/minimal_examples.md` | Minimal synthetic Create+Chart, Source-Preserving Edit, Partial Conflict, and Blocked CLI examples with illustrative `result.json` |
 | `GITHUB_URL.txt` | Public repository URL |
 
 ## Quickstart CLI
@@ -35,7 +35,7 @@ python -B "$S/intake.py" --input-dir /input --out work/intake_summary.json --ren
 python -B "$S/export_audit.py" --mode checkpoint --run-script work/build.py \
   --svg work/pathway.svg --intake work/intake_summary.json --out-dir /app/output --stem pathway
 
-# 3. Optional instant PIL detail zoom for dense regions (0.05s, no re-render)
+# 3. Optional instant PIL detail zoom for dense regions (0.05s, omit --run-script)
 python -B "$S/export_audit.py" --mode checkpoint --svg work/pathway.svg \
   --out-dir /app/output --stem pathway --zoom-region 0,0,700,500
 
@@ -47,4 +47,4 @@ python -B "$S/export_audit.py" --mode final --svg work/pathway.svg \
 ## Runtime Dependencies & Limitations
 - **Python 3.10+ stdlib** plus standard scientific packages (`lxml`, `matplotlib`, `numpy`, `Pillow`, `pymupdf`/`pypdf`/`pdfplumber`, `openpyxl`, `playwright`).
 - **5-Tier Render Fallback:** Falls back gracefully if Chromium is unavailable; if all raster backends are absent, emits valid editable SVG and records honest `status="partial"` (`RENDER_TIER6_HONEST_PARTIAL`).
-- **Limitations:** Does not perform statistical re-analysis or fabricate missing experimental replicates/values; unresolved source contradictions are flagged honestly with `status="partial"` and documented in `exceptions` and `meta["conflict_notes"]`.
+- **Limitations:** Does not perform statistical re-analysis or fabricate missing experimental replicates/values; unresolved source contradictions are flagged honestly with `status="partial"` (`DATA_CONFLICT_DISCLOSED`) and missing primary inputs halt cleanly with `status="blocked"`.
