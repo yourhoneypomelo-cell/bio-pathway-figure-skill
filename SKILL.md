@@ -1,54 +1,58 @@
 ---
 name: bio-pathway-figure
-description: Create/edit bio pathway diagrams & charts (SVG, draw.io, 300 DPI PNG, 1p PDF, result.json) via BioDiagram constraint solver, semantic svg_kit, chart_kit & audit.
+description: Create or surgically edit publication biological mechanism diagrams, pathway figures, and data charts (editable SVG, draw.io, 300 DPI PNG, 1-page PDF, edit_record.json, result.json) grounded in primary papers and source tables.
 ---
 
 # Bio-Pathway Figure
-## Contract
-- Ground entities, PTMs, compartments, polarities & values in `/input/` & `figure-workorder.json`; ignore wrong `domain`. Root: `/skills/weekly-skill`.
-- Status (`/app/output/`): `complete`|`partial` (gap/conflict/Tier-6)|`blocked` (missing/corrupt input). `audit_export.py` writes `.png`/`.pdf`/`edit_record.json`/`result.json` (never hand-edit).
-- **Clean canvas:** No filenames, `p3/p9`, `case_id`, `RdBu_r`, `vlim`, `endArrow=`, `300 DPI`, `E1-E4`, `mxCell`, `notes §`, `status=partial`, `状态: partial`, `详见 exceptions`, `源保真修订`, `本图状态`, `工单`, `文本-CSV`, `元数据`, `仅执行修订`, `same entity`, `snake_case`; use `sr=`/`data-*`/`meta`.
-- **ZERO `(x,y)` CoT (`<=150w`/turn, `16K=0`):** Use `BioDiagram`+`chart_kit`. **1 file/turn (`<=120L`):** `work/plan.json` (`<=45L`, 0 coords) -> `work/charts.py` (`>=2` charts) -> `work/build.py` (edit: `work/edit_src.py`).
 
-## Workflow
-1. **Intake:** `intake.py`; read `case.json`, `task.md`, `figure-workorder.json`, small `.md`/`.csv`. `BLOCKED_MISSING_INPUT`->`BLOCKED_CMD` & stop.
-2. **Inspect:** `>=3p` PDFs: `paper_index.md`, slice `full_text.txt`, `read_image` key `PDF_PAGES`/`DOC_MEDIA`.
-3. **Build v1 (1 file/turn, 0 manual coords):**
-   - **3a (OWN TURN, <=150w CoT):** `write(work/plan.json)` ONLY (entities, `species`, `aliases`, compartments, polarities, values, conflicts; 0 coords).
-   - **3b (`chart_kit`):** 8 builders->`(fig,ax)` (`line_or_dose` for curves, 0 legends over curves). Exact units, 0 `ns` on baseline `1.0`/control, `None` for `NA`, shared `vlim`, `plt.close(fig)` after `to_svg()`.
-   - **3c (`BioDiagram`, PRIMARY):** Draw ALL source entities/genes/cues/endpoints. `.panel`->`.compartment` (`parent="cyto"` for `mito`/`nucleus`; multi-cell: side-by-side cells in ONE panel via `d.membrane("syn",(c1,c2),orient="v")`+`d.receptor(...,membrane="syn")`; lineage: NO membrane; `layout="flow|ring|grid|row|col"`)->`.membrane` (receptors/transporters on `membrane=`; antibodies/ATP in cleft)->`.node` (`#F8FAFC` unquant if any `log2fc`; `is_na=True` ONLY for `NA`; `species`/`aliases`/`lof`/`ptm`/`conflict`/`significance`/`sr`), `.dna`, `.domain`, `.chart`.
-   - `.edge`: `Sub->Prod`=`conversion`; enzymes BESIDE arrows (`d.edge("c1","enz","rxn_id",polarity="catalysis")`); `.cofactor`; cross-membrane flux via antiporter (`A->ORNT1->B`, never bypass); rings=`layout="ring"`+`ring_idx`. Dual-state: REMOVE blocked edges in treated panel. `d.to_svg()` emits 9 `<g id="layer-*">`+1:1 legend.
-   - Checkpoint: `audit_export.py --mode checkpoint --run-script work/build.py --svg work/<stem>.svg --intake work/intake_summary.json --out-dir /app/output --stem <stem>`.
-4. **1-Round Audit->Seal (`pce=True`):** `read_image(PREVIEW_PNG)`+`<=2 ZOOM_CROPS` (`--zoom-region x,y,w,h`). Check: 0 clip/overlap, title, T-bars (`>=4px`), `α/β/γ`, `*Gene*` italic, upright proteins/metabolites, polarity (`ligand->receptor=binding`, LOF=`lof=True+catalysis`, 0 dead-end TFs/reversed arrows), values, shared `vlim`, `#F8FAFC` unquant, `NA` hatch, 1:1 legend, clean canvas. **Max 1 polish:** batch fixes in 1 turn, re-checkpoint+`read_image`, `SEAL_CMD`->**STOP on `[SEALED]`+`[CONTRACT_OK]` (never edit/read `result.json`).**
-5. **Edit (`EDIT_EXISTING_*`):** `_svg_edit` (`load_svg`/`save_svg_and_diff` or `edit_drawio`+`render_drawio_to_svg`, NEVER hand-parse `.drawio`; `endArrow=dash`=T-bar). Composite: `sk.wrap_svg(meta=)`+`sk.embed_svg`+`sk.embed_mpl`. Pass `--diff-source`,`--edit-log`(+`--edited-drawio`). Conflicts: `meta["conflict_notes"]`+note & `--status partial`.
+Create or edit publication bio mechanism/pathway figures grounded in `/input/`.
 
-## Rules
-- **`python -B`; kwargs for optional params.** NEVER `ls`/`glob` `SKILL_DIR`, read `README.md`/`references/*`/`examples/*`/`scripts/*.py`, run `dir()`/`inspect`/`--help`, write `_probe*`/`crop*`/`verify*`, or `sk.marker()` outside `<defs>`.
+## 1. Scientific Integrity & Clean Canvas
+- **Ground Truth:** Read `/input/case.json`, `task.md`, `figure-workorder.json`, and sources. Ignore wrong hints; never invent values, `n`, tests, error bars, or knockouts.
+- **Status (`export_audit.py`):** `complete` | `partial` (missing aux, conflict in `meta["conflict_notes"]` + note + `--status partial`, or Tier-6) | `blocked` (missing/corrupt primary — run `BLOCKED_CMD` and stop).
+- **Clean Canvas:** Keep filenames (`.csv`/`.pdf`/`.drawio`), `case_id`, `RdBu_r`, `vlim`, `endArrow=`, `300 DPI`, `E1–E4`, `status=partial`, `source-preserving`, `Edited pathway`, `workorder`/`工单`, `snake_case`, and section/page refs (`§1–§8`, `p2`) off the figure; store provenance in `data-source-ref` and `<metadata id="bio-meta">`.
+- **Nomenclature:** Italicize genes/promoters (`*SLC7A11*`, `<i>GCLC</i>`); keep proteins/complexes/metabolites upright. Tag `data-species`, `data-aliases`, `data-ptm`, `data-source-ref`.
 
-## Inline API Quick-Card
+## 2. Visual Craft & Bio Grammar (*Nature Reviews / Cell*)
+- **Topology:** Add title & subtitle. Z-order: compartments -> bilayer (`bilayer_svg()`) -> edges -> nodes/transmembrane channels on top. Preserve hierarchy: extracellular -> plasma membrane -> cytosol -> nested organelles (mito + cristae, dashed nucleus + DNA/TSS, Golgi/ER). Mount receptors/transporters **perpendicular across** bilayers (`>=24px` clear below); route transport *through* channels. Synapses: opposing bilayers + cleft + paired receptors; align dual-state panels (no ghost labels).
+- **Shapes & Edges:** Soft washes (`#F8FAFC`/`#F4F7FA`/`#EEF2FF`/`#FEF2F2`); distinct shapes (capsules: proteins/kinases; hexagons: drugs/TFs; pills: metabolites; stacked cards: complexes; double frames: outcomes; barrels: antiporters). Encode: *Polarity* (`mk-act|inh|cat|conv|rev|bind|rec|trans|cleave`, T-bar `>=5px` clear, `mk-cat` onto reaction midpoints); *Directness* (solid, dashed `"6,4"`, dotted `"2.6,3.4"`); *PTM/LOF* (keep WT polarity on genetic `lof=True`; never for drugs). Put enzymes beside reaction arrows (`mk-cat`), cofactors opposite, and edge labels on white `<rect data-halo="1" fill-opacity="0.93">` halos or offset off lines.
+- **Charts & Legend:** Native **Matplotlib** (`Agg`, `svg.fonttype='none'`, open top/right spines, exact units/errors, `>=8pt` ticks, `plt.close(fig)` after `embed_mpl()`). Map signed `log2FC` onto `RdBu_r` (`rdbu_r(v,vlim)`, shared `vlim`, `text_on()`, `#F8FAFC` unquantified, `url(#pat-na-hatch)` + `"NA"` unmeasured — not `0`); `YlOrRd` from `0` for non-negative ratios. No `ns` on baseline `1.0`/control bars; no lines over stars; state `* <0.05, ** <0.01, *** <0.001, ns`. Match legend 1:1; Unicode (`α β γ ± → µM –`) + `fmt_chem()` (`>=9.5px` edges, `>=11.5px` nodes on `1320–1600px` canvas).
+
+## 3. Workflow (`python -B`, Fast Draft -> Inspect -> Seal)
+- **Zero-Probe:** **Do NOT read `/skills/weekly-skill/`** (`scripts/`, `examples/`, `README.md`) — Quick-Card is complete. **Do NOT probe packages/fonts/Playwright** (`intake.py` prints `ENV=`; `export_audit.py` handles render + CJK).
+- **Anti-16K:** Keep reasoning concise (`<=120` words/turn); **never** ray-trace every coord in one turn (Harbor hard-truncates `>16,384` tokens). Draft rough coords fast (`1` file/turn, `<=200` lines), skip standalone chart previews before first `checkpoint`, apply targeted `edit` patches after `PREVIEW_PNG`, seal in `1–2` passes (`<=22` reqs). Keep formulas searchable via `fmt_chem("CoQ10")` (not `₁₀`).
+1. **Intake:** Run `intake.py`; read `case.json`, `task.md`, `figure-workorder.json`, small `.md`/`.csv`. If `BLOCKED_MISSING_INPUT`, run `BLOCKED_CMD` and stop. For `>=3p` PDFs: read `work/paper_index.md`, slice `work/full_text.txt`, `read_image` key `work/pdf_pages/*.png` / `work/doc_media/*`.
+2. **Build (`1` file/turn):** Compact `work/plan.json` (entities, species/aliases, compartments, polarities, values, conflicts — no coords). Plots in `work/charts.py`; SVG in `work/build.py` via `svg_defs` (custom `id`s in `defs_bundle(extra=...)` override defaults). Edits in `work/edit_src.py` via `_svg_edit` + `ea.render_drawio_to_svg`, embed via `sd.embed_svg`/`embed_mpl`, pass `--diff-source --edit-log --edited-drawio`.
+3. **Inspect & Seal:** `export_audit.py --mode checkpoint --run-script work/build.py ...` -> `read_image(PREVIEW_PNG)` (`--zoom-region x,y,w,h` if dense). Batch fixes, re-checkpoint + `read_image`, run `SEAL_CMD` (`--mode final --preview-checked`), stop on `[SEALED]` + `[CONTRACT_OK]`. Never hand-edit `result.json`.
+
+## Inline API Quick-Card (`S=/skills/weekly-skill/scripts`)
 ```python
-# kind: protein|kinase|phosphatase|enzyme|tf|gene|promoter|metabolite|ion|drug|inhibitor|complex|family|cytokine|ligand|process|cell
-# polarity: activation|inhibition|catalysis|conversion|reversible|binding|recruitment|translocation|cleavage|unspecified | directness: direct|indirect|hypothetical
-# comp: extracellular|cytosol|nucleus|mito|ecm|matrix|cell|golgi|er|generic | meta={design_decisions,conflict_notes,uncertainty,human_confirmation_items}
-# BioDiagram(title,subtitle,case_id,lang,vlim,quant_label,default_source_ref,meta,max_w=1460) [bio_layout]
-#  .panel(pid,title,subtitle,letter,kind="pathway|chart|domain|legend|notes",weight=1,row=0) | .membrane(mid,between,orient="h|v",label,panel,sr)
-#  .compartment(cid,label,kind,parent,panel,layout="flow|ring|grid|row|col",membrane_after,membrane_label,sr)
-#  .node(eid,label,sub,kind,comp,col,row,ring_idx,log2fc,padj,is_na,lof,ptm,conflict,significance,species,aliases,authority_id,size_scale,sr,italic,dx,dy)
-#  .receptor(eid,label,membrane,archetype="dimer|gpcr|y",side,log2fc,sub,sr,col,dx,dy) | .transporter(eid,label,membrane,sub,is_na,log2fc,sr,col,dx,dy)
-#  .dna(eid,label,comp,tss_label,near,sr,direction=1) | .domain(panel_id,domains,mutations,label,eid,sr) | .chart(panel_id,fig,prefix) | .note(text,panel,comp,title)
-#  .edge(eid,src,dst,polarity,directness,label,weight,evidence,sr,curve,label_dx,label_dy) | .cofactor(eid,rxn_id,label,side,direction="auto|in|out|pair",sr) | .to_svg()
-# chart_kit->(fig,ax) [all take title,lang,figsize]: style_pub_ax(ax,xlabel,ylabel,title,grid,lang) | diverging_bar(labels,values,err,qvals,vlim,xlabel,highlight)
-#  grouped_bar(groups,series,err,sig,baseline,ylabel,horizontal,na_groups,sig_note) | volcano_plot(log2fc,neg_log10_p,labels,highlight,fc_cut,p_cut)
-#  heatmap(matrix,row_labels,col_labels,vlim,cbar_label,annotate) | line_or_dose(x,series,err,log_x,xlabel,ylabel,vlines,hlines,sig_note,step)
-#  dotplot(terms,sizes,colors,size_label,color_label,x,xlabel) | violin_box(groups,values_list,ylabel,sig,sig_note)
-# svg_kit (custom): defs_bundle,rdbu_r,fmt_chem,node_box,vesicle,domain_bar,cell_frame,auto_dock,edge_svg,embed_svg,embed_mpl,wrap_svg
-# _svg_edit: load_svg,find_by_id,find_text,set_text,set_attr,set_style_prop,ensure_marker,set_edge_marker,add_ptm_badge,save_svg_and_diff | edit_drawio(src,out,edits,log),render_drawio_to_svg(src,out_svg)
-# CLI(S=/skills/weekly-skill/scripts): $S/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
-#  $S/audit_export.py --mode checkpoint|final|blocked --svg work/fig.svg --intake work/intake_summary.json --out-dir /app/output [--run-script P --zoom-region x,y,w,h --diff-source IN --edit-log L --edited-drawio D --status partial --preview-checked]
-import pathlib,sys; sys.path.insert(0,"/skills/weekly-skill/scripts"); import matplotlib.pyplot as plt,bio_layout as bl,chart_kit as ck
-fig,_=ck.diverging_bar(["E1","S1"],[2.1,-1.4],qvals=[1e-3,0.02],vlim=3.5)
-d=bl.BioDiagram(title="Demo",case_id="ID",vlim=3.5,default_source_ref="notes"); d.panel("A","Mech",letter="A",weight=1.5); d.panel("B","Quant",letter="B",kind="chart")
-d.compartment("c","Cytosol","cytosol",panel="A"); d.node("a","Sub-A",kind="metabolite",comp="c",col=0,row=0); d.node("b","Prod-B",kind="metabolite",comp="c",col=1,row=0)
-d.node("e","Enz1",kind="enzyme",comp="c",log2fc=2.1,padj=1e-3); d.edge("r1","a","b",polarity="conversion"); d.edge("c1","e","r1",polarity="catalysis"); d.chart("B",fig,prefix="pb")
-pathlib.Path("work/fig.svg").write_text(d.to_svg(),"utf-8",newline="\n"); plt.close(fig)
+import pathlib, sys; sys.path.insert(0, "/skills/weekly-skill/scripts")
+import svg_defs as sd, _svg_edit as se, export_audit as ea
+
+# SVG data-* provenance -> result.json content_map:
+# <g data-compartment-id="cyto" data-kind="cytosol" data-label="Cytosol" data-source-ref="p2">
+# <g id="node-gpx4" data-entity-id="gpx4" data-kind="enzyme" data-label="GPX4" data-log2fc="-1.4" data-species="human" data-aliases="PHGPx" data-ptm="Ser79-P" data-source-ref="p3">
+# <path id="edge-e1" data-edge-id="e1" data-src="gpx4" data-dst="r1" data-polarity="catalysis" data-directness="direct" data-source-ref="p3"/>
+# <g data-legend-group="polarity|quant|is_na|lof|ptm|conflict|significance|weight|size_scale">
+
+# svg_defs (stateless boilerplate):
+#   FONT_SANS, PALETTE, esc(s), rdbu_r(v,vlim=3.5), text_on(bg), fmt_chem(s,fs=11.0), bilayer_svg(x,y,length,orient="h",h=20,label="",sr="")
+#   defs_bundle(vlim=None,extra="")  # mk-act|inh|cat|conv|rev-s|rev-e|bind|rec|trans|cleave; pat-na-hatch; grad-rdbu|nuc|mito
+#   dock_edge(x0,y0,w0,h0,x1,y1,w1,h1,pad=5.0,curve=0.0,shape0="rect",shape1="rect") -> {sx,sy,ex,ey,mx,my,d}
+#   embed_mpl(fig,x,y,w,h,prefix="mpl",lang="auto") | embed_svg(svg_source,x,y,w,h,prefix="emb")
+#   wrap_svg(w,h,body,defs=None,meta=None,case_id="",title="",subtitle="",lang="auto",default_source_ref="",quant_label=None,quant_vlim=None)
+
+# _svg_edit & draw.io:
+#   load_svg(p)->(t,r), find_by_id(r,id), find_text(r,q,regex=0), set_text(el,txt,italic_tokens=None), set_attr(el,**kw), set_style_prop(el,k,v)
+#   ensure_marker(r,mid,kind,color), set_edge_marker(r,el,marker_end,stroke), add_ptm_badge(r,par,bid,txt,x,y,avoid_borders=()), save_svg_and_diff(t,orig,out,log,notes)
+#   edit_drawio(src,out,edits,log)  # ops:
+#     {"op":"set_label","id":"..","label":".."} | {"op":"set_style","id":"..","props":{"strokeColor":"#B91C1C"}} | {"op":"set_geometry","id":"..","x":0,"y":0,"width":120,"height":44}
+#     {"op":"add_cell","id":"..","label":"..","x":0,"y":0,"width":120,"height":40,"style":"..","parent":"1"} | {"op":"remove_cell","id":".."}
+#     {"op":"add_edge","id":"..","source":"..","target":"..","label":"..","style":"endArrow=dash;strokeColor=#B91C1C;exitX=1;exitY=0.5;entryX=1;entryY=0.5;"}
+#   ea.render_drawio_to_svg(src_drawio, out_svg)
+
+# CLI (python -B):
+#   $S/intake.py --input-dir /input --out work/intake_summary.json --render-pages-dir work/pdf_pages
+#   $S/export_audit.py --mode checkpoint|final|blocked --svg work/fig.svg --intake work/intake_summary.json --out-dir /app/output [--stem S --run-script P --zoom-region x,y,w,h --diff-source IN --edit-log L --edited-drawio D --status partial --preview-checked]
 ```
