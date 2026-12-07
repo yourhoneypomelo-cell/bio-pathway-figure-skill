@@ -1,5 +1,7 @@
-"""Publication-grade SVG primitives and stateless geometry helpers."""
+"""Publication-grade stateless SVG primitives and Matplotlib embedding helpers."""
+
 from __future__ import annotations
+
 import html
 import io
 import json
@@ -8,1203 +10,1162 @@ import os
 import re
 import tempfile
 from typing import NamedTuple
+
 os.environ["MPLBACKEND"] = "Agg"
+
 FONT_SANS = (
- "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', "
- "'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', "
- "'WenQuanYi Zen Hei', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
+  "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', "
+  "'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', "
+  "'WenQuanYi Zen Hei', 'Noto Sans SC', 'Microsoft YaHei', sans-serif"
 )
 FONT_MONO = "Consolas, monospace"
+
 _RDBU_STOPS = (
- "2166AC", "4393C3", "92C5DE", "D1E5F0", "F7F7F7",
- "FDDBC7", "F4A582", "D6604D", "B2182B",
+  "2166AC", "4393C3", "92C5DE", "D1E5F0", "F7F7F7",
+  "FDDBC7", "F4A582", "D6604D", "B2182B",
 )
 PALETTE = {
- "compartments": {
-  "extracellular": "#F8FAFC", "cytosol": "#F4F7FA",
-  "nucleus": "#F1F3FA", "mito": "#FAF2F2", "membrane": "#FDF6E3",
- },
- "nodes": {
-  "protein": "#DCEBFA", "enzyme": "#D8F0EA",
-  "receptor": "#E8E2F8", "tf": "#FBE5D6", "metabolite": "#E0F2FE",
- },
- "edges": {
-  "activation": "#1E293B", "inhibition": "#B91C1C", "catalysis": "#0F766E",
-  "binding": "#3730A3", "translocation": "#0369A1", "cleavage": "#B45309",
- },
+  "compartments": {
+    "extracellular": "#F8FAFC", "cytosol": "#F4F7FA",
+    "nucleus": "#F1F3FA", "mito": "#FAF2F2", "membrane": "#FDF6E3",
+  },
+  "nodes": {
+    "protein": "#DCEBFA", "enzyme": "#D8F0EA",
+    "receptor": "#E8E2F8", "tf": "#FBE5D6", "metabolite": "#E0F2FE",
+  },
+  "edges": {
+    "activation": "#1E293B", "inhibition": "#B91C1C", "catalysis": "#0F766E",
+    "conversion": "#0F766E", "reversible": "#0F766E", "binding": "#3730A3",
+    "recruitment": "#6D28D9", "translocation": "#0369A1", "cleavage": "#B45309",
+    "unspecified": "#64748B",
+  },
+  "okabe_ito": (
+    "#0072B2", "#D55E00", "#009E73", "#CC79A7",
+    "#E69F00", "#56B4E9", "#64748B",
+  ),
 }
 _DATA_KEYS = frozenset({
- "case_id", "title", "subtitle", "lang",
- "default_source_ref", "quant_label", "quant_vlim", "source_refs",
+  "case_id", "title", "subtitle", "lang",
+  "default_source_ref", "quant_label", "quant_vlim", "source_refs",
 })
 _PROMOTER_SKIP = frozenset({"val", "value", "adj", "min", "max", "id", "ref"})
+_POL_STYLE = {
+  "activation": ("#1E293B", "url(#mk-act)", ""),
+  "inhibition": ("#B91C1C", "url(#mk-inh)", ""),
+  "catalysis": ("#0F766E", "url(#mk-cat)", ""),
+  "conversion": ("#0F766E", "url(#mk-conv)", ""),
+  "reversible": ("#0F766E", "url(#mk-rev-e)", "url(#mk-rev-s)"),
+  "binding": ("#3730A3", "url(#mk-bind)", ""),
+  "recruitment": ("#6D28D9", "url(#mk-rec)", ""),
+  "translocation": ("#0369A1", "url(#mk-trans)", ""),
+  "cleavage": ("#B45309", "url(#mk-cleave)", ""),
+  "unspecified": ("#64748B", "", ""),
+}
+_POL_LABELS = {
+  "activation": ("activation", "激活"),
+  "inhibition": ("inhibition", "抑制"),
+  "catalysis": ("catalysis", "催化"),
+  "conversion": ("conversion", "转化"),
+  "reversible": ("reversible", "可逆"),
+  "binding": ("binding", "结合"),
+  "recruitment": ("recruitment", "招募"),
+  "translocation": ("translocation", "转运"),
+  "cleavage": ("cleavage", "剪切"),
+  "unspecified": ("unspecified", "未定"),
+}
 _MC = 0
-class EdgeGeom(NamedTuple):
- sx: float
- sy: float
- ex: float
- ey: float
- mx: float
- my: float
- d: str
-def _hex_rgb(color):
- raw = str(color).strip().lstrip("#")
- if len(raw) == 3:
-  raw = "".join(c * 2 for c in raw)
- if len(raw) == 6:
-  try:
-   v = int(raw, 16)
-   return (v >> 16) & 255, (v >> 8) & 255, v & 255
-  except ValueError:
-   pass
- return 241, 245, 249
-def _luminance(color):
- return sum(
-  w * (c / 3294.6 if c < 11 else ((c / 255.0 + 0.055) / 1.055) ** 2.4)
-  for w, c in zip((0.2126, 0.7152, 0.0722), _hex_rgb(color))
- )
-def contrast_ratio(fg, bg):
- l1, l2 = _luminance(fg), _luminance(bg)
- return round((max(l1, l2) + 0.05) / (min(l1, l2) + 0.05), 4)
-def text_on(bg):
- return "#FFFFFF" if _luminance(bg) <= 0.20 else "#0F172A"
-def esc(s):
- return html.escape(str(s), quote=True)
-def _hex(color):
- text = str(color).strip()
- return esc(text if text.startswith("#") else f"#{text}")
-def _text_w(txt, fs):
- plain = re.sub(r"<[^>]+>|\^|[{}]", "", str(txt))
- return sum(fs * (1.02 if ord(ch) > 127 else 0.54) for ch in plain)
-def _rect(x, y, w, h, fill, stroke=None, sw=1.2, rx=0, extra="", op=None, fop=None, dash=None, halo=False):
- st = f' stroke="{esc(stroke)}" stroke-width="{sw:g}"' if stroke else ""
- rd = f' rx="{rx:.1f}"' if rx else ""
- parts = [extra]
- if halo:
-  parts.append(' data-halo="1"')
- if op is not None:
-  parts.append(f' opacity="{op:g}"')
- if fop is not None:
-  parts.append(f' fill-opacity="{fop:g}"')
- if dash:
-  parts.append(f' stroke-dasharray="{dash}"')
- return f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"{rd} fill="{esc(fill)}"{st}{"".join(parts)}/>'
-def _txt(x, y, inner, fs=11, fill="#0F172A", anchor="middle", weight=None, italic=False):
- anc = f' text-anchor="{anchor}"' if anchor else ""
- wt = f' font-weight="{weight}"' if weight else ""
- it = ' font-style="italic"' if italic else ""
- return f'<text x="{x:.1f}" y="{y:.1f}"{anc} font-size="{fs:g}"{wt}{it} fill="{esc(fill)}">{inner}</text>'
-def rdbu_r(v, vlim=3.5):
- if v is None or isinstance(v, bool) or type(v).__name__ == "bool_":
-  return "url(#pat-na-hatch)"
- try:
-  num = float(str(v).strip().replace("\u2212", "-"))
-  lim = abs(float(vlim)) or 1.0
- except (TypeError, ValueError):
-  return "url(#pat-na-hatch)"
- if not (math.isfinite(num) and math.isfinite(lim)):
-  return "url(#pat-na-hatch)"
- pos = (max(-1.0, min(1.0, num / lim)) + 1.0) * 4.0
- idx = min(7, int(pos))
- frac = pos - idx
- r, g, b = (round(a + (b - a) * frac) for a, b in zip(_hex_rgb(_RDBU_STOPS[idx]), _hex_rgb(_RDBU_STOPS[idx + 1])))
- return f"#{r:02X}{g:02X}{b:02X}"
-def marker(mid, kind="act", color="#1E293B"):
- if not isinstance(mid, str) or not re.fullmatch(r"[A-Za-z_][\w.-]*", mid.strip()):
-  raise ValueError(
-   f"marker(mid, ...) requires a valid SVG id string for <defs>, got {mid!r}; "
-   "attach url(#mk-cat) via marker-end on a <path> instead."
-  )
- mid = mid.strip()
- c = _hex(color)
- table = {
-  "inh": (f'<path d="M3,1V11" fill="none" stroke="{c}" stroke-width="2.4"/>', 3, 6, 12),
-  "cat": (f'<circle cx="5" cy="5" r="3.4" fill="#FFFFFF" stroke="{c}" stroke-width="1.8"/>', 5, 10, 10),
-  "bind": (f'<circle cx="5" cy="5" r="3.2" fill="{c}"/>', 5, 10, 10),
-  "rec": (f'<path d="M1,1 8,5 1,9" fill="none" stroke="{c}" stroke-width="1.9"/>', 7.5, 10, 10),
-  "cleave": (f'<path d="M5,1V11M2,9 8,3" fill="none" stroke="{c}" stroke-width="2"/>', 5, 10, 12),
-  "rev-s": (f'<path d="M9,8 1,6H9Z" fill="{c}"/>', 1.5, 10, 10),
-  "rev-e": (f'<path d="M1,2 9,4H1Z" fill="{c}"/>', 8.5, 10, 10),
- }
- aliases = {"inhibition": "inh", "tbar": "inh", "catalysis": "cat",
-   "binding": "bind", "recruitment": "rec", "cleavage": "cleave"}
- key = aliases.get(kind, kind)
- body, ref_x, mw, mh = table.get(key, (f'<path d="M0,1 9,4 0,7 2,4Z" fill="{c}"/>', 8.5, 10, 8))
- return (
-  f'<marker id="{esc(mid)}" markerWidth="{mw:g}" markerHeight="{mh:g}" '
-  f'refX="{ref_x:g}" refY="{mh / 2:g}" markerUnits="userSpaceOnUse" orient="auto">{body}</marker>'
- )
-def defs_bundle(vlim=None, bilayer_h=20, extra=""):
- _ = vlim
- t = max(10.0, float(bilayer_h))
- rad = round(min(3.4, t * 0.15), 1)
- pitch = round(max(6.8, rad * 3.0), 1)
- cx, hy, dx = pitch / 2.0, rad + 0.6, rad * 0.4
- tails = "".join(
-  f"M{cx + s * dx:.1f},{y0:.1f}Q{cx:.1f},{(y0 + y1) / 2:.1f} {cx + s * dx:.1f},{y1:.1f}"
-  for y0, y1 in ((hy + rad, t / 2 - 0.5), (t - hy - rad, t / 2 + 0.5)) for s in (-1, 1)
- )
- heads = "".join(f'<circle cx="{cx:g}" cy="{cy:.1f}" r="{rad:g}" fill="#F59E0B" stroke="#B45309"/>'
-     for cy in (hy, t - hy))
- tile = f'<rect width="{pitch:g}" height="{t:g}" fill="#FDF6E3"/><path d="{tails}" fill="none" stroke="#D97706" stroke-width="0.8"/>{heads}'
- def _pat(pid, body, deg=0, pw=pitch, ph=t):
-  return f'<pattern id="pat-{pid}" width="{pw:g}" height="{ph:g}" patternUnits="userSpaceOnUse" patternTransform="rotate({deg:g})">{body}</pattern>'
- specs = (
-  ("act", "act", "#1E293B"), ("conv", "act", "#0F766E"), ("trans", "act", "#0369A1"),
-  ("inh", "inh", "#B91C1C"), ("cat", "cat", "#0F766E"), ("rev-s", "rev-s", "#0F766E"),
-  ("rev-e", "rev-e", "#0F766E"), ("bind", "bind", "#3730A3"), ("rec", "rec", "#6D28D9"),
-  ("cleave", "cleave", "#B45309"),
- )
- mks = "".join(marker(f"mk-{n}", k, col) for n, k, col in specs)
- na = '<rect width="8" height="8" fill="#F1F5F9"/><line y2="8" stroke="#CBD5E1" stroke-width="2.4"/>'
- stops = "".join(f'<stop offset="{i / 8:g}" stop-color="#{hx}"/>' for i, hx in enumerate(_RDBU_STOPS))
- return (
-  f'<defs>{mks}{_pat("bilayer-h", tile)}{_pat("bilayer-v", tile, 90)}'
-  f'{_pat("na-hatch", na, 45, 8, 8)}<linearGradient id="grad-rdbu">{stops}</linearGradient>{extra}</defs>'
- )
-def _safe_id(raw):
- s = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(raw or "").strip())
- return s if (s and (s[0].isalpha() or s[0] == "_")) else f"x_{s}"
-def _comp_tag(cid, kind, label, sr):
- cl = re.sub(r"\s+", " ", str(label or "")).strip()
- ca = f' id="comp-{esc(_safe_id(cid))}" data-compartment-id="{esc(cid)}" data-kind="{esc(kind)}" data-label="{esc(cl)}"' if cid else ""
- return ca + (f' data-source-ref="{esc(sr)}"' if sr else "")
 _MEMB_C = 0
-def bilayer(x, y, length, orient="h", h=20, label="", sr=""):
- global _MEMB_C
- _MEMB_C += 1
- is_h = orient == "h"
- bw, bh = (length, h) if is_h else (h, length)
- t = max(10.0, float(h))
- rad = round(min(3.2, t * 0.145), 1)
- pitch = round(max(7.6, rad * 3.0), 1)
- hy, dx = rad + 0.7, rad * 0.38
- n_lip = max(1, int(float(length) // pitch))
- x_pad = (float(length) - n_lip * pitch) / 2.0
- tails, heads = [], []
- r2 = 2.0 * rad
- for i in range(n_lip):
-  cx = x_pad + (i + 0.5) * pitch
-  for y0, y1 in ((hy + rad, t / 2.0 - 0.6), (t - hy - rad, t / 2.0 + 0.6)):
-   ym = (y0 + y1) / 2.0
-   tails.append(f"M{cx - dx:.1f},{y0:.1f}Q{cx:.1f},{ym:.1f} {cx - dx:.1f},{y1:.1f}"
-      f"M{cx + dx:.1f},{y0:.1f}Q{cx:.1f},{ym:.1f} {cx + dx:.1f},{y1:.1f}")
-  for cy in (hy, t - hy):
-   heads.append(f"M{cx - rad:.1f},{cy:.1f}a{rad:g},{rad:g} 0 1,0 {r2:g},0a{rad:g},{rad:g} 0 1,0 -{r2:g},0")
- tx, rot = (x, "") if is_h else (x + t, " rotate(90)")
- lip = (
-  f'<g transform="translate({tx:g},{y:g}){rot}">'
-  f'<path d="{"".join(tails)}" fill="none" stroke="#D97706" stroke-width="0.8"/>'
-  f'<path d="{"".join(heads)}" fill="#F59E0B" stroke="#B45309" stroke-width="0.9"/></g>'
- )
- lbl = ""
- if label:
-  lx, ly = x + (length if is_h else t) / 2.0, y - (5.0 if is_h else 7.0)
-  hw = max(48.0, _text_w(label, 9.8) + 12.0)
-  lbl = (_rect(lx - hw / 2, ly - 11, hw, 14, "#FFFFFF", rx=3, fop=0.92, halo=True)
-    + _txt(lx, ly, esc(label), 9.8, "#92400E", weight=600))
- sa = f' data-source-ref="{esc(sr)}"' if sr else ""
- return (
-  f'<g id="membrane-{_MEMB_C}" data-membrane="1" data-membrane-orient="{"h" if is_h else "v"}"{sa}>'
-  f'{_rect(x, y, bw, bh, "#FDF6E3", "#D97706", 0.9)}{lip}{lbl}</g>'
- )
-def mito(x, y, w, h, cid="", label="Mitochondrion", sr="", fill="#FAF2F2", stroke="#B97B7B", label_pos="tc"):
- rx = min(w, h) * 0.32
- ix, iy, iw, ih, irx = x + 9, y + 9, max(16.0, w - 18), max(16.0, h - 18), max(6.0, rx - 8)
- sx, sw = ix + irx * 0.65, max(20.0, iw - irx * 1.3)
- count = max(2, min(5, int(sw / 46)))
- step = sw / (count + 1)
- depth = min(ih * 0.16, 32.0)
- loops = []
- for i in range(1, count + 1):
-  cx = sx + i * step
-  y0, y1 = (iy, iy + depth) if i % 2 else (iy + ih, iy + ih - depth)
-  loops.append(f'<path d="M{cx - 7.5:.1f},{y0:.1f}C{cx - 7.5:.1f},{y1:.1f} {cx + 7.5:.1f},{y1:.1f} {cx + 7.5:.1f},{y0:.1f}" '
-     f'fill="{esc(fill)}" stroke="{esc(stroke)}" stroke-width="1.2" opacity="0.72"/>')
- lbl = ""
- if label and str(label).strip():
-  hw = max(48.0, _text_w(label, 11.0) + 10.0)
-  lp = str(label_pos or "tc").lower()
-  lx = (x + rx * 0.7 + hw / 2) if lp == "tl" else ((x + w - rx * 0.7 - hw / 2) if lp == "tr" else (x + w / 2))
-  lbl = (_rect(lx - hw / 2, y - 16.5, hw, 14.0, "#FFFFFF", rx=3, fop=0.92, halo=True)
-    + _txt(lx, y - 6, esc(label), 11, "#7F1D1D", weight=700))
- mid = _safe_id(cid or "mito")
- rr = min(irx, iw / 2.0, ih / 2.0)
- imm = (
-  f'<path id="{esc(mid)}-inner-membrane" d="M{ix + rr:.1f},{iy:.1f}H{ix + iw - rr:.1f}'
-  f'A{rr:.1f},{rr:.1f} 0 0 1 {ix + iw:.1f},{iy + rr:.1f}V{iy + ih - rr:.1f}'
-  f'A{rr:.1f},{rr:.1f} 0 0 1 {ix + iw - rr:.1f},{iy + ih:.1f}H{ix + rr:.1f}'
-  f'A{rr:.1f},{rr:.1f} 0 0 1 {ix:.1f},{iy + ih - rr:.1f}V{iy + rr:.1f}'
-  f'A{rr:.1f},{rr:.1f} 0 0 1 {ix + rr:.1f},{iy:.1f}Z" '
-  f'fill="#FDF8F8" stroke="{esc(stroke)}" stroke-width="1.2" opacity="0.9"/>'
- )
- return (
-  f'<g{_comp_tag(cid, "mitochondrion", label, sr)}>'
-  f'{_rect(x, y, w, h, fill, stroke, 2, rx)}'
-  f'{imm}{"".join(loops)}{lbl}</g>'
- )
-def nucleus(x, y, w, h, cid="", label="Nucleus", sr="", fill="#F1F3FA", stroke="#6366F1", label_pos="tl"):
- rx = min(w, h) * 0.22
- lbl = ""
- if label:
-  avail = max(24.0, w - 24.0)
-  tw = _text_w(label, 11.0)
-  inset = max(16.0, min(rx * 0.72, w * 0.24))
-  lp = str(label_pos or "tl").lower()
-  if lp == "tc" or tw > w - inset - 16.0:
-   nfs = 11.0 if tw <= avail else max(8.2, round(11.0 * avail / max(1.0, tw), 1))
-   lbl = _txt(x + w / 2.0, y + 22, esc(label), nfs, "#312E81", anchor="middle", weight=700)
-  elif lp == "tr":
-   lbl = _txt(x + w - inset, y + 23, esc(label), 11, "#312E81", anchor="end", weight=700)
-  else:
-   lbl = _txt(x + inset, y + 23, esc(label), 11, "#312E81", anchor=None, weight=700)
- return (
-  f'<g{_comp_tag(cid, "nucleus", label, sr)}>'
-  f'{_rect(x, y, w, h, fill, stroke, 1.8, rx, dash="14 4")}'
-  f'{_rect(x + 6, y + 6, max(8.0, w - 12), max(8.0, h - 12), "#F6F7FC", stroke, 1.1, max(4.0, rx - 5), dash="14 4", op=0.8)}'
-  f"{lbl}</g>"
- )
-def golgi(x, y, w, h, cid="", label="Golgi", sr="", fill="#FEFCE8", stroke="#CA8A04"):
- cx, arch = x + w / 2.0, min(h * 0.14, 12.0)
- sac_h = max(4.0, (h - arch - 8.0) / 6.2)
- step = (h - arch - sac_h - 4.0) / 3.0 if h > sac_h + arch + 4.0 else sac_h * 1.1
- fc, sc, sacs = esc(fill), esc(stroke), []
- for i, frac in enumerate((0.78, 0.92, 0.94, 0.80)):
-  hw = max(8.0, w * frac / 2.0 - 4.0)
-  yc = y + arch + sac_h / 2.0 + 2.0 + i * step
-  dip, rim = arch * (0.95 - 0.12 * i), sac_h * 0.62
-  ty, by, xl, xr = yc - sac_h * 0.42, yc + sac_h * 0.42, cx - hw, cx + hw
-  sacs.append(
-   f'<path d="M{xl:.1f},{ty:.1f}Q{cx:.1f},{ty - dip:.1f} {xr:.1f},{ty:.1f}'
-   f'C{xr + rim:.1f},{ty - 1.2:.1f} {xr + rim:.1f},{by + 1.2:.1f} {xr:.1f},{by:.1f}'
-   f'Q{cx:.1f},{by - dip:.1f} {xl:.1f},{by:.1f}'
-   f'C{xl - rim:.1f},{by + 1.2:.1f} {xl - rim:.1f},{ty - 1.2:.1f} {xl:.1f},{ty:.1f}Z" '
-   f'fill="{fc}" stroke="{sc}" stroke-width="1.35"/>'
-  )
- vr = max(2.2, min(4.2, sac_h * 0.42))
- ves = (f'<circle cx="{x + vr + 1.5:.1f}" cy="{y + h * 0.72:.1f}" r="{vr:.1f}" fill="{fc}" stroke="{sc}" stroke-width="1.1"/>'
-   f'<circle cx="{x + w - vr - 1.5:.1f}" cy="{y + h * 0.30:.1f}" r="{vr:.1f}" fill="{fc}" stroke="{sc}" stroke-width="1.1"/>')
- lbl = _txt(cx, y - 6, esc(label), 11, "#854D0E", weight=700) if label else ""
- return f'<g{_comp_tag(cid, "golgi", label, sr)}>{"".join(sacs)}{ves}{lbl}</g>'
-def er_mesh(x, y, w, h, cid="", label="ER", sr="", fill="#F0FDF4", stroke="#15803D"):
- folds = max(3, min(5, int(h // 22) + 1))
- step = max(8.0, (h - 14.0) / max(1, folds - 1))
- tube = max(4.0, min(11.0, step * 0.44))
- turn = min(step * 0.5, max(4.0, w * 0.12))
- xl, xr = x + tube / 2 + turn + 3, x + w - tube / 2 - turn - 3
- if xr <= xl:
-  xl, xr = x + w * 0.3, x + w * 0.7
- y0, segs = y + 7.0, [f"M{xl:.1f},{y + 7.0:.1f}"]
- for i in range(folds):
-  yi, right = y0 + i * step, i % 2 == 0
-  xe = xr if right else xl
-  segs.append(f"L{xe:.1f},{yi:.1f}")
-  if i < folds - 1:
-   yn, bx = y0 + (i + 1) * step, xe + (turn if right else -turn)
-   segs.append(f"C{bx:.1f},{yi:.1f} {bx:.1f},{yn:.1f} {xe:.1f},{yn:.1f}")
- pd = "".join(segs)
- lbl = _txt(x + w / 2, y - 6, esc(label), 11, "#14532D", weight=700) if label else ""
- return (
-  f'<g{_comp_tag(cid, "er", label, sr)}>'
-  f'{_rect(x, y, w, h, fill, rx=min(14.0, min(w, h) * 0.2), fop=0.45)}'
-  f'<path d="{pd}" fill="none" stroke="{esc(stroke)}" stroke-width="{tube + 2.6:.1f}" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>'
-  f'<path d="{pd}" fill="none" stroke="{esc(fill)}" stroke-width="{tube:.1f}" stroke-linecap="round" stroke-linejoin="round"/>'
-  f"{lbl}</g>"
- )
-def receptor(x, y, kind="dimer", orient="v", fill="#E8E2F8", stroke="#4C1D95", w=34, h=52,
-  label="", label_side="", eid="", sr=""):
- hw, hh, fc, sc = w / 2.0, h / 2.0, esc(fill), esc(stroke)
- if kind == "y":
-  sh = (f'<path d="M0,{hh:.1f}V{hh * 0.05:.1f}M0,{hh * 0.08:.1f}L{-hw * 0.85:.1f},{-hh * 0.85:.1f}'
-    f'M0,{hh * 0.08:.1f}L{hw * 0.85:.1f},{-hh * 0.85:.1f}M{-hw * 0.42:.1f},{-hh * 0.22:.1f}L{-hw * 0.92:.1f},{-hh * 0.52:.1f}'
-    f'M{hw * 0.42:.1f},{-hh * 0.22:.1f}L{hw * 0.92:.1f},{-hh * 0.52:.1f}" fill="none" stroke="{sc}" stroke-width="3.2" stroke-linecap="round"/>')
- elif kind == "gpcr":
-  dx, ty, by = w / 6.0, -hh * 0.56, hh * 0.56
-  loops = "".join(
-   f"M{-hw + i * dx:.1f},{ty if i % 2 else by:.1f}Q{-hw + (i + 0.5) * dx:.1f},{(ty - hh * 0.24) if i % 2 else (by + hh * 0.24):.1f} {-hw + (i + 1) * dx:.1f},{ty if i % 2 else by:.1f}"
-   for i in range(1, 5)
-  )
-  tms = "".join(_rect(-hw + i * dx - 2.5, ty, 5, by - ty, fill, stroke, 1.2, 2.5) for i in range(1, 6))
-  sh = f'<path d="{loops}" fill="none" stroke="{sc}" stroke-width="1.2"/>{tms}'
- else:
-  sh = "".join(
-   f'<path d="M{s * hw * 0.82:.1f},{-hh * 0.92:.1f}Q{s * hw * 0.78:.1f},{-hh * 0.32:.1f} {s * hw * 0.38:.1f},{-hh * 0.18:.1f}'
-   f'V{hh * 0.48:.1f}Q{s * hw * 0.72:.1f},{hh * 0.96:.1f} {s * hw * 0.34:.1f},{hh * 0.98:.1f}'
-   f'Q{s * hw * 0.12:.1f},{hh * 0.98:.1f} {s * hw * 0.14:.1f},{hh * 0.48:.1f}'
-   f'V{-hh * 0.22:.1f}Q{s * hw * 0.42:.1f},{-hh * 0.42:.1f} {s * hw * 0.54:.1f},{-hh * 0.92:.1f}Z" fill="{fc}" stroke="{sc}" stroke-width="1.35"/>'
-   for s in (-1, 1)
-  )
- rot = " rotate(-90)" if orient == "h" else ""
- icon = f'<g transform="translate({x:g},{y:g}){rot}">{sh}</g>'
- lbl_svg = ""
- if label:
-  ex_x = (hh if orient == "h" else hw) + 7.0
-  ex_y = (hw if orient == "h" else hh) + 10.0
-  side = (label_side or ("right" if orient == "h" else "top")).lower()
-  clean_l = re.sub(r"<[^>]+>", "", str(label)).strip()
-  lw = max(24.0, _text_w(clean_l, 10.2) + 8.0)
-  if side == "left":
-   lx, ly, anc, hx = x - ex_x, y + 3.5, "end", x - ex_x - lw + 3.0
-  elif side == "right":
-   lx, ly, anc, hx = x + ex_x, y + 3.5, "start", x + ex_x - 3.0
-  elif side == "bottom":
-   lx, ly, anc, hx = x, y + ex_y + 3.0, "middle", x - lw / 2.0
-  else:
-   lx, ly, anc, hx = x, y - ex_y, "middle", x - lw / 2.0
-  lbl_svg = (f'<g data-halo="1">{_rect(hx, ly - 10.5, lw, 13.8, "#FFFFFF", rx=3, fop=0.92, halo=True)}'
-     f'{_txt(lx, ly, fmt_chem(label, 10.2), 10.2, "#0F172A", anchor=anc, weight=600)}</g>')
- if eid:
-  cl = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", str(label or eid))).strip()
-  sa = f' data-source-ref="{esc(sr)}"' if sr else ""
-  ori_tag = "h" if orient == "h" else "v"
-  return f'<g id="node-{esc(_safe_id(eid))}" data-entity-id="{esc(eid)}" data-kind="receptor" data-orient="{ori_tag}" data-label="{esc(cl)}"{sa}>{icon}{lbl_svg}</g>'
- return f"<g>{icon}{lbl_svg}</g>" if lbl_svg else icon
-def promoter_tss(x, y, label="", direction=1, height=18, width=22, color="#1E293B"):
- sign = 1 if direction >= 0 else -1
- c, ty, tip = _hex(color), y - height, x + sign * width
- base = tip - sign * 5.5
- lbl = _txt(x + sign * width * 0.5, ty - 5, fmt_chem(label, 9.5), 9.5, c, weight=600) if label else ""
- return (
-  f'<g><path d="M{x:g},{y:g}V{ty:g}H{base:.1f}" fill="none" stroke="{c}" stroke-width="1.7" stroke-linejoin="round"/>'
-  f'<path d="M{tip:.1f},{ty:g}L{base:.1f},{ty - 3.6:.1f}L{base:.1f},{ty + 3.6:.1f}Z" fill="{c}"/>{lbl}</g>'
- )
-def edge_label(x, y, txt, fs=9.8, color="#334155", bg="#FFFFFF", italic=False):
- ew, eh = max(18.0, _text_w(txt, fs) + 8.0), fs + 5.0
- return (
-  f'<g data-halo="1">{_rect(x - ew / 2, y - eh / 2, ew, eh, bg, rx=3, fop=0.93, halo=True)}'
-  f'{_txt(x, y + fs * 0.34, fmt_chem(txt, fs), fs, color, italic=italic)}</g>'
- )
-def _fmt_chem_seg(seg, fs, offset=0.0):
- wb, we = r"(?<!\w)", r"(?![\w+-])"
- text = seg.replace("+/-", "\u00b1").replace(" -> ", " \u2192 ")
- rules = (
-  (r"(?<![A-Za-z_])u(M|g|L|mol)\b", "\u00b5\\1"),
-  (wb + r"(O)(2)\^?(\d?[+-])" + we, r"\1_{\2}^{\3}"),
-  (wb + r"(NH|NO|SO|PO|HCO)([234])\^?(\d?[+-])" + we, r"\1_{\2}^{\3}"),
-  (r"\^([+\-\u2212]?\d+[+-]?|[+-]+|[A-Za-z\d]+)", r"^{\1}"),
-  (wb + r"(?:H2O2?|CO2|O2|N2|H2S?|NH3|CoQ10(?:H2)?|FADH2|IP3|PIP[23]|[IELG]C50|[EL]D50)" + we,
-  lambda m: re.sub(r"\d+", r"_{\g<0>}", m.group(0))),
-  (wb + r"([A-Z][a-z]|S)([23][+-])" + we, r"\1^{\2}"),
-  (wb + r"([A-Z][A-Za-z\d]{0,9})(-/-|\+/+)(?=$|[\s,;)\]}])", r"\1^{\2}"),
-  (wb + r"([A-Z][A-Za-z\d]{0,9})([+-]{1,2})(?=$|[\s/,;:)\]}])", r"\1^{\2}"),
-  (wb + r"P_([a-z][A-Za-z\d]{1,7})\b",
-  lambda m: m.group(0) if m.group(1) in _PROMOTER_SKIP else f"P_{{{m.group(1)}}}"),
- )
- for pat, repl in rules:
-  text = re.sub(pat, repl, text)
- sf, out = max(9.0, round(fs * 0.78, 1)), []
- for tok in re.split(r"([_^]\{[^}]+\})", text):
-  if not tok:
-   continue
-  is_sc = tok[:2] in ("^{", "_{")
-  dz = round(((-fs * 0.26 if tok[0] == "^" else fs * 0.19) if is_sc else 0.0) - offset, 1)
-  offset = round(offset + dz, 1)
-  attrs = (f' font-size="{sf:g}"' if is_sc else "") + (f' dy="{dz:g}"' if dz else "")
-  inner = tok[2:-1] if is_sc else tok
-  if is_sc and tok[0] == "^" and re.match(r"^-\d+$", inner):
-   inner = inner.replace("-", "\u2212")
-  out.append(f"<tspan{attrs}>{esc(inner)}</tspan>" if attrs else esc(inner))
- return "".join(out), offset
-def fmt_chem(s, fs=11.0):
- text = re.sub(r"(?<![\w*])\*([A-Za-z][A-Za-z0-9-]{1,18})\*(?![\w*])", r"<i>\1</i>", str(s or ""))
- if not re.search(r"<i(?:\s[^>]*)?>", text, re.I):
-  return _fmt_chem_seg(text, fs)[0]
- out, offset = [], 0.0
- for part in re.split(r"(<i(?:\s[^>]*)?>.*?</i>)", text, flags=re.I | re.S):
-  if not part:
-   continue
-  m = re.match(r"^<i(?:\s[^>]*)?>(.*)</i>$", part, flags=re.I | re.S)
-  chunk, offset = _fmt_chem_seg(m.group(1) if m else part, fs, offset)
-  out.append(f'<tspan font-style="italic">{chunk}</tspan>' if m else chunk)
- return "".join(out)
-def _convert_text_html(inner):
- if not re.search(r"</?(?:i|em|b|strong|sub|sup)(?=\s|>)", inner, re.I):
-  return inner
- tok_re = re.compile(r"(</?(?:i|em|b|strong|sub|sup)(?:\s[^>]*)?>|<tspan(?:\s[^>]*)?>|</tspan>)", re.I)
- alias = {"em": "i", "strong": "b"}
- style = {"i": 'font-style="italic"', "b": 'font-weight="700"', "sub": 'font-size="9"', "sup": 'font-size="9"'}
- stack, cur_dy, out = [], 0.0, []
- def _tgt():
-  for tag in reversed(stack):
-   if tag in ("sub", "sup"):
-    return 2.2 if tag == "sub" else -3.2
-  return 0.0
- for tok in tok_re.split(inner):
-  if not tok:
-   continue
-  om = re.match(r"^<(i|em|b|strong|sub|sup)(?:\s[^>]*)?>$", tok, re.I)
-  if om:
-   norm = alias.get(om.group(1).lower(), om.group(1).lower())
-   stack.append(norm)
-   dz = round(_tgt() - cur_dy, 1)
-   cur_dy = round(cur_dy + dz, 1)
-   out.append(f'<tspan {style[norm]}{f" dy={chr(34)}{dz:g}{chr(34)}" if dz else ""}>')
-  elif (cm := re.match(r"^</(i|em|b|strong|sub|sup)\s*>$", tok, re.I)):
-   norm = alias.get(cm.group(1).lower(), cm.group(1).lower())
-   if norm in stack:
-    while stack:
-     out.append("</tspan>")
-     if stack.pop() == norm:
-      break
-  elif tok.lower().startswith("<tspan"):
-   dm = re.search(r'\bdy="([^"]+)"', tok)
-   if dm:
+_LEG_C = 0
+
+
+class EdgeGeom(NamedTuple):
+
+  sx: float
+  sy: float
+  ex: float
+  ey: float
+  mx: float
+  my: float
+  d: str
+
+
+def _hex_rgb(color):
+  raw = str(color).strip().lstrip("#")
+  if len(raw) == 3:
+    raw = "".join(c * 2 for c in raw)
+  if len(raw) == 6:
     try:
-     cur_dy = round(cur_dy + float(dm.group(1)), 1)
+      v = int(raw, 16)
+      return (v >> 16) & 255, (v >> 8) & 255, v & 255
     except ValueError:
-     pass
-    out.append(tok)
-   else:
-    dz = round(_tgt() - cur_dy, 1)
-    cur_dy = round(cur_dy + dz, 1)
-    out.append(tok[:-1] + f' dy="{dz:g}">' if dz else tok)
-  elif tok.lower() == "</tspan>":
-   out.append(tok)
+      pass
+  return 241, 245, 249
+
+
+def _luminance(color):
+  return sum(
+    w * (c / 3294.6 if c < 11 else ((c / 255.0 + 0.055) / 1.055) ** 2.4)
+    for w, c in zip((0.2126, 0.7152, 0.0722), _hex_rgb(color))
+  )
+
+
+def contrast_ratio(fg, bg):
+  l1, l2 = _luminance(fg), _luminance(bg)
+  return round((max(l1, l2) + 0.05) / (min(l1, l2) + 0.05), 4)
+
+
+def text_on(bg):
+  return "#FFFFFF" if _luminance(bg) <= 0.20 else "#0F172A"
+
+
+def esc(s):
+  return html.escape(str(s), quote=True)
+
+
+def _hex(color):
+  text = str(color).strip()
+  return esc(text if text.startswith("#") else f"#{text}")
+
+
+def _text_w(txt, fs):
+  plain = re.sub(r"<[^>]+>|\^|[{}]", "", str(txt))
+  return sum(fs * (1.02 if ord(ch) > 127 else 0.54) for ch in plain)
+
+
+def _rect(x, y, w, h, fill, stroke=None, sw=1.2, rx=0, extra="", op=None, fop=None, dash=None, halo=False):
+  st = f' stroke="{esc(stroke)}" stroke-width="{sw:g}"' if stroke else ""
+  rd = f' rx="{rx:.1f}"' if rx else ""
+  parts = [extra]
+  if halo:
+    parts.append(' data-halo="1"')
+  if op is not None:
+    parts.append(f' opacity="{op:g}"')
+  if fop is not None:
+    parts.append(f' fill-opacity="{fop:g}"')
+  if dash:
+    parts.append(f' stroke-dasharray="{dash}"')
+  return f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}"{rd} fill="{esc(fill)}"{st}{"".join(parts)}/>'
+
+
+def _txt(x, y, inner, fs=11, fill="#0F172A", anchor="middle", weight=None, italic=False):
+  anc = f' text-anchor="{anchor}"' if anchor else ""
+  wt = f' font-weight="{weight}"' if weight else ""
+  it = ' font-style="italic"' if italic else ""
+  return f'<text x="{x:.1f}" y="{y:.1f}"{anc} font-size="{fs:g}"{wt}{it} fill="{esc(fill)}">{inner}</text>'
+
+
+def _safe_id(raw):
+  s = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(raw or "").strip())
+  return s if (s and (s[0].isalpha() or s[0] == "_")) else f"x_{s}"
+
+
+def _comp_tag(cid, kind, label, sr):
+  cl = re.sub(r"\s+", " ", str(label or "")).strip()
+  ca = f' id="comp-{esc(_safe_id(cid))}" data-compartment-id="{esc(cid)}" data-kind="{esc(kind)}" data-label="{esc(cl)}"' if cid else ""
+  return ca + (f' data-source-ref="{esc(sr)}"' if sr else "")
+
+
+def rdbu_r(v, vlim=3.5):
+  if v is None or isinstance(v, bool) or type(v).__name__ == "bool_":
+    return "url(#pat-na-hatch)"
+  try:
+    num = float(str(v).strip().replace("\u2212", "-"))
+    lim = abs(float(vlim)) or 1.0
+  except (TypeError, ValueError):
+    return "url(#pat-na-hatch)"
+  if not (math.isfinite(num) and math.isfinite(lim)):
+    return "url(#pat-na-hatch)"
+  pos = (max(-1.0, min(1.0, num / lim)) + 1.0) * 4.0
+  idx = min(7, int(pos))
+  frac = pos - idx
+  r, g, b = (round(a + (b - a) * frac) for a, b in zip(_hex_rgb(_RDBU_STOPS[idx]), _hex_rgb(_RDBU_STOPS[idx + 1])))
+  return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def marker(mid, kind="act", color="#1E293B"):
+  if not isinstance(mid, str) or not re.fullmatch(r"[A-Za-z_][\w.-]*", mid.strip()):
+    raise ValueError(
+      f"marker(mid, ...) requires a valid SVG id string for <defs>, got {mid!r}; "
+      "attach url(#mk-cat) via marker-end on a <path> instead."
+    )
+  mid = mid.strip()
+  c = _hex(color)
+  table = {
+    "inh": (f'<path d="M3,1V11" fill="none" stroke="{c}" stroke-width="2.4"/>', 3, 6, 12),
+    "cat": (f'<circle cx="5" cy="5" r="3.4" fill="#FFFFFF" stroke="{c}" stroke-width="1.8"/>', 5, 10, 10),
+    "bind": (f'<circle cx="5" cy="5" r="3.2" fill="{c}"/>', 5, 10, 10),
+    "rec": (f'<path d="M1,1 8,5 1,9" fill="none" stroke="{c}" stroke-width="1.9"/>', 7.5, 10, 10),
+    "cleave": (f'<path d="M5,1V11M2,9 8,3" fill="none" stroke="{c}" stroke-width="2"/>', 5, 10, 12),
+    "rev-s": (f'<path d="M9,8 1,6H9Z" fill="{c}"/>', 1.5, 10, 10),
+    "rev-e": (f'<path d="M1,2 9,4H1Z" fill="{c}"/>', 8.5, 10, 10),
+  }
+  aliases = {
+    "inhibition": "inh", "tbar": "inh", "catalysis": "cat",
+    "binding": "bind", "recruitment": "rec", "cleavage": "cleave",
+  }
+  key = aliases.get(kind, kind)
+  body, ref_x, mw, mh = table.get(key, (f'<path d="M0,1 9,4 0,7 2,4Z" fill="{c}"/>', 8.5, 10, 8))
+  return (
+    f'<marker id="{esc(mid)}" markerWidth="{mw:g}" markerHeight="{mh:g}" '
+    f'refX="{ref_x:g}" refY="{mh / 2:g}" markerUnits="userSpaceOnUse" orient="auto">{body}</marker>'
+  )
+
+
+def defs_bundle(vlim=None, bilayer_h=20, extra=""):
+  _ = vlim
+  t = max(10.0, float(bilayer_h))
+  rad = round(min(3.4, t * 0.15), 1)
+  pitch = round(max(6.8, rad * 3.0), 1)
+  cx, hy, dx = pitch / 2.0, rad + 0.6, rad * 0.4
+  tails = "".join(
+    f"M{cx + s * dx:.1f},{y0:.1f}Q{cx:.1f},{(y0 + y1) / 2:.1f} {cx + s * dx:.1f},{y1:.1f}"
+    for y0, y1 in ((hy + rad, t / 2 - 0.5), (t - hy - rad, t / 2 + 0.5)) for s in (-1, 1)
+  )
+  heads = "".join(
+    f'<circle cx="{cx:g}" cy="{cy:.1f}" r="{rad:g}" fill="#F59E0B" stroke="#B45309"/>'
+    for cy in (hy, t - hy)
+  )
+  tile = f'<rect width="{pitch:g}" height="{t:g}" fill="#FDF6E3"/><path d="{tails}" fill="none" stroke="#D97706" stroke-width="0.8"/>{heads}'
+
+  def _pat(pid, body, deg=0, pw=pitch, ph=t):
+    return f'<pattern id="pat-{pid}" width="{pw:g}" height="{ph:g}" patternUnits="userSpaceOnUse" patternTransform="rotate({deg:g})">{body}</pattern>'
+
+  specs = (
+    ("act", "act", "#1E293B"), ("conv", "act", "#0F766E"), ("trans", "act", "#0369A1"),
+    ("inh", "inh", "#B91C1C"), ("cat", "cat", "#0F766E"), ("rev-s", "rev-s", "#0F766E"),
+    ("rev-e", "rev-e", "#0F766E"), ("bind", "bind", "#3730A3"), ("rec", "rec", "#6D28D9"),
+    ("cleave", "cleave", "#B45309"),
+  )
+  mks = "".join(marker(f"mk-{n}", k, col) for n, k, col in specs)
+  na = '<rect width="8" height="8" fill="#F1F5F9"/><line y2="8" stroke="#CBD5E1" stroke-width="2.4"/>'
+  stops = "".join(f'<stop offset="{i / 8:g}" stop-color="#{hx}"/>' for i, hx in enumerate(_RDBU_STOPS))
+  return (
+    f'<defs>{mks}{_pat("bilayer-h", tile)}{_pat("bilayer-v", tile, 90)}'
+    f'{_pat("na-hatch", na, 45, 8, 8)}<linearGradient id="grad-rdbu">{stops}</linearGradient>{extra}</defs>'
+  )
+
+
+def header(title, subtitle="", x=24.0, y=32.0, title_fs=19.0, sub_fs=11.5):
+  parts = [_txt(x, y, fmt_chem(title, title_fs), title_fs, "#0F172A", anchor="start", weight=700)]
+  if subtitle:
+    parts.append(_txt(x, y + title_fs * 0.98, fmt_chem(subtitle, sub_fs), sub_fs, "#475569", anchor="start"))
+  return f'<g id="figure-header">{"".join(parts)}</g>'
+
+
+def panel_frame(x, y, w, h, letter="", title="", subtitle="", fill="#FFFFFF", stroke="#CBD5E1", rx=12):
+  parts = [_rect(x, y, w, h, fill, stroke, 1.1, rx)]
+  tx = x + 14.0
+  if letter:
+    parts.append(_rect(x + 12, y + 10, 22, 22, "#0F172A", rx=5) + _txt(x + 23, y + 25.5, esc(letter), 13, "#FFFFFF", weight=700))
+    tx = x + 42.0
+  if title:
+    parts.append(_txt(tx, y + 25, fmt_chem(title, 13.5), 13.5, "#0F172A", anchor="start", weight=700))
+  if subtitle:
+    parts.append(_txt(tx, y + (40 if title else 25), fmt_chem(subtitle, 10.0), 10, "#64748B", anchor="start"))
+  pa = "".join(f' data-panel-{k}="{esc(v)}"' for k, v in (("letter", letter), ("title", title), ("subtitle", subtitle)) if v)
+  return f'<g{pa}>{"".join(parts)}</g>'
+
+
+def comp_box(cid, x, y, w, h, label="", kind="compartment", fill="#F4F7FA", stroke="#CBD5E1",
+             rx=10, sr="", label_pos="tl", fs=11.0, label_color="#334155"):
+  if isinstance(rx, str):
+    if not sr:
+      sr = rx
+    rx = 10
+  lbl = ""
+  if label and str(label).strip():
+    lp = str(label_pos or "tl").lower()
+    if lp == "tc":
+      lx, anc = x + w / 2.0, "middle"
+    elif lp == "tr":
+      lx, anc = x + w - 12.0, "end"
+    else:
+      lx, anc = x + 12.0, "start"
+    lbl = _txt(lx, y + 20.0, fmt_chem(label, fs), fs, label_color, anchor=anc, weight=700)
+  return f'<g{_comp_tag(cid, kind, label, sr)}>{_rect(x, y, w, h, fill, stroke, 1.3, rx)}{lbl}</g>'
+
+
+def bilayer(x, y, length, orient="h", h=20, label="", sr=""):
+  global _MEMB_C
+  _MEMB_C += 1
+  is_h = orient == "h"
+  bw, bh = (length, h) if is_h else (h, length)
+  t = max(10.0, float(h))
+  rad = round(min(3.2, t * 0.145), 1)
+  pitch = round(max(7.6, rad * 3.0), 1)
+  hy, dx = rad + 0.7, rad * 0.38
+  n_lip = max(1, int(float(length) // pitch))
+  x_pad = (float(length) - n_lip * pitch) / 2.0
+  tails, heads = [], []
+  r2 = 2.0 * rad
+  for i in range(n_lip):
+    cx = x_pad + (i + 0.5) * pitch
+    for y0, y1 in ((hy + rad, t / 2.0 - 0.6), (t - hy - rad, t / 2.0 + 0.6)):
+      ym = (y0 + y1) / 2.0
+      tails.append(
+        f"M{cx - dx:.1f},{y0:.1f}Q{cx:.1f},{ym:.1f} {cx - dx:.1f},{y1:.1f}"
+        f"M{cx + dx:.1f},{y0:.1f}Q{cx:.1f},{ym:.1f} {cx + dx:.1f},{y1:.1f}"
+      )
+    for cy in (hy, t - hy):
+      heads.append(f"M{cx - rad:.1f},{cy:.1f}a{rad:g},{rad:g} 0 1,0 {r2:g},0a{rad:g},{rad:g} 0 1,0 -{r2:g},0")
+  tx, rot = (x, "") if is_h else (x + t, " rotate(90)")
+  lip = (
+    f'<g transform="translate({tx:g},{y:g}){rot}">'
+    f'<path d="{"".join(tails)}" fill="none" stroke="#D97706" stroke-width="0.8"/>'
+    f'<path d="{"".join(heads)}" fill="#F59E0B" stroke="#B45309" stroke-width="0.9"/></g>'
+  )
+  lbl = ""
+  if label:
+    lx, ly = x + (length if is_h else t) / 2.0, y - (5.0 if is_h else 7.0)
+    hw = max(48.0, _text_w(label, 9.8) + 12.0)
+    lbl = (
+      _rect(lx - hw / 2, ly - 11, hw, 14, "#FFFFFF", rx=3, fop=0.92, halo=True)
+      + _txt(lx, ly, esc(label), 9.8, "#92400E", weight=600)
+    )
+  sa = f' data-source-ref="{esc(sr)}"' if sr else ""
+  return (
+    f'<g id="membrane-{_MEMB_C}" data-membrane="1" data-membrane-orient="{"h" if is_h else "v"}"{sa}>'
+    f'{_rect(x, y, bw, bh, "#FDF6E3", "#D97706", 0.9)}{lip}{lbl}</g>'
+  )
+
+
+def mito(x, y, w, h, cid="", label="Mitochondrion", sr="", fill="#FAF2F2", stroke="#B97B7B", label_pos="tc"):
+  rx = min(w, h) * 0.32
+  ix, iy, iw, ih, irx = x + 9, y + 9, max(16.0, w - 18), max(16.0, h - 18), max(6.0, rx - 8)
+  sx, sw = ix + irx * 0.65, max(20.0, iw - irx * 1.3)
+  count = max(2, min(5, int(sw / 46)))
+  step = sw / (count + 1)
+  depth = min(ih * 0.16, 32.0)
+  loops = []
+  for i in range(1, count + 1):
+    cx = sx + i * step
+    y0, y1 = (iy, iy + depth) if i % 2 else (iy + ih, iy + ih - depth)
+    loops.append(
+      f'<path d="M{cx - 7.5:.1f},{y0:.1f}C{cx - 7.5:.1f},{y1:.1f} {cx + 7.5:.1f},{y1:.1f} {cx + 7.5:.1f},{y0:.1f}" '
+      f'fill="{esc(fill)}" stroke="{esc(stroke)}" stroke-width="1.2" opacity="0.72"/>'
+    )
+  lbl = ""
+  if label and str(label).strip():
+    hw = max(48.0, _text_w(label, 11.0) + 10.0)
+    lp = str(label_pos or "tc").lower()
+    lx = (x + rx * 0.7 + hw / 2) if lp == "tl" else ((x + w - rx * 0.7 - hw / 2) if lp == "tr" else (x + w / 2))
+    lbl = (
+      _rect(lx - hw / 2, y - 16.5, hw, 14.0, "#FFFFFF", rx=3, fop=0.92, halo=True)
+      + _txt(lx, y - 6, esc(label), 11, "#7F1D1D", weight=700)
+    )
+  mid = _safe_id(cid or "mito")
+  rr = min(irx, iw / 2.0, ih / 2.0)
+  imm = (
+    f'<path id="{esc(mid)}-inner-membrane" d="M{ix + rr:.1f},{iy:.1f}H{ix + iw - rr:.1f}'
+    f'A{rr:.1f},{rr:.1f} 0 0 1 {ix + iw:.1f},{iy + rr:.1f}V{iy + ih - rr:.1f}'
+    f'A{rr:.1f},{rr:.1f} 0 0 1 {ix + iw - rr:.1f},{iy + ih:.1f}H{ix + rr:.1f}'
+    f'A{rr:.1f},{rr:.1f} 0 0 1 {ix:.1f},{iy + ih - rr:.1f}V{iy + rr:.1f}'
+    f'A{rr:.1f},{rr:.1f} 0 0 1 {ix + rr:.1f},{iy:.1f}Z" '
+    f'fill="#FDF8F8" stroke="{esc(stroke)}" stroke-width="1.2" opacity="0.9"/>'
+  )
+  return (
+    f'<g{_comp_tag(cid, "mitochondrion", label, sr)}>'
+    f'{_rect(x, y, w, h, fill, stroke, 2, rx)}'
+    f'{imm}{"".join(loops)}{lbl}</g>'
+  )
+
+
+def nucleus(x, y, w, h, cid="", label="Nucleus", sr="", fill="#F1F3FA", stroke="#6366F1", label_pos="tl"):
+  rx = min(w, h) * 0.22
+  lbl = ""
+  if label:
+    avail = max(24.0, w - 24.0)
+    tw = _text_w(label, 11.0)
+    inset = max(16.0, min(rx * 0.72, w * 0.24))
+    lp = str(label_pos or "tl").lower()
+    if lp == "tc" or tw > w - inset - 16.0:
+      nfs = 11.0 if tw <= avail else max(8.2, round(11.0 * avail / max(1.0, tw), 1))
+      lbl = _txt(x + w / 2.0, y + 22, esc(label), nfs, "#312E81", anchor="middle", weight=700)
+    elif lp == "tr":
+      lbl = _txt(x + w - inset, y + 23, esc(label), 11, "#312E81", anchor="end", weight=700)
+    else:
+      lbl = _txt(x + inset, y + 23, esc(label), 11, "#312E81", anchor="start", weight=700)
+  return (
+    f'<g{_comp_tag(cid, "nucleus", label, sr)}>'
+    f'{_rect(x, y, w, h, fill, stroke, 1.8, rx, dash="14 4")}'
+    f'{_rect(x + 6, y + 6, max(8.0, w - 12), max(8.0, h - 12), "#F6F7FC", stroke, 1.1, max(4.0, rx - 5), dash="14 4", op=0.8)}'
+    f"{lbl}</g>"
+  )
+
+
+def golgi(x, y, w, h, cid="", label="Golgi", sr="", fill="#FEFCE8", stroke="#CA8A04"):
+  cx, arch = x + w / 2.0, min(h * 0.14, 12.0)
+  sac_h = max(4.0, (h - arch - 8.0) / 6.2)
+  step = (h - arch - sac_h - 4.0) / 3.0 if h > sac_h + arch + 4.0 else sac_h * 1.1
+  fc, sc, sacs = esc(fill), esc(stroke), []
+  for i, frac in enumerate((0.78, 0.92, 0.94, 0.80)):
+    hw = max(8.0, w * frac / 2.0 - 4.0)
+    yc = y + arch + sac_h / 2.0 + 2.0 + i * step
+    dip, rim = arch * (0.95 - 0.12 * i), sac_h * 0.62
+    ty, by, xl, xr = yc - sac_h * 0.42, yc + sac_h * 0.42, cx - hw, cx + hw
+    sacs.append(
+      f'<path d="M{xl:.1f},{ty:.1f}Q{cx:.1f},{ty - dip:.1f} {xr:.1f},{ty:.1f}'
+      f'C{xr + rim:.1f},{ty - 1.2:.1f} {xr + rim:.1f},{by + 1.2:.1f} {xr:.1f},{by:.1f}'
+      f'Q{cx:.1f},{by - dip:.1f} {xl:.1f},{by:.1f}'
+      f'C{xl - rim:.1f},{by + 1.2:.1f} {xl - rim:.1f},{ty - 1.2:.1f} {xl:.1f},{ty:.1f}Z" '
+      f'fill="{fc}" stroke="{sc}" stroke-width="1.35"/>'
+    )
+  vr = max(2.2, min(4.2, sac_h * 0.42))
+  ves = (
+    f'<circle cx="{x + vr + 1.5:.1f}" cy="{y + h * 0.72:.1f}" r="{vr:.1f}" fill="{fc}" stroke="{sc}" stroke-width="1.1"/>'
+    f'<circle cx="{x + w - vr - 1.5:.1f}" cy="{y + h * 0.30:.1f}" r="{vr:.1f}" fill="{fc}" stroke="{sc}" stroke-width="1.1"/>'
+  )
+  lbl = _txt(cx, y - 6, esc(label), 11, "#854D0E", weight=700) if label else ""
+  return f'<g{_comp_tag(cid, "golgi", label, sr)}>{"".join(sacs)}{ves}{lbl}</g>'
+
+
+def er_mesh(x, y, w, h, cid="", label="ER", sr="", fill="#F0FDF4", stroke="#15803D"):
+  folds = max(3, min(5, int(h // 22) + 1))
+  step = max(8.0, (h - 14.0) / max(1, folds - 1))
+  tube = max(4.0, min(11.0, step * 0.44))
+  turn = min(step * 0.5, max(4.0, w * 0.12))
+  xl, xr = x + tube / 2 + turn + 3, x + w - tube / 2 - turn - 3
+  if xr <= xl:
+    xl, xr = x + w * 0.3, x + w * 0.7
+  y0, segs = y + 7.0, [f"M{xl:.1f},{y + 7.0:.1f}"]
+  for i in range(folds):
+    yi, right = y0 + i * step, i % 2 == 0
+    xe = xr if right else xl
+    segs.append(f"L{xe:.1f},{yi:.1f}")
+    if i < folds - 1:
+      yn, bx = y0 + (i + 1) * step, xe + (turn if right else -turn)
+      segs.append(f"C{bx:.1f},{yi:.1f} {bx:.1f},{yn:.1f} {xe:.1f},{yn:.1f}")
+  pd = "".join(segs)
+  lbl = _txt(x + w / 2, y - 6, esc(label), 11, "#14532D", weight=700) if label else ""
+  return (
+    f'<g{_comp_tag(cid, "er", label, sr)}>'
+    f'{_rect(x, y, w, h, fill, rx=min(14.0, min(w, h) * 0.2), fop=0.45)}'
+    f'<path d="{pd}" fill="none" stroke="{esc(stroke)}" stroke-width="{tube + 2.6:.1f}" stroke-linecap="round" stroke-linejoin="round" opacity="0.88"/>'
+    f'<path d="{pd}" fill="none" stroke="{esc(fill)}" stroke-width="{tube:.1f}" stroke-linecap="round" stroke-linejoin="round"/>'
+    f"{lbl}</g>"
+  )
+
+
+def receptor(x, y, kind="dimer", orient="v", fill="#E8E2F8", stroke="#4C1D95", w=34, h=52,
+             label="", label_side="", eid="", sr=""):
+  hw, hh, fc, sc = w / 2.0, h / 2.0, esc(fill), esc(stroke)
+  if kind == "y":
+    sh = (
+      f'<path d="M0,{hh:.1f}V{hh * 0.05:.1f}M0,{hh * 0.08:.1f}L{-hw * 0.85:.1f},{-hh * 0.85:.1f}'
+      f'M0,{hh * 0.08:.1f}L{hw * 0.85:.1f},{-hh * 0.85:.1f}M{-hw * 0.42:.1f},{-hh * 0.22:.1f}L{-hw * 0.92:.1f},{-hh * 0.52:.1f}'
+      f'M{hw * 0.42:.1f},{-hh * 0.22:.1f}L{hw * 0.92:.1f},{-hh * 0.52:.1f}" fill="none" stroke="{sc}" stroke-width="3.2" stroke-linecap="round"/>'
+    )
+  elif kind == "gpcr":
+    dx, ty, by = w / 6.0, -hh * 0.56, hh * 0.56
+    loops = "".join(
+      f"M{-hw + i * dx:.1f},{ty if i % 2 else by:.1f}Q{-hw + (i + 0.5) * dx:.1f},{(ty - hh * 0.24) if i % 2 else (by + hh * 0.24):.1f} {-hw + (i + 1) * dx:.1f},{ty if i % 2 else by:.1f}"
+      for i in range(1, 5)
+    )
+    tms = "".join(_rect(-hw + i * dx - 2.5, ty, 5, by - ty, fill, stroke, 1.2, 2.5) for i in range(1, 6))
+    sh = f'<path d="{loops}" fill="none" stroke="{sc}" stroke-width="1.2"/>{tms}'
   else:
-   dz = round(_tgt() - cur_dy, 1)
-   cur_dy = round(cur_dy + dz, 1)
-   out.append(f'<tspan dy="{dz:g}">{tok}</tspan>' if dz else tok)
- out.extend("</tspan>" for _ in stack)
- return "".join(out)
+    sh = "".join(
+      f'<path d="M{s * hw * 0.82:.1f},{-hh * 0.92:.1f}Q{s * hw * 0.78:.1f},{-hh * 0.32:.1f} {s * hw * 0.38:.1f},{-hh * 0.18:.1f}'
+      f'V{hh * 0.48:.1f}Q{s * hw * 0.72:.1f},{hh * 0.96:.1f} {s * hw * 0.34:.1f},{hh * 0.98:.1f}'
+      f'Q{s * hw * 0.12:.1f},{hh * 0.98:.1f} {s * hw * 0.14:.1f},{hh * 0.48:.1f}'
+      f'V{-hh * 0.22:.1f}Q{s * hw * 0.42:.1f},{-hh * 0.42:.1f} {s * hw * 0.54:.1f},{-hh * 0.92:.1f}Z" fill="{fc}" stroke="{sc}" stroke-width="1.35"/>'
+      for s in (-1, 1)
+    )
+  rot = " rotate(-90)" if orient == "h" else ""
+  icon = f'<g transform="translate({x:g},{y:g}){rot}">{sh}</g>'
+  lbl_svg = ""
+  if label:
+    ex_x = (hh if orient == "h" else hw) + 7.0
+    ex_y = (hw if orient == "h" else hh) + 10.0
+    side = (label_side or ("right" if orient == "h" else "top")).lower()
+    clean_l = re.sub(r"<[^>]+>", "", str(label)).strip()
+    lw = max(24.0, _text_w(clean_l, 10.2) + 8.0)
+    if side == "left":
+      lx, ly, anc, hx = x - ex_x, y + 3.5, "end", x - ex_x - lw + 3.0
+    elif side == "right":
+      lx, ly, anc, hx = x + ex_x, y + 3.5, "start", x + ex_x - 3.0
+    elif side == "bottom":
+      lx, ly, anc, hx = x, y + ex_y + 3.0, "middle", x - lw / 2.0
+    else:
+      lx, ly, anc, hx = x, y - ex_y, "middle", x - lw / 2.0
+    lbl_svg = (
+      f'<g data-halo="1">{_rect(hx, ly - 10.5, lw, 13.8, "#FFFFFF", rx=3, fop=0.92, halo=True)}'
+      f'{_txt(lx, ly, fmt_chem(label, 10.2), 10.2, "#0F172A", anchor=anc, weight=600)}</g>'
+    )
+  if eid:
+    cl = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", str(label or eid))).strip()
+    sa = f' data-source-ref="{esc(sr)}"' if sr else ""
+    ori_tag = "h" if orient == "h" else "v"
+    return f'<g id="node-{esc(_safe_id(eid))}" data-entity-id="{esc(eid)}" data-kind="receptor" data-orient="{ori_tag}" data-label="{esc(cl)}"{sa}>{icon}{lbl_svg}</g>'
+  return f"<g>{icon}{lbl_svg}</g>" if lbl_svg else icon
+
+
+def promoter_tss(x, y, label="", direction=1, height=18, width=22, color="#1E293B"):
+  sign = 1 if direction >= 0 else -1
+  c, ty, tip = _hex(color), y - height, x + sign * width
+  base = tip - sign * 5.5
+  lbl = _txt(x + sign * width * 0.5, ty - 5, fmt_chem(label, 9.5), 9.5, c, weight=600) if label else ""
+  return (
+    f'<g><path d="M{x:g},{y:g}V{ty:g}H{base:.1f}" fill="none" stroke="{c}" stroke-width="1.7" stroke-linejoin="round"/>'
+    f'<path d="M{tip:.1f},{ty:g}L{base:.1f},{ty - 3.6:.1f}L{base:.1f},{ty + 3.6:.1f}Z" fill="{c}"/>{lbl}</g>'
+  )
+
+
+def dna_locus(x, y, w, tss_x=None, direction=1, label="", color="#6366F1"):
+  c = _hex(color)
+  rungs = "".join(
+    f"M{rx:.1f},{y:.1f}V{y + 6.0:.1f}"
+    for rx in (x + i * 10.0 for i in range(1, max(2, int(w // 10))))
+    if rx < x + w - 2.0
+  )
+  tss = promoter_tss(tss_x, y, label=label, direction=direction, color=c) if tss_x is not None else (
+    _txt(x + w / 2.0, y - 6.0, fmt_chem(label, 9.5), 9.5, c, weight=600) if label else ""
+  )
+  return (
+    f'<g data-dna-locus="1">'
+    f'<path d="M{x:.1f},{y:.1f}H{x + w:.1f}M{x:.1f},{y + 6.0:.1f}H{x + w:.1f}" fill="none" stroke="{c}" stroke-width="1.7" stroke-linecap="round"/>'
+    f'<path d="{rungs}" fill="none" stroke="{c}" stroke-width="0.9" opacity="0.55"/>'
+    f"{tss}</g>"
+  )
+
+
+def edge_label(x, y, txt, fs=9.8, color="#334155", bg="#FFFFFF", italic=False):
+  ew, eh = max(18.0, _text_w(txt, fs) + 8.0), fs + 5.0
+  return (
+    f'<g data-halo="1">{_rect(x - ew / 2, y - eh / 2, ew, eh, bg, rx=3, fop=0.93, halo=True)}'
+    f'{_txt(x, y + fs * 0.34, fmt_chem(txt, fs), fs, color, italic=italic)}</g>'
+  )
+
+
+def _fmt_chem_seg(seg, fs, offset=0.0):
+  wb, we = r"(?<!\w)", r"(?![\w+-])"
+  text = seg.replace("+/-", "\u00b1").replace(" -> ", " \u2192 ")
+  rules = (
+    (r"(?<![A-Za-z_])u(M|g|L|mol)\b", "\u00b5\\1"),
+    (wb + r"(O)(2)\^?(\d?[+-])" + we, r"\1_{\2}^{\3}"),
+    (wb + r"(NH|NO|SO|PO|HCO)([234])\^?(\d?[+-])" + we, r"\1_{\2}^{\3}"),
+    (r"\^([+\-\u2212]?\d+[+-]?|[+-]+|[A-Za-z\d]+)", r"^{\1}"),
+    (wb + r"(?:H2O2?|CO2|O2|N2|H2S?|NH3|CoQ10(?:H2)?|FADH2|IP3|PIP[23]|[IELG]C50|[EL]D50)" + we,
+     lambda m: re.sub(r"\d+", r"_{\g<0>}", m.group(0))),
+    (wb + r"([A-Z][a-z]|S)([23][+-])" + we, r"\1^{\2}"),
+    (wb + r"([A-Z][A-Za-z\d]{0,9})(-/-|\+/+)(?=$|[\s,;)\]}])", r"\1^{\2}"),
+    (wb + r"([A-Z][A-Za-z\d]{0,9})([+-]{1,2})(?=$|[\s/,;:)\]}])", r"\1^{\2}"),
+    (wb + r"P_([a-z][A-Za-z\d]{1,7})\b",
+     lambda m: m.group(0) if m.group(1) in _PROMOTER_SKIP else f"P_{{{m.group(1)}}}"),
+  )
+  for pat, repl in rules:
+    text = re.sub(pat, repl, text)
+  sf, out = max(9.0, round(fs * 0.78, 1)), []
+  for tok in re.split(r"([_^]\{[^}]+\})", text):
+    if not tok:
+      continue
+    is_sc = tok[:2] in ("^{", "_{")
+    dz = round(((-fs * 0.26 if tok[0] == "^" else fs * 0.19) if is_sc else 0.0) - offset, 1)
+    offset = round(offset + dz, 1)
+    attrs = (f' font-size="{sf:g}"' if is_sc else "") + (f' dy="{dz:g}"' if dz else "")
+    inner = tok[2:-1] if is_sc else tok
+    if is_sc and tok[0] == "^" and re.match(r"^-\d+$", inner):
+      inner = inner.replace("-", "\u2212")
+    out.append(f"<tspan{attrs}>{esc(inner)}</tspan>" if attrs else esc(inner))
+  return "".join(out), offset
+
+
+def fmt_chem(s, fs=11.0):
+  text = re.sub(r"(?<![\w*])\*([A-Za-z][A-Za-z0-9-]{1,18})\*(?![\w*])", r"<i>\1</i>", str(s or ""))
+  if not re.search(r"<i(?:\s[^>]*)?>", text, re.I):
+    return _fmt_chem_seg(text, fs)[0]
+  out, offset = [], 0.0
+  for part in re.split(r"(<i(?:\s[^>]*)?>.*?</i>)", text, flags=re.I | re.S):
+    if not part:
+      continue
+    m = re.match(r"^<i(?:\s[^>]*)?>(.*)</i>$", part, flags=re.I | re.S)
+    chunk, offset = _fmt_chem_seg(m.group(1) if m else part, fs, offset)
+    out.append(f'<tspan font-style="italic">{chunk}</tspan>' if m else chunk)
+  return "".join(out)
+
+
+def _convert_text_html(inner):
+  if not re.search(r"</?(?:i|em|b|strong|sub|sup)(?=\s|>)", inner, re.I):
+    return inner
+  tok_re = re.compile(r"(</?(?:i|em|b|strong|sub|sup)(?:\s[^>]*)?>|<tspan(?:\s[^>]*)?>|</tspan>)", re.I)
+  alias = {"em": "i", "strong": "b"}
+  style = {"i": 'font-style="italic"', "b": 'font-weight="700"', "sub": 'font-size="9"', "sup": 'font-size="9"'}
+  stack, cur_dy, out = [], 0.0, []
+
+  def _tgt():
+    for tag in reversed(stack):
+      if tag in ("sub", "sup"):
+        return 2.2 if tag == "sub" else -3.2
+    return 0.0
+
+  for tok in tok_re.split(inner):
+    if not tok:
+      continue
+    om = re.match(r"^<(i|em|b|strong|sub|sup)(?:\s[^>]*)?>$", tok, re.I)
+    if om:
+      norm = alias.get(om.group(1).lower(), om.group(1).lower())
+      stack.append(norm)
+      dz = round(_tgt() - cur_dy, 1)
+      cur_dy = round(cur_dy + dz, 1)
+      out.append(f'<tspan {style[norm]}{f" dy={chr(34)}{dz:g}{chr(34)}" if dz else ""}>')
+    elif (cm := re.match(r"^</(i|em|b|strong|sub|sup)\s*>$", tok, re.I)):
+      norm = alias.get(cm.group(1).lower(), cm.group(1).lower())
+      if norm in stack:
+        while stack:
+          out.append("</tspan>")
+          if stack.pop() == norm:
+            break
+    elif tok.lower().startswith("<tspan"):
+      dm = re.search(r'\bdy="([^"]+)"', tok)
+      if dm:
+        try:
+          cur_dy = round(cur_dy + float(dm.group(1)), 1)
+        except ValueError:
+          pass
+        out.append(tok)
+      else:
+        dz = round(_tgt() - cur_dy, 1)
+        cur_dy = round(cur_dy + dz, 1)
+        out.append(tok[:-1] + f' dy="{dz:g}">' if dz else tok)
+    elif tok.lower() == "</tspan>":
+      out.append(tok)
+    else:
+      dz = round(_tgt() - cur_dy, 1)
+      cur_dy = round(cur_dy + dz, 1)
+      out.append(f'<tspan dy="{dz:g}">{tok}</tspan>' if dz else tok)
+
+  out.extend("</tspan>" for _ in stack)
+  return "".join(out)
+
+
 _VALID_TEXT_TAG_RE = re.compile(r"(</?(?:tspan|text|i|em|b|strong|sub|sup|a)(?:\s[^<>]*)?/?>)", re.I)
 _BARE_AMP_RE = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);)")
+
+
 def _escape_raw_text_xml(inner):
- if "<" not in inner and ">" not in inner and "&" not in inner:
-  return inner
- parts = _VALID_TEXT_TAG_RE.split(inner)
- for i in range(0, len(parts), 2):
-  seg = parts[i]
-  if seg:
-   seg = _BARE_AMP_RE.sub("&amp;", seg)
-   parts[i] = seg.replace("<", "&lt;").replace(">", "&gt;")
- return "".join(parts)
+  if "<" not in inner and ">" not in inner and "&" not in inner:
+    return inner
+  parts = _VALID_TEXT_TAG_RE.split(inner)
+  for i in range(0, len(parts), 2):
+    seg = parts[i]
+    if seg:
+      seg = _BARE_AMP_RE.sub("&amp;", seg)
+      parts[i] = seg.replace("<", "&lt;").replace(">", "&gt;")
+  return "".join(parts)
+
+
 def _fix_ht(body):
- return re.sub(r"(<text\b[^>]*?)(?<!/)>(.*?)(</text>)",
-   lambda m: f"{m.group(1)}>{_convert_text_html(_escape_raw_text_xml(m.group(2)))}{m.group(3)}",
-   body, flags=re.I | re.S)
+  return re.sub(
+    r"(<text\b[^>]*?)(?<!/)>(.*?)(</text>)",
+    lambda m: f"{m.group(1)}>{_convert_text_html(_escape_raw_text_xml(m.group(2)))}{m.group(3)}",
+    body, flags=re.I | re.S,
+  )
+
+
 def ring_pts(x, y, rx, ry, n, start_deg=-90.0):
- if n <= 0:
-  return []
- step = 360.0 / n
- return [(round(x + rx * math.cos(math.radians(start_deg + i * step)), 2),
-   round(y + ry * math.sin(math.radians(start_deg + i * step)), 2),
-   round(start_deg + i * step, 2)) for i in range(n)]
-def _clip(cx, cy, w, h, ux, uy, pad, shape):
- hx, hy = max(0.0, w / 2.0 + pad), max(0.0, h / 2.0 + pad)
- if hx == 0.0 and hy == 0.0:
-  return cx, cy
- if shape in ("ellipse", "circle", "oval"):
-  denom = math.hypot(ux / hx if hx > 1e-12 else 0.0, uy / hy if hy > 1e-12 else 0.0)
-  dist = 1.0 / denom if denom > 1e-12 else 0.0
- else:
-  dist = min(hx / abs(ux) if abs(ux) > 1e-12 else float("inf"),
-    hy / abs(uy) if abs(uy) > 1e-12 else float("inf"))
- return cx + dist * ux, cy + dist * uy
-def dock_edge(x0, y0, w0, h0, x1, y1, w1, h1, pad=3.0, curve=0.0, shape0="rect", shape1="rect"):
- dist = math.hypot(x1 - x0, y1 - y0)
- if dist < 1e-9:
-  return EdgeGeom(round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2),
-    round(x0, 2), round(y0, 2), f"M{x0:.1f},{y0:.1f}L{x1:.1f},{y1:.1f}")
- ux, uy = (x1 - x0) / dist, (y1 - y0) / dist
- if abs(curve) < 1e-9:
-  sx, sy = _clip(x0, y0, w0, h0, ux, uy, pad, shape0)
-  ex, ey = _clip(x1, y1, w1, h1, -ux, -uy, pad, shape1)
-  mx, my, path = (sx + ex) / 2.0, (sy + ey) / 2.0, f"M{sx:.1f},{sy:.1f}L{ex:.1f},{ey:.1f}"
- elif abs(curve) >= 24.0:
-  cx, cy = (x0 + x1) / 2.0 - uy * curve, (y0 + y1) / 2.0 + ux * curve
-  d0 = math.hypot(cx - x0, cy - y0) or 1.0
-  d1 = math.hypot(cx - x1, cy - y1) or 1.0
-  sx, sy = _clip(x0, y0, w0, h0, (cx - x0) / d0, (cy - y0) / d0, pad, shape0)
-  ex, ey = _clip(x1, y1, w1, h1, (cx - x1) / d1, (cy - y1) / d1, pad, shape1)
-  mx, my = (sx + 2.0 * cx + ex) / 4.0, (sy + 2.0 * cy + ey) / 4.0
-  path = f"M{sx:.1f},{sy:.1f}Q{cx:.1f},{cy:.1f} {ex:.1f},{ey:.1f}"
- else:
-  sx, sy = _clip(x0, y0, w0, h0, ux, uy, pad, shape0)
-  ex, ey = _clip(x1, y1, w1, h1, -ux, -uy, pad, shape1)
-  cx, cy = (sx + ex) / 2.0 - uy * curve, (sy + ey) / 2.0 + ux * curve
-  mx, my = (sx + 2.0 * cx + ex) / 4.0, (sy + 2.0 * cy + ey) / 4.0
-  path = f"M{sx:.1f},{sy:.1f}Q{cx:.1f},{cy:.1f} {ex:.1f},{ey:.1f}"
- return EdgeGeom(round(sx, 2), round(sy, 2), round(ex, 2), round(ey, 2), round(mx, 2), round(my, 2), path)
-def _fmt_fc_sub(label, sub, log2fc, show_fc):
- if not show_fc or log2fc is None or isinstance(log2fc, bool):
-  return sub
- try:
-  fv = float(str(log2fc).strip().replace("\u2212", "-"))
- except (TypeError, ValueError):
-  return sub
- if not math.isfinite(fv):
-  return sub
- hay = f"{label} {sub}".replace("\u2212", "-")
- if f"{abs(fv):.2f}" in hay or (f"{abs(fv):.1f}" in hay and re.search(r"[+-]\s*\d", hay)):
-  return sub
- tag = f"+{fv:.2f}" if fv > 0 else (f"\u2212{abs(fv):.2f}" if fv < 0 else "0.00")
- return f"{sub} \u00b7 {tag}" if sub else f"log2FC {tag}"
-def _node_box_dims(w, label, sub_disp, fs, auto_fit):
- sfs = max(9.0, round(fs * 0.78, 1))
- if not auto_fit:
-  return float(w), sfs
- cl = re.sub(r"<[^>]+>", "", str(label or "")).strip()
- cs = re.sub(r"<[^>]+>", "", str(sub_disp or "")).strip()
- lw = _text_w(cl, fs) + 16.0
- sw = (_text_w(cs, sfs) + 14.0) if cs else 0.0
- cap = float(w) + 36.0
- if sw > max(float(w), lw) and sw > cap and cs:
-  sfs = max(7.8, round(sfs * cap / max(1.0, sw), 1))
-  sw = _text_w(cs, sfs) + 14.0
- need = max(lw, sw)
- return (round(min(float(w) + 72.0, need), 1) if need > float(w) else float(w)), sfs
-def node_box(
- eid, x, y, w, h, label, sub="", kind="protein", fill=None, stroke="#334155", rx=8,
- log2fc=None, vlim=3.5, padj=None, is_na=False, lof=False, ptm="", conflict="",
- sr="", italic_label=False, fs=12.0, auto_fit=True, show_fc=True,
-):
- na = bool(is_na)
- mapped = rdbu_r(log2fc, vlim) if (not na and log2fc is not None) else None
- if na or (mapped is not None and mapped.startswith("url(")):
-  box_fill, fg, na, halo = "url(#pat-na-hatch)", "#0F172A", True, True
- elif mapped is not None:
-  box_fill, fg, halo = mapped, text_on(mapped), False
- else:
-  box_fill, halo = fill or "#F8FAFC", False
-  fg = text_on(box_fill)
- sub_disp = _fmt_fc_sub(label, sub, log2fc, show_fc and not na)
- w, sfs = _node_box_dims(w, label, sub_disp, fs, auto_fit)
- bx, by = x - w / 2.0, y - h / 2.0
- clean_label = re.sub(r"(?<![\w*])\*([A-Za-z][A-Za-z0-9-]{1,18})\*(?![\w*])", r"\1", str(label or ""))
- clean_label = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", clean_label)).strip() or str(eid)
- pairs = [("entity-id", eid), ("kind", kind), ("label", clean_label)]
- if log2fc is not None and not na:
-  pairs.append(("log2fc", f"{float(str(log2fc).strip().replace(chr(0x2212), '-')):g}"))
- for k, v in (("padj", padj), ("is-na", "true" if na else None), ("lof", "true" if lof else None),
-   ("ptm", ptm or None), ("conflict", conflict or None), ("source-ref", sr or None)):
-  if v is not None:
-   pairs.append((k, v))
- attr_str = " ".join(f'data-{k}="{esc(v)}"' for k, v in pairs)
- halo_svg = ""
- if halo:
-  tw = max(_text_w(clean_label, fs), _text_w(re.sub(r"<[^>]+>", "", sub_disp), sfs) if sub_disp else 0.0)
-  hw = min(max(12.0, w - 6.0), max(22.0, tw + 10.0))
-  hh = min(max(12.0, h - 6.0), (fs + sfs + 7.0) if sub_disp else (fs + 5.0))
-  halo_svg = _rect(x - hw / 2, y - hh / 2, hw, hh, "#FFFFFF", rx=3, fop=0.93, halo=True)
- if sub_disp:
-  sfg = "#E2E8F0" if fg == "#FFFFFF" else "#475569"
-  sfg = sfg if (halo or contrast_ratio(sfg, box_fill) >= 4.0) else fg
-  y_lbl = y - sfs * 0.28
-  sub_svg = _txt(x, y + fs * 0.78, fmt_chem(sub_disp, sfs), sfs, sfg)
- else:
-  y_lbl, sub_svg = y + fs * 0.35, ""
- badges = []
- if ptm:
-  pw = max(16.0, _text_w(ptm, 9.0) + 6.0)
-  px, py = bx + w - pw / 2.0 - 2.0, by - 6.0
-  badges.append(_rect(px, py, pw, 14, "#FEF3C7", "#B45309", 1.0, 7) + _txt(px + pw / 2, py + 10.2, esc(ptm), 9, "#78350F", weight=700))
- if lof:
-  badges.append(f'<circle cx="{bx + 2:.1f}" cy="{by + 1:.1f}" r="7.5" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.2"/>'
-      + _txt(bx + 2, by + 4.4, "\u00d7", 10, "#991B1B", weight=700))
- if conflict:
-  badges.append(f'<circle cx="{bx + w - 2:.1f}" cy="{by + h - 1:.1f}" r="7.5" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.1"/>'
-      + _txt(bx + w - 2, by + h + 2.2, "\u26a0", 9.5, "#854D0E", weight=700))
- eff_it = bool(italic_label) and str(kind or "").lower() not in ("metabolite", "process", "cell")
- return (
-  f'<g id="node-{esc(_safe_id(eid))}" {attr_str}>{_rect(bx, by, w, h, box_fill, stroke, 1.4, rx)}{halo_svg}'
-  f'{_txt(x, y_lbl, fmt_chem(label, fs), fs, fg, weight=700, italic=eff_it)}{sub_svg}{"".join(badges)}</g>'
- )
-def legend_badge(kind, x, y, label="", text=""):
- k = str(kind or "").lower()
- if k == "lof":
-  g = (f'<circle cx="{x + 9:.1f}" cy="{y:.1f}" r="7.5" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.2"/>'
-   + _txt(x + 9, y + 3.4, "\u00d7", 10, "#991B1B", weight=700))
-  lg, tx = "lof", x + 24.0
- elif k == "ptm":
-  pt = text or "P"
-  pw = max(18.0, _text_w(pt, 9.0) + 6.0)
-  g = _rect(x, y - 7.0, pw, 14.0, "#FEF3C7", "#B45309", 1.0, 7.0) + _txt(x + pw / 2.0, y + 3.2, esc(pt), 9, "#78350F", weight=700)
-  lg, tx = "ptm", x + pw + 7.0
- elif k == "conflict":
-  g = (f'<circle cx="{x + 9:.1f}" cy="{y:.1f}" r="7.5" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.1"/>'
-   + _txt(x + 9, y + 3.2, "\u26a0", 9.5, "#854D0E", weight=700))
-  lg, tx = "conflict", x + 24.0
- else:
-  g = _rect(x, y - 7.0, 26.0, 14.0, "url(#pat-na-hatch)", "#64748B", 0.9, 3.0)
-  lg, tx = "is_na", x + 33.0
- lt = _txt(tx, y + 3.5, fmt_chem(label, 9.8), 9.8, "#334155", anchor="start") if label else ""
- return f'<g data-legend-group="{lg}">{g}{lt}</g>'
-def colorbar(x, y, w, h, vlim=3.5, label="log2FC"):
- vl, yb = abs(float(vlim)) or 1.0, y + h
- neg_lbl = f"\u2212{vl:g}"
- ttl = _txt(x + w / 2, y - 5, fmt_chem(label, 9.5), 9.5, "#1E293B", weight=600) if label else ""
- return (
-  f'<g data-legend-group="quant">{ttl}{_rect(x, y, w, h, "url(#grad-rdbu)", "#64748B", 0.8, 2)}'
-  f'<path d="M{x:g},{yb:g}v3M{x + w / 2:.1f},{yb:g}v3M{x + w:g},{yb:g}v3" stroke="#475569" stroke-width="0.9"/>'
-  f'{_txt(x, yb + 12, neg_lbl, 9, "#334155", "start")}'
-  f'{_txt(x + w / 2, yb + 12, "0", 9, "#334155")}'
-  f'{_txt(x + w, yb + 12, f"+{vl:g}", 9, "#334155", "end")}</g>'
- )
-def panel_frame(x, y, w, h, letter="", title="", subtitle="", fill="#FFFFFF", stroke="#CBD5E1", rx=12):
- parts = [_rect(x, y, w, h, fill, stroke, 1.1, rx)]
- tx = x + 14.0
- if letter:
-  parts.append(_rect(x + 12, y + 10, 22, 22, "#0F172A", rx=5) + _txt(x + 23, y + 25.5, esc(letter), 13, "#FFFFFF", weight=700))
-  tx = x + 42.0
- if title:
-  parts.append(_txt(tx, y + 25, fmt_chem(title, 13.5), 13.5, "#0F172A", anchor=None, weight=700))
- if subtitle:
-  parts.append(_txt(tx, y + (40 if title else 25), fmt_chem(subtitle, 10.0), 10, "#64748B", anchor=None))
- pa = "".join(f' data-panel-{k}="{esc(v)}"' for k, v in (("letter", letter), ("title", title), ("subtitle", subtitle)) if v)
- return f'<g{pa}>{"".join(parts)}</g>'
-def embed_mpl(fig, x, y, w, h, prefix=None, lang=None):
- global _MC
- _MC += 1
- os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "mpl"))
- import matplotlib as mpl
- has_cjk = False
- for tobj in fig.findobj(mpl.text.Text):
-  txt = tobj.get_text()
-  if "\n" in txt:
-   tobj.set_linespacing(max(tobj._linespacing, 1.48))
-  if re.search(r"[\u4e00-\u9fff]", txt):
-   has_cjk = True
-  fams = [str(f).lower() for f in (tobj.get_fontfamily() or ())]
-  if not any(k in f for f in fams for k in ("mono", "courier", "consolas", "serif")):
-   tobj.set_fontfamily("sans-serif")
- use_zh = (lang is not None and "zh" in str(lang).lower()) or (lang is None and has_cjk)
- raw_p = f"mpl{_MC}" if not prefix or (prefix == "mpl" and _MC > 1) else str(prefix)
- pref = f"m_{re.sub(r'[^A-Za-z0-9_]', '_', raw_p)}_"
- named = [f.strip(" '") for f in FONT_SANS.split(",") if f.strip(" '") != "sans-serif"]
- chain = (named[4:] + named[:4] if use_zh else named) + ["sans-serif"]
- buf = io.BytesIO()
- with mpl.rc_context({"svg.fonttype": "none", "axes.unicode_minus": False, "font.family": "sans-serif", "font.sans-serif": chain}):
-  fig.savefig(buf, format="svg", bbox_inches="tight")
- sm = re.search(r"<svg([^>]*)>(.*)</svg>", buf.getvalue().decode("utf-8"), flags=re.I | re.S)
- vbm = re.search(r'viewBox="([^"]+)"', sm.group(1))
- vb = vbm.group(1) if vbm else f"0 0 {w:g} {h:g}"
- inner = sm.group(2)
- full_ff = ", ".join((f"'{f}'" if " " in f else f) for f in chain)
- inner = re.sub(
-  r"(font-family\s*:\s*)([^;\"]+)",
-  lambda m: m.group(0) if ("Noto Sans CJK" in m.group(2) or "monospace" in m.group(2).lower()) else f"{m.group(1)}{full_ff}",
-  inner,
- )
- imap = {oid: f"{pref}{oid}" for oid in re.findall(r'\bid="([^"]+)"', inner)}
- inner = re.sub(r'(\bid="|\b(?:xlink:)?href="#|url\([\'"]?#)([^)"\']+)',
-   lambda m: m.group(1) + imap.get(m.group(2), m.group(2)), inner)
- def _scope(m):
-  def _rule(r):
-   if "@" in r.group(1):
-    return r.group(0)
-   sels = [f"#{pref}r " + re.sub(r"#([\w-]+)", lambda c: "#" + imap.get(c.group(1), c.group(1)), s.strip())
-     for s in r.group(1).split(",") if s.strip()]
-   return ",".join(sels) + r.group(2)
-  return "<style>" + re.sub(r"([^{}]+)(\{[^}]*\})", _rule, m.group(1)) + "</style>"
- inner = re.sub(r"<style[^>]*>(.*?)</style>", _scope, inner, flags=re.I | re.S)
- return f'<svg id="{pref}r" xmlns:xlink="http://www.w3.org/1999/xlink" x="{x:g}" y="{y:g}" width="{w:g}" height="{h:g}" viewBox="{vb}">{inner}</svg>'
-def wrap_svg(w, h, body, defs=None, meta=None, **kw):
- if "font_family" not in kw and "font-family" not in kw:
-  kw["font_family"] = FONT_SANS
- resolved = {}
- for k, v in kw.items():
-  if v is None or v == "":
-   continue
-  explicit = k.startswith(("data_", "data-"))
-  name = f"data-{k.replace('_', '-')}" if k in _DATA_KEYS else k.replace("_", "-")
-  val = ";".join(str(x) for x in v) if isinstance(v, (list, tuple)) else str(v)
-  if not (name in resolved and resolved[name][1] and not explicit):
-   resolved[name] = (val, explicit)
- _undbl = re.compile(r"&amp;(amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);")
- _clean_attr = lambda val: _undbl.sub(lambda m: f"&{m.group(1)};", esc(val))
- attrs = "".join(f' {n}="{_clean_attr(v)}"' for n, (v, _) in resolved.items())
- m_svg = (f'\n<metadata id="bio-meta" type="application/json">'
-   f'<![CDATA[{json.dumps(meta, ensure_ascii=False).replace("]]>", "]]]]><![CDATA[>")}]]></metadata>') if meta else ""
- return (
-  f'<?xml version="1.0" encoding="UTF-8"?>\n'
-  f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w:g}" height="{h:g}" viewBox="0 0 {w:g} {h:g}"{attrs}>'
-  f'{m_svg}\n{defs or ""}\n{_fix_ht(body)}\n</svg>\n'
- ).replace("\r", "")
-_POL_STYLE = {
- "activation": ("#1E293B", "url(#mk-act)", ""),
- "inhibition": ("#B91C1C", "url(#mk-inh)", ""),
- "catalysis": ("#0F766E", "url(#mk-cat)", ""),
- "conversion": ("#0F766E", "url(#mk-conv)", ""),
- "reversible": ("#0F766E", "url(#mk-rev-e)", "url(#mk-rev-s)"),
- "binding": ("#3730A3", "url(#mk-bind)", ""),
- "recruitment": ("#6D28D9", "url(#mk-rec)", ""),
- "translocation": ("#0369A1", "url(#mk-trans)", ""),
- "cleavage": ("#B45309", "url(#mk-cleave)", ""),
- "unspecified": ("#64748B", "", ""),
-}
-_LAYER_ORDER = ("compartments", "membranes", "dna", "edges", "nodes", "edge_labels", "annotations", "legend")
-_POL_LABELS = {
- "activation": ("activation", "激活"),
- "inhibition": ("inhibition", "抑制"),
- "catalysis": ("catalysis", "催化"),
- "conversion": ("conversion", "转化"),
- "reversible": ("reversible", "可逆转化"),
- "binding": ("binding", "结合"),
- "recruitment": ("recruitment", "招募"),
- "translocation": ("translocation", "转位 / 跨膜"),
- "cleavage": ("cleavage", "切割"),
- "unspecified": ("unspecified", "未定极性"),
-}
-class Scene:
- def __init__(self, w=1460, h=920, vlim=3.5, default_sr="", bg="#FFFFFF", **svg_kw):
-  self.w, self.h, self.vlim, self.default_sr, self.bg = w, h, vlim, default_sr, bg
-  self.svg_kw = dict(svg_kw)
-  self.layers = {k: [] for k in _LAYER_ORDER}
-  self.nodes: dict[str, tuple[float, float, float, float, str]] = {}
-  self.edges: dict[str, EdgeGeom] = {}
-  self.membranes: list[tuple[float, float, float, float, str]] = []
-  self.panels: list[tuple[float, float, float, float]] = []
-  self.comps: list[tuple[float, float, float, float]] = []
-  self.organelles: list[tuple[str, float, float, float, float, float]] = []
-  self._pair_mids: dict[tuple[str, str], list[tuple[float, float]]] = {}
-  self._rec_h: list[tuple[str, float, float, str]] = []
-  self._edge_eps: list[tuple[str, str, float, float, float, float]] = []
-  self._custom_mks: dict[str, str] = {}
-  self._leg_n = 0
-  self.used_polarities: list[str] = []
-  self.used_directness: set[str] = set()
- def add(self, layer, svg_str):
-  if svg_str:
-   self.layers[layer if layer in self.layers else "annotations"].append(svg_str)
-  return self
- def header(self, title, subtitle="", x=24, y=34):
-  if title:
-   self.svg_kw.setdefault("title", re.sub(r"<[^>]+>", "", str(title)).strip())
-  if subtitle:
-   self.svg_kw.setdefault("subtitle", re.sub(r"<[^>]+>", "", str(subtitle)).strip())
-  t = _txt(x, y, fmt_chem(title, 18.5), 18.5, "#0F172A", anchor="start", weight=700)
-  s = _txt(x, y + 21, fmt_chem(subtitle, 11.0), 11.0, "#475569", anchor="start") if subtitle else ""
-  return self.add("annotations", t + s)
- def panel(self, x, y, w, h, letter="", title="", subtitle="", **kw):
-  self.panels.append((float(x), float(y), float(w), float(h)))
-  return self.add("compartments", panel_frame(x, y, w, h, letter, title, subtitle, **kw))
- def comp(self, cid, x, y, w, h, label="", kind="compartment", fill="#F4F7FA",
-   stroke="#CBD5E1", rx=10, sr="", label_pos="tl", label_color="#334155"):
-  self.comps.append((float(x), float(y), float(w), float(h)))
-  cl = re.sub(r"\s+", " ", str(label or "")).strip()
-  lbl = ""
-  if cl:
-   pos = (label_pos or "tl").lower()
-   lx, anc = (x + w / 2.0, "middle") if pos == "tc" else ((x + w - 14.0, "end") if pos == "tr" else (x + 14.0, "start"))
-   lbl = _txt(lx, y + 20, esc(cl), 11.5, label_color, anchor=anc, weight=700)
-  g = f'<g{_comp_tag(cid, kind, cl, sr or self.default_sr)}>{_rect(x, y, w, h, fill, stroke, 1.25, rx)}{lbl}</g>'
-  return self.add("compartments", g)
- def mito(self, x, y, w, h, cid="", label="Mitochondrion", sr="", **kw):
-  cid = cid or f"mito{len(self.layers['compartments']) + 1}"
-  self.organelles.append(("mitochondrion", float(x), float(y), float(w), float(h), min(float(w), float(h)) * 0.32))
-  return self.add("compartments", mito(x, y, w, h, cid, label, sr or self.default_sr, **kw))
- def nucleus(self, x, y, w, h, cid="", label="Nucleus", sr="", **kw):
-  cid = cid or f"nuc{len(self.layers['compartments']) + 1}"
-  self.organelles.append(("nucleus", float(x), float(y), float(w), float(h), min(float(w), float(h)) * 0.22))
-  return self.add("compartments", nucleus(x, y, w, h, cid, label, sr or self.default_sr, **kw))
- def golgi(self, x, y, w, h, cid="", label="Golgi", sr="", **kw):
-  cid = cid or f"golgi{len(self.layers['compartments']) + 1}"
-  return self.add("compartments", golgi(x, y, w, h, cid, label, sr or self.default_sr, **kw))
- def er_mesh(self, x, y, w, h, cid="", label="ER", sr="", **kw):
-  cid = cid or f"er{len(self.layers['compartments']) + 1}"
-  return self.add("compartments", er_mesh(x, y, w, h, cid, label, sr or self.default_sr, **kw))
- def membrane(self, x, y, length, orient="h", h=20, label="", sr=""):
-  is_h = orient == "h"
-  bw, bh = (float(length), float(h)) if is_h else (float(h), float(length))
-  self.membranes.append((float(x), float(y), bw, bh, "h" if is_h else "v"))
-  return self.add("membranes", bilayer(x, y, length, orient, h, label, sr or self.default_sr))
- def _org_x_bounds(self, y0, y1, ox, oy, ow, oh, orx, wall):
-  irx = max(4.0, orx - wall)
-  dy = min(y0 - (oy + wall), (oy + oh - wall) - y1)
-  cin = (irx - math.sqrt(max(0.0, irx * irx - max(0.0, irx - dy) ** 2))) if dy < irx else 0.0
-  return ox + wall + cin + 2.0, ox + ow - wall - cin - 2.0
- def dna_locus(self, x, y, w, tss_x=None, direction=1, label="", color="#6366F1", sr=""):
-  _ = sr
-  x, y, w = float(x), float(y), float(w)
-  for okind, ox, oy, ow, oh, orx in self.organelles:
-   if okind == "nucleus" and oy + 6.0 <= y <= oy + oh - 6.0 and ox - 20.0 <= x <= ox + ow and x + w >= ox:
-    x_min, x_max = self._org_x_bounds(y, y, ox, oy, ow, oh, orx, 10.0)
-    if x_max - x_min >= 40.0:
-     x = max(x_min, min(x, x_max - 40.0))
-     w = max(40.0, min(w, x_max - x))
-     if isinstance(tss_x, (int, float)) and not isinstance(tss_x, bool):
-      tss_x = max(x + 6.0, min(float(tss_x), x + w - 26.0))
-    break
-  rungs = "".join(f"M{rx:.1f},{y - 3:.1f}V{y + 3:.1f}" for rx in range(int(x + 10), int(x + w - 6), 16))
-  lad = f'<path d="M{x:g},{y - 3:.1f}H{x + w:g}M{x:g},{y + 3:.1f}H{x + w:g}{rungs}" stroke="{_hex(color)}" stroke-width="1.35" fill="none" opacity="0.72"/>'
-  tss = promoter_tss(x + 8 if tss_x is None else tss_x, y - 3, label, direction) if tss_x is not False else ""
-  return self.add("dna", f"<g>{lad}{tss}</g>")
- def node(self, eid, x, y, w, h, label, sub="", **kw):
-  kw.setdefault("vlim", self.vlim)
-  kw.setdefault("sr", self.default_sr)
-  auto_fit, na = kw.get("auto_fit", True), bool(kw.get("is_na", False))
-  sub_disp = _fmt_fc_sub(label, sub, kw.get("log2fc"), kw.get("show_fc", True) and not na)
-  aw, _ = _node_box_dims(w, label, sub_disp, kw.get("fs", 12.0), auto_fit)
-  nx, ny, nh = float(x), float(y), float(h)
-  if auto_fit and aw > float(w) and self.comps:
-   cands = [c for c in self.comps if c[0] <= nx <= c[0] + c[2] and c[1] <= ny <= c[1] + c[3] and c[2] >= aw + 12.0]
-   if cands:
-    cx, _, cw, _ = min(cands, key=lambda c: c[2] * c[3])
-    nx = max(cx + 6.0 + aw / 2.0, min(cx + cw - 6.0 - aw / 2.0, nx))
-  if self.organelles and str(kw.get("kind", "protein") or "protein").lower() not in ("receptor", "transporter", "channel", "pump", "pore"):
-   orgs = [o for o in self.organelles if o[1] + 6.0 <= nx <= o[1] + o[3] - 6.0 and o[2] + 6.0 <= ny <= o[2] + o[4] - 6.0]
-   if orgs:
-    okind, ox, oy, ow, oh, orx = min(orgs, key=lambda o: o[3] * o[4])
-    wall = 11.0 if okind == "mitochondrion" else 8.0
-    if ow >= aw + 2.0 * wall + 8.0 and oh >= nh + 2.0 * wall + 8.0:
-     hits = lambda tx, ty: any(min(tx + aw / 2, ex + ew / 2) - max(tx - aw / 2, ex - ew / 2) > 2 and min(ty + nh / 2, ey + eh / 2) - max(ty - nh / 2, ey - eh / 2) > 2 for ex, ey, ew, eh, _ in self.nodes.values())
-     for dy_s in (0.0, 14.0 if ny < oy + oh / 2.0 else -14.0):
-      ty = max(oy + wall + nh / 2.0 + 2.0, min(oy + oh - wall - nh / 2.0 - 2.0, ny + dy_s))
-      x_lo, x_hi = self._org_x_bounds(ty - nh / 2.0, ty + nh / 2.0, ox, oy, ow, oh, orx, wall)
-      if x_hi - x_lo >= aw:
-       tx = max(x_lo + aw / 2.0, min(x_hi - aw / 2.0, nx))
-       if not hits(tx, ty):
-        nx, ny = tx, ty
-        break
-  self.nodes[eid] = (nx, ny, aw, nh, "rect")
-  self.add("nodes", node_box(eid, nx, ny, w, h, label, sub, **kw))
-  return eid
- def _align_receptor_orient(self, x, y, orient):
-  fx, fy = float(x), float(y)
-  best_d, best_m = 36.0, None
-  for mx, my, mw, mh, mo in self.membranes:
-   dx = max(mx - fx, 0.0, fx - (mx + mw))
-   dy = max(my - fy, 0.0, fy - (my + mh))
-   d = math.hypot(dx, dy)
-   if d < best_d:
-    best_d, best_m = d, mo
-  if best_m == "v":
-   return "h"  # span horizontally (perpendicular) across vertical membrane
-  if best_m == "h":
-   return "v"  # span vertically (perpendicular) across horizontal membrane
-  return "h" if orient == "h" else "v"
- def receptor(self, eid, x, y, kind="dimer", orient="auto", fill="#E8E2F8", stroke="#4C1D95",
-   w=34, h=52, label="", label_side="", sr=""):
-  eff_o = self._align_receptor_orient(x, y, orient)
-  rw, rh = (float(h), float(w)) if eff_o == "h" else (float(w), float(h))
-  self.nodes[eid] = (float(x), float(y), rw, rh, "rect")
-  side = (label_side or ("right" if eff_o == "h" else "top")).lower()
-  if label and eff_o == "h" and side in ("left", "right"):
-   self._rec_h.append((eid, float(x), float(y), side))
-  self.add("nodes", receptor(x, y, kind, eff_o, fill, stroke, w, h, label, label_side, eid, sr or self.default_sr))
-  return eid
- def _edge_hits(self, geom, src, dst):
-  cx, cy = 2.0 * geom.mx - 0.5 * (geom.sx + geom.ex), 2.0 * geom.my - 0.5 * (geom.sy + geom.ey)
-  obs = [(nx - nw / 2.0 + 3.0, ny - nh / 2.0 + 3.0, nx + nw / 2.0 - 3.0, ny + nh / 2.0 - 3.0)
-     for k, (nx, ny, nw, nh, _) in self.nodes.items() if k not in (src, dst) and nw > 8.0 and nh > 8.0]
-  if not obs:
-   return 0
-  hits = 0
-  for ox0, oy0, ox1, oy1 in obs:
-   for i in range(1, 12):
-    t = i / 12.0
-    u = 1.0 - t
-    px = u * u * geom.sx + 2.0 * u * t * cx + t * t * geom.ex
-    py = u * u * geom.sy + 2.0 * u * t * cy + t * t * geom.ey
-    if ox0 <= px <= ox1 and oy0 <= py <= oy1:
-     hits += 1
-     break
-  return hits
- def edge(self, eid, src, dst, polarity="activation", directness="direct", label="",
-   curve=0.0, pad=3.0, width=None, color=None, sr="", label_dx=0.0, label_dy=0.0,
-   weight=None, fs=9.5):
-  if src not in self.nodes:
-   raise KeyError(f"Scene.edge({eid!r}): unknown src {src!r}")
-  x0, y0, w0, h0, s0 = self.nodes[src]
-  if dst in self.nodes:
-   x1, y1, w1, h1, s1 = self.nodes[dst]
-  elif dst in self.edges:
-   eg_t = self.edges[dst]
-   x1, y1, w1, h1, s1 = eg_t.mx, eg_t.my, 0.0, 0.0, "rect"
-   pad = 0.0 if polarity == "catalysis" else pad
+  if n <= 0:
+    return []
+  step = 360.0 / n
+  return [
+    (
+      round(x + rx * math.cos(math.radians(start_deg + i * step)), 2),
+      round(y + ry * math.sin(math.radians(start_deg + i * step)), 2),
+      round(start_deg + i * step, 2),
+    )
+    for i in range(n)
+  ]
+
+
+def grid_pos(x, y, w, h, cols, rows, top_pad=42.0, pad_x=24.0, pad_y=20.0):
+  """Return stateless (col, row) -> (cx, cy) mapper inside rectangle (x, y, w, h)."""
+  c_n, r_n = max(1, int(cols)), max(1, int(rows))
+  ux = max(10.0, float(w) - 2.0 * float(pad_x))
+  uy = max(10.0, float(h) - float(top_pad) - float(pad_y))
+  cw, rh = ux / c_n, uy / r_n
+
+  def _at(col, row):
+    cx = float(x) + float(pad_x) + (float(col) + 0.5) * cw
+    cy = float(y) + float(top_pad) + (float(row) + 0.5) * rh
+    return round(cx, 1), round(cy, 1)
+
+  return _at
+
+
+def _edge_hits_boxes(geom, boxes, skip_ids):
+  pts = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", geom.d)]
+  if "Q" in geom.d and len(pts) >= 6:
+    x0, y0, cx, cy, x1, y1 = pts[:6]
+    samples = [
+      ((1 - t) ** 2 * x0 + 2 * (1 - t) * t * cx + t ** 2 * x1,
+       (1 - t) ** 2 * y0 + 2 * (1 - t) * t * cy + t ** 2 * y1)
+      for t in (0.15, 0.25, 0.375, 0.5, 0.625, 0.75, 0.85)
+    ]
   else:
-   raise KeyError(f"Scene.edge({eid!r}): unknown dst {dst!r} (neither node nor edge)")
-  geom = dock_edge(x0, y0, w0, h0, x1, y1, w1, h1, pad=pad, curve=curve, shape0=s0, shape1=s1)
-  if dst in self.nodes:
-   pk = (src, dst) if src <= dst else (dst, src)
-   pm = self._pair_mids.get(pk, ())
-   in_b = lambda g: 20.0 <= g.mx <= self.w - 20.0 and 20.0 <= g.my <= self.h - 20.0
-   clr = lambda g: all(math.hypot(g.mx - px, g.my - py) >= 18.0 for px, py in pm)
-   if pm and not clr(geom):
-    cands = [c for c in (-curve, 28.0, -28.0, 52.0, -52.0) if abs(c - curve) > 4.0]
-    for c in cands:
-     cg = dock_edge(x0, y0, w0, h0, x1, y1, w1, h1, pad=pad, curve=c, shape0=s0, shape1=s1)
-     if in_b(cg) and clr(cg):
-      geom = cg
-      break
-   elif curve == 0.0 and (bh := self._edge_hits(geom, src, dst)) > 0:
-    for c in (40.0, -40.0, 80.0, -80.0, 125.0, -125.0, 175.0, -175.0):
-     cg = dock_edge(x0, y0, w0, h0, x1, y1, w1, h1, pad=pad, curve=c, shape0=s0, shape1=s1)
-     if in_b(cg) and clr(cg) and (ch := self._edge_hits(cg, src, dst)) < bh:
-      geom, bh = cg, ch
-      if bh == 0:
-       break
-   self._pair_mids.setdefault(pk, []).append((geom.mx, geom.my))
-  self.edges[eid] = geom
-  self._edge_eps.append((src, dst, geom.sx, geom.sy, geom.ex, geom.ey))
-  if polarity not in self.used_polarities and not (polarity == "unspecified" and directness == "hypothetical"):
-   self.used_polarities.append(polarity)
-  if directness in ("indirect", "hypothetical"):
-   self.used_directness.add(directness)
-  dcol, me, ms = _POL_STYLE.get(polarity, _POL_STYLE["activation"])
-  col = _hex(color or dcol)
-  if color and col.upper() != dcol.upper():
-   hx = re.sub(r"[^0-9a-f]", "", col.lower())[:6] or "custom"
-   for attr, ref in (("me", me), ("ms", ms)):
-    m_ref = re.match(r"url\(#mk-([a-z-]+)\)", ref or "")
-    if m_ref:
-     base_k = m_ref.group(1)
-     cmid = f"mk-{base_k}-{hx}"
-     if cmid not in self._custom_mks:
-      mk_kind = "act" if base_k in ("act", "conv", "trans") else base_k
-      self._custom_mks[cmid] = marker(cmid, mk_kind, col)
-     if attr == "me":
-      me = f"url(#{cmid})"
-     else:
-      ms = f"url(#{cmid})"
-  sw = width if width is not None else (2.0 if polarity == "inhibition" else 1.7)
-  dash = (' stroke-dasharray="6,4"' if directness == "indirect" else
-    ' stroke-dasharray="2.6,3.4"' if directness == "hypothetical" else
-    ' stroke-dasharray="5,4"' if polarity == "unspecified" else "")
+    x0, y0, x1, y1 = geom.sx, geom.sy, geom.ex, geom.ey
+    samples = [
+      (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+      for t in (0.15, 0.25, 0.375, 0.5, 0.625, 0.75, 0.85)
+    ]
+  hits = 0
+  for k, b in boxes.items():
+    if k in skip_ids or len(b) < 4:
+      continue
+    bx, by, bw, bh = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+    hx, hy = bw / 2.0 + 4.0, bh / 2.0 + 4.0
+    if any(bx - hx <= px <= bx + hx and by - hy <= py <= by + hy for px, py in samples):
+      hits += 1
+  return hits
+
+
+def auto_dock(boxes, src, dst, pad=3.0, curve=None, shapes=None):
+  """Stateless obstacle-avoiding dock_edge over a plain {id: (cx, cy, w, h)} dict."""
+  sh = shapes or {}
+  s = boxes[src]
+  s0 = sh.get(src, "rect")
+  if isinstance(dst, (tuple, list)) and len(dst) == 2:
+    return dock_edge(s[0], s[1], s[2], s[3], float(dst[0]), float(dst[1]), 0.0, 0.0, pad=pad, curve=float(curve or 0.0), shape0=s0)
+  if isinstance(dst, EdgeGeom):
+    return dock_edge(s[0], s[1], s[2], s[3], dst.mx, dst.my, 0.0, 0.0, pad=pad, curve=float(curve or 0.0), shape0=s0)
+  d = boxes[dst]
+  s1 = sh.get(dst, "rect")
+  if curve is not None:
+    return dock_edge(s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3], pad=pad, curve=float(curve), shape0=s0, shape1=s1)
+  skip = {src, dst}
+  best = None
+  for c in (0.0, 36.0, -36.0, 68.0, -68.0, 104.0, -104.0):
+    g = dock_edge(s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3], pad=pad, curve=c, shape0=s0, shape1=s1)
+    h = _edge_hits_boxes(g, boxes, skip)
+    if h == 0:
+      return g
+    if best is None or h < best[0]:
+      best = (h, g)
+  return best[1]
+
+
+def _clip(cx, cy, w, h, ux, uy, pad, shape):
+  hx, hy = max(0.0, w / 2.0 + pad), max(0.0, h / 2.0 + pad)
+  if hx == 0.0 and hy == 0.0:
+    return cx, cy
+  if shape in ("ellipse", "circle", "oval"):
+    denom = math.hypot(ux / hx if hx > 1e-12 else 0.0, uy / hy if hy > 1e-12 else 0.0)
+    dist = 1.0 / denom if denom > 1e-12 else 0.0
+  else:
+    dist = min(
+      hx / abs(ux) if abs(ux) > 1e-12 else float("inf"),
+      hy / abs(uy) if abs(uy) > 1e-12 else float("inf"),
+    )
+  return cx + dist * ux, cy + dist * uy
+
+
+def dock_edge(x0, y0, w0, h0, x1, y1, w1, h1, pad=3.0, curve=0.0, shape0="rect", shape1="rect"):
+  dist = math.hypot(x1 - x0, y1 - y0)
+  if dist < 1e-9:
+    return EdgeGeom(
+      round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2),
+      round(x0, 2), round(y0, 2), f"M{x0:.1f},{y0:.1f}L{x1:.1f},{y1:.1f}",
+    )
+  ux, uy = (x1 - x0) / dist, (y1 - y0) / dist
+  if abs(curve) < 1e-9:
+    sx, sy = _clip(x0, y0, w0, h0, ux, uy, pad, shape0)
+    ex, ey = _clip(x1, y1, w1, h1, -ux, -uy, pad, shape1)
+    mx, my, path = (sx + ex) / 2.0, (sy + ey) / 2.0, f"M{sx:.1f},{sy:.1f}L{ex:.1f},{ey:.1f}"
+  elif abs(curve) >= 24.0:
+    cx, cy = (x0 + x1) / 2.0 - uy * curve, (y0 + y1) / 2.0 + ux * curve
+    d0 = math.hypot(cx - x0, cy - y0) or 1.0
+    d1 = math.hypot(cx - x1, cy - y1) or 1.0
+    sx, sy = _clip(x0, y0, w0, h0, (cx - x0) / d0, (cy - y0) / d0, pad, shape0)
+    ex, ey = _clip(x1, y1, w1, h1, (cx - x1) / d1, (cy - y1) / d1, pad, shape1)
+    mx, my = (sx + 2.0 * cx + ex) / 4.0, (sy + 2.0 * cy + ey) / 4.0
+    path = f"M{sx:.1f},{sy:.1f}Q{cx:.1f},{cy:.1f} {ex:.1f},{ey:.1f}"
+  else:
+    sx, sy = _clip(x0, y0, w0, h0, ux, uy, pad, shape0)
+    ex, ey = _clip(x1, y1, w1, h1, -ux, -uy, pad, shape1)
+    cx, cy = (sx + ex) / 2.0 - uy * curve, (sy + ey) / 2.0 + ux * curve
+    mx, my = (sx + 2.0 * cx + ex) / 4.0, (sy + 2.0 * cy + ey) / 4.0
+    path = f"M{sx:.1f},{sy:.1f}Q{cx:.1f},{cy:.1f} {ex:.1f},{ey:.1f}"
+  return EdgeGeom(round(sx, 2), round(sy, 2), round(ex, 2), round(ey, 2), round(mx, 2), round(my, 2), path)
+
+
+def edge_svg(eid, src, dst, geom, polarity="activation", directness="direct", label="",
+             color=None, width=None, sr="", label_dx=0.0, label_dy=0.0, weight=None, fs=9.8):
+  pol = str(polarity or "activation").lower()
+  dirn = str(directness or "direct").lower()
+  dcol, me, ms = _POL_STYLE.get(pol, _POL_STYLE["activation"])
+  col = _hex(color) if color else dcol
+  sw = float(width) if width is not None else (2.0 if pol == "inhibition" else 1.7)
+  dash = (
+    ' stroke-dasharray="6,4"' if dirn == "indirect" else
+    ' stroke-dasharray="2.6,3.4"' if dirn == "hypothetical" else
+    ' stroke-dasharray="5,4"' if pol == "unspecified" else ""
+  )
+  if isinstance(geom, EdgeGeom):
+    d_str, sx, sy, ex, ey, mx, my = geom.d, geom.sx, geom.sy, geom.ex, geom.ey, geom.mx, geom.my
+  else:
+    d_str = str(geom)
+    pts = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", d_str)]
+    sx, sy = (pts[0], pts[1]) if len(pts) >= 2 else (0.0, 0.0)
+    ex, ey = (pts[-2], pts[-1]) if len(pts) >= 4 else (sx, sy)
+    mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
   wa = f' data-weight="{esc(weight)}"' if weight is not None else ""
   la = f' data-label="{esc(label)}"' if label else ""
+  sra = f' data-source-ref="{esc(sr)}"' if sr else ""
   msa = f' marker-start="{ms}"' if ms else ""
   mea = f' marker-end="{me}"' if me else ""
-  sra = f' data-source-ref="{esc(sr or self.default_sr)}"' if (sr or self.default_sr) else ""
-  path = (f'<path data-edge-id="{esc(eid)}" data-src="{esc(src)}" data-dst="{esc(dst)}" '
-    f'data-polarity="{esc(polarity)}" data-directness="{esc(directness)}"{la}{wa}{sra} '
-    f'd="{geom.d}" fill="none" stroke="{col}" stroke-width="{sw:g}" stroke-linecap="round"{dash}{msa}{mea}/>')
-  self.add("edges", path)
-  if label:
-   lcol = col if polarity == "inhibition" else "#334155"
-   dx_e, dy_e = geom.ex - geom.sx, geom.ey - geom.sy
-   elen = math.hypot(dx_e, dy_e)
-   ew, eh = max(18.0, _text_w(label, fs) + 8.0), fs + 5.0
-   ldx, ldy = float(label_dx), float(label_dy)
-   if elen < 78.0 and ldx == 0.0 and ldy == 0.0:
+  path = (
+    f'<path id="edge-{esc(_safe_id(eid))}" data-edge-id="{esc(eid)}" data-src="{esc(src)}" data-dst="{esc(dst)}" '
+    f'data-polarity="{esc(pol)}" data-directness="{esc(dirn)}"{la}{wa}{sra} '
+    f'd="{esc(d_str)}" fill="none" stroke="{col}" stroke-width="{sw:g}" stroke-linecap="round"{dash}{msa}{mea}/>'
+  )
+  if not label:
+    return path
+  lcol = col if pol == "inhibition" else "#334155"
+  dx_e, dy_e = ex - sx, ey - sy
+  elen = math.hypot(dx_e, dy_e)
+  ldx, ldy = float(label_dx), float(label_dy)
+  if elen < 78.0 and ldx == 0.0 and ldy == 0.0:
+    eh = fs + 5.0
+    ew = max(18.0, _text_w(label, fs) + 8.0)
     if abs(dx_e) >= abs(dy_e):
-     ldy = -(eh / 2.0 + 7.5)
+      ldy = -(eh / 2.0 + 7.5)
     else:
-     ldx = max(14.0, ew / 2.0 + 9.0)
-   lx, ly = geom.mx + ldx, geom.my + ldy
-   if label_dx == 0.0 and label_dy == 0.0 and self.nodes:
-    def _lbl_ov(cx, cy):
-     a = 0.0
-     x0, y0, x1, y1 = cx - ew / 2.0 - 2.5, cy - eh / 2.0 - 2.5, cx + ew / 2.0 + 2.5, cy + eh / 2.0 + 2.5
-     for nx, ny, nw, nh, _ in self.nodes.values():
-      iw = min(x1, nx + nw / 2.0) - max(x0, nx - nw / 2.0)
-      ih = min(y1, ny + nh / 2.0) - max(y0, ny - nh / 2.0)
-      if iw > 0.0 and ih > 0.0:
-       a += iw * ih
-     return a
-    if (best_ov := _lbl_ov(lx, ly)) > 0.0:
-     cands = (
-      (geom.mx, geom.my - eh / 2.0 - 10.0), (geom.mx, geom.my + eh / 2.0 + 10.0),
-      (geom.mx + ew / 2.0 + 10.0, geom.my), (geom.mx - ew / 2.0 - 10.0, geom.my),
-      (geom.mx + ew / 2.0 + 10.0, geom.my - 14.0), (geom.mx - ew / 2.0 - 10.0, geom.my - 14.0),
-      (geom.mx + ew / 2.0 + 10.0, geom.my + 14.0), (geom.mx - ew / 2.0 - 10.0, geom.my + 14.0),
-     )
-     for cx, cy in cands:
-      if cx - ew / 2.0 < 8.0 or cx + ew / 2.0 > self.w - 8.0 or cy - eh / 2.0 < 8.0 or cy + eh / 2.0 > self.h - 8.0:
-       continue
-      ov = _lbl_ov(cx, cy)
-      if ov < best_ov:
-       lx, ly, best_ov = cx, cy, ov
-       if best_ov == 0.0:
-        break
-   self.add("edge_labels", edge_label(lx, ly, label, fs=fs, color=lcol))
-  return geom
- def cofactor(self, eid, target_edge, label, side="top", offset=28.0, span=40.0, color="#0F766E", sr=""):
-  if target_edge not in self.edges:
-   raise KeyError(f"Scene.cofactor({eid!r}): unknown target_edge {target_edge!r}")
-  if "conversion" not in self.used_polarities:
-   self.used_polarities.append("conversion")
-  tg = self.edges[target_edge]
-  dx, dy = tg.ex - tg.sx, tg.ey - tg.sy
+      ldx = max(14.0, ew / 2.0 + 9.0)
+  return path + edge_label(mx + ldx, my + ldy, label, fs=fs, color=lcol)
+
+
+def cofactor_svg(eid, target_geom, label, side="top", offset=28.0, span=40.0,
+                 color="#0F766E", sr="", direction="auto", target_edge=""):
+  dx, dy = target_geom.ex - target_geom.sx, target_geom.ey - target_geom.sy
   ln = math.hypot(dx, dy) or 1.0
   tx, ty = dx / ln, dy / ln
   nx, ny = -ty, tx
   want = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}.get(side, (0, -1))
   if nx * want[0] + ny * want[1] < 0:
-   nx, ny = -nx, -ny
+    nx, ny = -nx, -ny
   hs = span / 2.0
-  ax, ay = tg.mx - tx * hs + nx * offset, tg.my - ty * hs + ny * offset
-  bx, by = tg.mx + tx * hs + nx * offset, tg.my + ty * hs + ny * offset
-  cx, cy = tg.mx + nx * (8.0 - offset), tg.my + ny * (8.0 - offset)
-  sra = f' data-source-ref="{esc(sr or self.default_sr)}"' if (sr or self.default_sr) else ""
-  cla = f' data-label="{esc(label)}"' if label else ""
-  self.add("edges", f'<path data-edge-id="{esc(eid)}" data-src="{esc(target_edge)}" data-dst="{esc(target_edge)}" '
-       f'data-polarity="conversion" data-directness="direct"{cla}{sra} '
-       f'd="M{ax:.1f},{ay:.1f}Q{cx:.1f},{cy:.1f} {bx:.1f},{by:.1f}" '
-       f'fill="none" stroke="{_hex(color)}" stroke-width="1.35" marker-end="url(#mk-conv)"/>')
-  if abs(nx) > 0.65:
-   anc = "end" if nx < 0 else "start"
-   lx, ly = tg.mx + nx * (offset + 9.0), tg.my + ny * (offset + 9.0)
-   ew, eh = max(18.0, _text_w(label, 9.0) * 1.15 + 16.0), 14.5
-   rx = (lx - ew + 5.0) if anc == "end" else (lx - 5.0)
-   lbl_g = (f'<g data-halo="1">{_rect(rx, ly - eh / 2.0, ew, eh, "#FFFFFF", rx=3, fop=0.93, halo=True)}'
-     f'{_txt(lx, ly + 3.1, fmt_chem(label, 9.0), 9.0, "#334155", anchor=anc)}</g>')
-   self.add("edge_labels", lbl_g)
+  ax, ay = target_geom.mx - tx * hs + nx * offset, target_geom.my - ty * hs + ny * offset
+  bx, by = target_geom.mx + tx * hs + nx * offset, target_geom.my + ty * hs + ny * offset
+  cx, cy = target_geom.mx + nx * (8.0 - offset), target_geom.my + ny * (8.0 - offset)
+  is_pair = bool(re.search(r"->|\u2192|\u2194", str(label or "")))
+  d_mode = str(direction or "auto").lower()
+  if is_pair or d_mode == "pair":
+    d_path = f"M{ax:.1f},{ay:.1f}Q{cx:.1f},{cy:.1f} {bx:.1f},{by:.1f}"
   else:
-   self.add("edge_labels", edge_label(tg.mx + nx * (offset + 14.0), tg.my + ny * (offset + 14.0), label, fs=9.0, color="#334155"))
-  return self
- def polarity_legend(self, x, y, kinds=None, cols=2, title="", lang="auto",
-   show_directness=True, col_w=146.0, row_h=20.0):
-  pols = list(kinds) if kinds is not None else list(self.used_polarities)
-  if not pols:
-   return self
-  ll = str(lang or "auto").lower()
-  if ll == "auto":
-   scene_blob = "".join(s for k in ("compartments", "nodes", "edge_labels", "annotations") for s in self.layers[k])
-   ll = "zh-en" if re.search(r"[\u4e00-\u9fff]", scene_blob) else "en"
+    is_in = d_mode == "in" or (
+      d_mode == "auto"
+      and bool(re.search(r"aspartate|glutamate|nh4|hco3|co2|h2o|atp|nadph|nadh|o2|donor|\+", str(label or ""), re.I))
+      and not re.search(r"\b(pi|ppi|adp|amp|urea|fumarate|nadp)\b", str(label or ""), re.I)
+    )
+    mid_cx = target_geom.mx + nx * offset * 0.45
+    mid_cy = target_geom.my + ny * offset * 0.45
+    d_path = (
+      f"M{ax:.1f},{ay:.1f}Q{mid_cx:.1f},{mid_cy:.1f} {target_geom.mx:.1f},{target_geom.my:.1f}"
+      if is_in else
+      f"M{target_geom.mx:.1f},{target_geom.my:.1f}Q{mid_cx:.1f},{mid_cy:.1f} {bx:.1f},{by:.1f}"
+    )
+  te = target_edge or eid
+  sra = f' data-source-ref="{esc(sr)}"' if sr else ""
+  cla = f' data-label="{esc(label)}"' if label else ""
+  path = (
+    f'<path id="edge-{esc(_safe_id(eid))}" data-edge-id="{esc(eid)}" data-src="{esc(te)}" data-dst="{esc(te)}" '
+    f'data-polarity="conversion" data-directness="direct"{cla}{sra} '
+    f'd="{d_path}" fill="none" stroke="{_hex(color)}" stroke-width="1.35" marker-end="url(#mk-conv)"/>'
+  )
+  if abs(nx) > 0.65:
+    ew, eh = max(18.0, _text_w(label, 9.0) * 1.12 + 12.0), 14.5
+    anc = "end" if nx < 0 else "start"
+    lx, ly = target_geom.mx + nx * (offset + 9.0), target_geom.my + ny * (offset + 9.0)
+    rx = (lx - ew + 5.0) if anc == "end" else (lx - 5.0)
+    lbl = (
+      f'<g data-halo="1">{_rect(rx, ly - eh / 2.0, ew, eh, "#FFFFFF", rx=3, fop=0.93, halo=True)}'
+      f'{_txt(lx, ly + 3.1, fmt_chem(label, 9.0), 9.0, "#334155", anchor=anc)}</g>'
+    )
+  else:
+    lbl = edge_label(target_geom.mx + nx * (offset + 14.0), target_geom.my + ny * (offset + 14.0), label, fs=9.0, color="#334155")
+  return path + lbl
+
+
+def _fmt_fc_sub(label, sub, log2fc, show_fc):
+  if not show_fc or log2fc is None or isinstance(log2fc, bool):
+    return sub
+  try:
+    fv = float(str(log2fc).strip().replace("\u2212", "-"))
+  except (TypeError, ValueError):
+    return sub
+  if not math.isfinite(fv):
+    return sub
+  hay = f"{label} {sub}".replace("\u2212", "-")
+  if f"{abs(fv):.2f}" in hay or (f"{abs(fv):.1f}" in hay and re.search(r"[+-]\s*\d", hay)):
+    return sub
+  tag = f"+{fv:.2f}" if fv > 0 else (f"\u2212{abs(fv):.2f}" if fv < 0 else "0.00")
+  return f"{sub} \u00b7 {tag}" if sub else f"log2FC {tag}"
+
+
+def _node_box_dims(w, label, sub_disp, fs, auto_fit):
+  sfs = max(9.0, round(fs * 0.78, 1))
+  if not auto_fit:
+    return float(w), sfs
+  cl = re.sub(r"<[^>]+>", "", str(label or "")).strip()
+  cs = re.sub(r"<[^>]+>", "", str(sub_disp or "")).strip()
+  lw = _text_w(cl, fs) + 16.0
+  sw = (_text_w(cs, sfs) + 14.0) if cs else 0.0
+  cap = float(w) + 36.0
+  if sw > max(float(w), lw) and sw > cap and cs:
+    sfs = max(7.8, round(sfs * cap / max(1.0, sw), 1))
+    sw = _text_w(cs, sfs) + 14.0
+  need = max(lw, sw)
+  return (round(min(float(w) + 72.0, need), 1) if need > float(w) else float(w)), sfs
+
+
+def node_box(
+  eid, x, y, w, h, label, sub="", kind="protein", fill=None, stroke="#334155", rx=8,
+  log2fc=None, vlim=3.5, padj=None, is_na=False, lof=False, ptm="", conflict="",
+  sr="", italic_label=False, fs=12.0, auto_fit=True, show_fc=True,
+):
+  na = bool(is_na)
+  mapped = rdbu_r(log2fc, vlim) if (not na and log2fc is not None) else None
+  if na or (mapped is not None and mapped.startswith("url(")):
+    box_fill, fg, na, halo = "url(#pat-na-hatch)", "#0F172A", True, True
+  elif mapped is not None:
+    box_fill, fg, halo = mapped, text_on(mapped), False
+  else:
+    box_fill, halo = fill or "#F8FAFC", False
+    fg = text_on(box_fill)
+
+  sub_disp = _fmt_fc_sub(label, sub, log2fc, show_fc and not na)
+  w, sfs = _node_box_dims(w, label, sub_disp, fs, auto_fit)
+  bx, by = x - w / 2.0, y - h / 2.0
+
+  clean_label = re.sub(r"(?<![\w*])\*([A-Za-z][A-Za-z0-9-]{1,18})\*(?![\w*])", r"\1", str(label or ""))
+  clean_label = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", clean_label)).strip() or str(eid)
+  pairs = [("entity-id", eid), ("kind", kind), ("label", clean_label)]
+  if log2fc is not None and not na:
+    pairs.append(("log2fc", f"{float(str(log2fc).strip().replace(chr(0x2212), '-')):g}"))
+  for k, v in (
+    ("padj", padj), ("is-na", "true" if na else None), ("lof", "true" if lof else None),
+    ("ptm", ptm or None), ("conflict", conflict or None), ("source-ref", sr or None),
+  ):
+    if v is not None:
+      pairs.append((k, v))
+  attr_str = " ".join(f'data-{k}="{esc(v)}"' for k, v in pairs)
+
+  halo_svg = ""
+  if halo:
+    tw = max(_text_w(clean_label, fs), _text_w(re.sub(r"<[^>]+>", "", sub_disp), sfs) if sub_disp else 0.0)
+    hw = min(max(12.0, w - 6.0), max(22.0, tw + 10.0))
+    hh = min(max(12.0, h - 6.0), (fs + sfs + 7.0) if sub_disp else (fs + 5.0))
+    halo_svg = _rect(x - hw / 2, y - hh / 2, hw, hh, "#FFFFFF", rx=3, fop=0.93, halo=True)
+
+  if sub_disp:
+    sfg = "#E2E8F0" if fg == "#FFFFFF" else "#475569"
+    sfg = sfg if (halo or contrast_ratio(sfg, box_fill) >= 4.0) else fg
+    y_lbl = y - sfs * 0.28
+    sub_svg = _txt(x, y + fs * 0.78, fmt_chem(sub_disp, sfs), sfs, sfg)
+  else:
+    y_lbl, sub_svg = y + fs * 0.35, ""
+
+  badges = []
+  if ptm:
+    pw = max(16.0, _text_w(ptm, 9.0) + 6.0)
+    px, py = bx + w - pw / 2.0 - 2.0, by - 6.0
+    badges.append(
+      _rect(px, py, pw, 14, "#FEF3C7", "#B45309", 1.0, 7)
+      + _txt(px + pw / 2, py + 10.2, esc(ptm), 9, "#78350F", weight=700)
+    )
+  if lof:
+    badges.append(
+      f'<circle cx="{bx + 2:.1f}" cy="{by + 1:.1f}" r="7.5" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.2"/>'
+      + _txt(bx + 2, by + 4.4, "\u00d7", 10, "#991B1B", weight=700)
+    )
+  if conflict:
+    badges.append(
+      f'<circle cx="{bx + w - 2:.1f}" cy="{by + h - 1:.1f}" r="7.5" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.1"/>'
+      + _txt(bx + w - 2, by + h + 2.2, "\u26a0", 9.5, "#854D0E", weight=700)
+    )
+  eff_it = bool(italic_label) and str(kind or "").lower() not in ("metabolite", "process", "cell")
+  return (
+    f'<g id="node-{esc(_safe_id(eid))}" {attr_str}>{_rect(bx, by, w, h, box_fill, stroke, 1.4, rx)}{halo_svg}'
+    f'{_txt(x, y_lbl, fmt_chem(label, fs), fs, fg, weight=700, italic=eff_it)}{sub_svg}{"".join(badges)}</g>'
+  )
+
+
+def polarity_legend(x, y, kinds, cols=2, title="", lang="en", col_w=148.0, row_h=20.0,
+                    indirect=False, hypothetical=False):
+  global _LEG_C
+  pols = list(dict.fromkeys(str(k).lower() for k in (kinds or ()) if str(k).lower() in _POL_STYLE))
+  ll = str(lang or "en").lower()
+
   def _lbl(en, zh):
-   if ll in ("zh-en", "bilingual", "bi"):
-    return f"{zh} {en}"
-   return zh if ll.startswith("zh") else en
+    if ll in ("zh-en", "bilingual", "bi"):
+      return f"{zh} {en}"
+    return zh if ll.startswith("zh") else en
+
   items = []
   for p in pols:
-   if p not in _POL_STYLE:
-    continue
-   col, me, ms = _POL_STYLE[p]
-   sw = 2.0 if p == "inhibition" else 1.7
-   en, zh = _POL_LABELS.get(p, (p, p))
-   items.append((col, sw, "5,4" if p == "unspecified" else "", me, ms, _lbl(en, zh)))
-  if show_directness:
-   if "indirect" in self.used_directness:
+    col, me, ms = _POL_STYLE[p]
+    sw = 2.0 if p == "inhibition" else 1.7
+    en, zh = _POL_LABELS.get(p, (p, p))
+    items.append((col, sw, "5,4" if p == "unspecified" else "", me, ms, _lbl(en, zh)))
+  if indirect:
     items.append(("#475569", 1.7, "6,4", "url(#mk-act)", "", _lbl("indirect", "间接作用")))
-   if "hypothetical" in self.used_directness:
-    items.append(("#64748B", 1.7, "2.6,3.4", "", "", _lbl("unresolved / hypothetical", "未定 / 推测")))
+  if hypothetical:
+    items.append(("#64748B", 1.7, "2.6,3.4", "", "", _lbl("hypothetical", "推测")))
   if not items:
-   return self
+    return ""
   max_lw = max(_text_w(it[5], 9.6) for it in items)
-  eff_col_w = max(float(col_w), round(max_lw + 64.0, 1))
-  in_p = [px + pw - float(x) - 10.0 for px, py, pw, ph in self.panels
-    if px <= float(x) <= px + pw and py <= float(y) <= py + ph]
-  avail_w = min(in_p) if in_p else (float(self.w) - float(x) - 10.0)
+  eff_col_w = max(float(col_w), round(max_lw + 58.0, 1))
   nc = max(1, int(cols))
-  while nc > 1 and (nc - 1) * eff_col_w + 42.0 + max_lw > avail_w:
-   nc -= 1
   parts = []
   y0 = float(y)
-  for px, py, pw, ph in self.panels:
-   pb = py + ph
-   if px - 12.0 <= float(x) <= px + pw + 12.0 and pb - 2.0 <= y0 <= pb + 8.0 and y0 + 36.0 < float(self.h):
-    y0 = pb + 14.0
-    break
   if title:
-   parts.append(_txt(x, y0, esc(title), 10.2, "#0F172A", anchor="start", weight=700))
-   y0 += 16.0
+    parts.append(_txt(x, y0, esc(title), 10.2, "#0F172A", anchor="start", weight=700))
+    y0 += 16.0
   for idx, (col, sw, dash, me, ms, text) in enumerate(items):
-   r, c = divmod(idx, nc)
-   ix, iy = float(x) + c * eff_col_w, y0 + r * float(row_h)
-   da = f' stroke-dasharray="{dash}"' if dash else ""
-   msa = f' marker-start="{ms}"' if ms else ""
-   mea = f' marker-end="{me}"' if me else ""
-   parts.append(
-    f'<line x1="{ix:.1f}" y1="{iy:.1f}" x2="{ix + 34.0:.1f}" y2="{iy:.1f}" '
-    f'stroke="{col}" stroke-width="{sw:g}" stroke-linecap="round"{da}{msa}{mea}/>'
-    f'{_txt(ix + 42.0, iy + 3.5, esc(text), 9.6, "#334155", anchor="start")}'
-   )
-  self._leg_n += 1
-  lid = "legend-polarity" if self._leg_n == 1 else f"legend-polarity-{self._leg_n}"
-  return self.add("legend", f'<g id="{lid}" data-legend-group="polarity">{"".join(parts)}</g>')
- def colorbar(self, x, y, w=240, h=14, vlim=None, label="log2FC"):
-  return self.add("legend", colorbar(x, y, w, h, self.vlim if vlim is None else vlim, label))
- def legend_badge(self, kind, x, y, label="", text=""):
-  return self.add("legend", legend_badge(kind, x, y, label, text))
- def note(self, x, y, txt, fs=9.5, color="#334155", halo=True, italic=False, anchor="start", max_w=None):
-  s_txt = str(txt or "")
-  avail = max_w
-  if avail is None and anchor == "start":
-   in_p = [px + pw - float(x) - 14.0 for px, py, pw, ph in self.panels
-     if px <= float(x) <= px + pw and py <= float(y) <= py + ph]
-   avail = min(in_p) if in_p else (float(self.w) - float(x) - 16.0)
-  lines = [s_txt]
-  if avail is not None and avail >= 120.0 and _text_w(s_txt, fs) > avail:
-   words = re.findall(r"\S+\s*", s_txt) if " " in s_txt else list(s_txt)
-   lines, cur = [], ""
-   for tok in words:
-    cand = (cur + tok).rstrip()
-    if cur and _text_w(cand, fs) > avail:
-     lines.append(cur.rstrip())
-     cur = tok.lstrip()
-    else:
-     cur += tok
-   if cur.strip():
-    lines.append(cur.rstrip())
-   lines = lines or [s_txt]
-  lh = round(fs * 1.38, 1)
-  if len(lines) == 1:
-   if halo:
-    ew, eh = max(18.0, _text_w(lines[0], fs) + 8.0), fs + 5.0
-    rx = (x - 4.0) if anchor == "start" else ((x - ew + 4.0) if anchor == "end" else (x - ew / 2.0))
-    g = (f'<g data-halo="1">{_rect(rx, y - eh / 2.0, ew, eh, "#FFFFFF", rx=3, fop=0.93, halo=True)}'
-     f'{_txt(x, y + fs * 0.34, fmt_chem(lines[0], fs), fs, color, anchor=anchor, italic=italic)}</g>')
-    return self.add("annotations", g)
-   return self.add("annotations", _txt(x, y, fmt_chem(lines[0], fs), fs, color, anchor=anchor, italic=italic))
-  ew = max(18.0, max(_text_w(ln, fs) for ln in lines) + 8.0)
-  eh = (len(lines) - 1) * lh + fs + 5.0
-  tspans = "".join(
-   f'<tspan x="{x:g}"' + ("" if i == 0 else f' dy="{lh:g}"') + f'>{fmt_chem(ln, fs)}</tspan>'
-   for i, ln in enumerate(lines)
-  )
-  t_el = _txt(x, y + fs * 0.34, tspans, fs, color, anchor=anchor, italic=italic)
-  if halo:
-   rx = (x - 4.0) if anchor == "start" else ((x - ew + 4.0) if anchor == "end" else (x - ew / 2.0))
-   return self.add("annotations", f'<g data-halo="1">{_rect(rx, y - fs * 0.5 - 2.5, ew, eh, "#FFFFFF", rx=3, fop=0.93, halo=True)}{t_el}</g>')
-  return self.add("annotations", t_el)
- def to_svg(self, bilayer_h=20, extra_defs="", meta=None, **kw):
-  merged = {**self.svg_kw, **kw}
-  if self.default_sr and "default_source_ref" not in merged:
-   merged["default_source_ref"] = self.default_sr
-  bg_rect = _rect(0, 0, self.w, self.h, self.bg) if self.bg else ""
-  node_chunks = list(self.layers["nodes"])
-  if node_chunks and any('data-log2fc="' in s for s in node_chunks):
-   merged.setdefault("quant_vlim", f"{self.vlim:g}")
-  if "lang" not in merged and "data-lang" not in merged:
-   if re.search(r"[\u4e00-\u9fff]", "".join(s for ls in self.layers.values() for s in ls)):
-    merged["lang"] = "zh-en"
-  if self._rec_h and self._edge_eps:
-   nudge_ids = set()
-   for reid, rx, ry, side in self._rec_h:
-    sgn = 1.0 if side == "right" else -1.0
-    for s_id, d_id, sx, sy, ex, ey in self._edge_eps:
-     if s_id == reid and (ex - rx) * sgn > 12.0 and abs(sy - ry) < 16.0 and abs(ey - sy) < 32.0:
-      nudge_ids.add(_safe_id(reid))
-     elif d_id == reid and (sx - rx) * sgn > 12.0 and abs(ey - ry) < 16.0 and abs(sy - ey) < 32.0:
-      nudge_ids.add(_safe_id(reid))
-   if nudge_ids:
-    node_chunks = [
-     re.sub(r'<g data-halo="1">', '<g data-halo="1" transform="translate(0,17)">', s, count=1)
-     if any(f'id="node-{nid}"' in s for nid in nudge_ids) else s
-     for s in node_chunks
-    ]
-  if node_chunks and not any('data-log2fc="' in s for s in node_chunks):
-   _qt = {
-    "protein": "#EEF6FF", "enzyme": "#ECF7F1", "kinase": "#ECF7F1", "phosphatase": "#ECF7F1",
-    "receptor": "#F3EFFB", "complex": "#F3EFFB", "tf": "#FEF7EC", "gene": "#FEF7EC",
-    "metabolite": "#ECFAFE", "drug": "#FDF2F4", "cytokine": "#FDF2F4",
-   }
-   node_chunks = [
-    re.sub(
-     r'(data-kind="([a-z]+)"[^>]*><rect\b[^>]*?\bfill=")#F8FAFC(")',
-     lambda m: f"{m.group(1)}{_qt.get(m.group(2), '#F8FAFC')}{m.group(3)}",
-     s, count=1,
+    r, c = divmod(idx, nc)
+    ix, iy = float(x) + c * eff_col_w, y0 + r * float(row_h)
+    da = f' stroke-dasharray="{dash}"' if dash else ""
+    msa = f' marker-start="{ms}"' if ms else ""
+    mea = f' marker-end="{me}"' if me else ""
+    parts.append(
+      f'<line x1="{ix:.1f}" y1="{iy:.1f}" x2="{ix + 34.0:.1f}" y2="{iy:.1f}" '
+      f'stroke="{col}" stroke-width="{sw:g}" stroke-linecap="round"{da}{msa}{mea}/>'
+      f'{_txt(ix + 42.0, iy + 3.5, esc(text), 9.6, "#334155", anchor="start")}'
     )
-    for s in node_chunks
-   ]
-  comp_chunks = list(self.layers["compartments"])
-  v_membs = [(mx, my, mw, mh) for mx, my, mw, mh, mo in self.membranes if mo == "v"]
-  if v_membs and comp_chunks:
-   def _shift_hdr(m):
-    tx, ty = float(m.group(1)), float(m.group(2))
-    for mx, my, mw, mh in v_membs:
-     if mx - 2.0 <= tx <= mx + mw + 4.0 and my - 12.0 <= ty <= my + mh:
-      return f'<text x="{mx + mw + 10.0:.1f}" y="{ty:.1f}" text-anchor="start"'
-    return m.group(0)
-   comp_chunks = [
-    re.sub(r'<text x="([\d.]+)" y="([\d.]+)" text-anchor="start"', _shift_hdr, s, count=1)
-    if 'data-compartment-id="' in s else s
-    for s in comp_chunks
-   ]
-  chunks = [bg_rect] + [
-   f'<g id="layer-{k}" data-layer="{k}">{"".join(comp_chunks if k == "compartments" else (node_chunks if k == "nodes" else self.layers[k]))}</g>'
-   for k in _LAYER_ORDER if self.layers[k]
-  ]
-  all_extra = "".join(self._custom_mks.values()) + (extra_defs or "")
-  return wrap_svg(self.w, self.h, "".join(chunks), defs_bundle(self.vlim, bilayer_h, all_extra), meta=meta, **merged)
+  _LEG_C += 1
+  lid = "legend-polarity" if _LEG_C == 1 else f"legend-polarity-{_LEG_C}"
+  return f'<g id="{lid}" data-legend-group="polarity">{"".join(parts)}</g>'
+
+
+def legend_badge(kind, x, y, label="", text=""):
+  k = str(kind or "").lower()
+  if k == "lof":
+    g = (
+      f'<circle cx="{x + 9:.1f}" cy="{y:.1f}" r="7.5" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.2"/>'
+      + _txt(x + 9, y + 3.4, "\u00d7", 10, "#991B1B", weight=700)
+    )
+    lg, tx = "lof", x + 24.0
+  elif k == "ptm":
+    pt = text or "P"
+    if len(pt) > 12 and " " in pt:
+      label = f"{label} ({pt})" if label else pt
+      pt = "P"
+    pw = max(16.0, _text_w(pt, 9.0) + 6.0)
+    g = _rect(x, y - 7.0, pw, 14.0, "#FEF3C7", "#B45309", 1.0, 7.0) + _txt(x + pw / 2.0, y + 3.2, esc(pt), 9, "#78350F", weight=700)
+    lg, tx = "ptm", x + pw + 7.0
+  elif k == "conflict":
+    g = (
+      f'<circle cx="{x + 9:.1f}" cy="{y:.1f}" r="7.5" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.1"/>'
+      + _txt(x + 9, y + 3.2, "\u26a0", 9.5, "#854D0E", weight=700)
+    )
+    lg, tx = "conflict", x + 24.0
+  else:
+    g = _rect(x, y - 7.0, 26.0, 14.0, "url(#pat-na-hatch)", "#64748B", 0.9, 3.0)
+    lg, tx = "is_na", x + 33.0
+  lt = _txt(tx, y + 3.5, fmt_chem(label, 9.8), 9.8, "#334155", anchor="start") if label else ""
+  return f'<g data-legend-group="{lg}">{g}{lt}</g>'
+
+
+def colorbar(x, y, w, h, vlim=3.5, label="log2FC"):
+  vl, yb = abs(float(vlim)) or 1.0, y + h
+  neg_lbl = f"\u2212{vl:g}"
+  ttl = _txt(x + w / 2, y - 5, fmt_chem(label, 9.5), 9.5, "#1E293B", weight=600) if label else ""
+  return (
+    f'<g data-legend-group="quant">{ttl}{_rect(x, y, w, h, "url(#grad-rdbu)", "#64748B", 0.8, 2)}'
+    f'<path d="M{x:g},{yb:g}v3M{x + w / 2:.1f},{yb:g}v3M{x + w:g},{yb:g}v3" stroke="#475569" stroke-width="0.9"/>'
+    f'{_txt(x, yb + 12, neg_lbl, 9, "#334155", "start")}'
+    f'{_txt(x + w / 2, yb + 12, "0", 9, "#334155")}'
+    f'{_txt(x + w, yb + 12, f"+{vl:g}", 9, "#334155", "end")}</g>'
+  )
+
+
+def embed_mpl(fig, x, y, w, h, prefix=None, lang=None, transparent=True):
+  global _MC
+  _MC += 1
+  os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "mpl"))
+  import matplotlib as mpl
+
+  has_cjk = False
+  for tobj in fig.findobj(mpl.text.Text):
+    txt = tobj.get_text()
+    if "\n" in txt:
+      tobj.set_linespacing(max(tobj._linespacing, 1.48))
+    if re.search(r"[\u4e00-\u9fff]", txt):
+      has_cjk = True
+    fams = [str(f).lower() for f in (tobj.get_fontfamily() or ())]
+    if not any(k in f for f in fams for k in ("mono", "courier", "consolas", "serif")):
+      tobj.set_fontfamily("sans-serif")
+  use_zh = (lang is not None and "zh" in str(lang).lower()) or (lang is None and has_cjk)
+  raw_p = f"mpl{_MC}" if not prefix or (prefix == "mpl" and _MC > 1) else str(prefix)
+  pref = f"m_{re.sub(r'[^A-Za-z0-9_]', '_', raw_p)}_"
+  named = [f.strip(" '") for f in FONT_SANS.split(",") if f.strip(" '") != "sans-serif"]
+  chain = (named[4:] + named[:4] if use_zh else named) + ["sans-serif"]
+
+  if transparent:
+    fig.patch.set_facecolor("none")
+    fig.patch.set_alpha(0.0)
+  buf = io.BytesIO()
+  rc = {
+    "svg.fonttype": "none", "axes.unicode_minus": False,
+    "font.family": "sans-serif", "font.sans-serif": chain,
+  }
+  save_kw = {"format": "svg", "bbox_inches": "tight"}
+  if transparent:
+    save_kw.update(facecolor="none", edgecolor="none")
+  with mpl.rc_context(rc):
+    fig.savefig(buf, **save_kw)
+  sm = re.search(r"<svg([^>]*)>(.*)</svg>", buf.getvalue().decode("utf-8"), flags=re.I | re.S)
+  vbm = re.search(r'viewBox="([^"]+)"', sm.group(1))
+  vb = vbm.group(1) if vbm else f"0 0 {w:g} {h:g}"
+  inner = sm.group(2)
+  full_ff = ", ".join((f"'{f}'" if " " in f else f) for f in chain)
+  inner = re.sub(
+    r"(font-family\s*:\s*)([^;\"]+)",
+    lambda m: m.group(0) if ("Noto Sans CJK" in m.group(2) or "monospace" in m.group(2).lower()) else f"{m.group(1)}{full_ff}",
+    inner,
+  )
+  imap = {oid: f"{pref}{oid}" for oid in re.findall(r'\bid="([^"]+)"', inner)}
+  inner = re.sub(
+    r'(\bid="|\b(?:xlink:)?href="#|url\([\'"]?#)([^)"\']+)',
+    lambda m: m.group(1) + imap.get(m.group(2), m.group(2)),
+    inner,
+  )
+
+  def _scope(m):
+    def _rule(r):
+      if "@" in r.group(1):
+        return r.group(0)
+      sels = [
+        f"#{pref}r " + re.sub(r"#([\w-]+)", lambda c: "#" + imap.get(c.group(1), c.group(1)), s.strip())
+        for s in r.group(1).split(",") if s.strip()
+      ]
+      return ",".join(sels) + r.group(2)
+    return "<style>" + re.sub(r"([^{}]+)(\{[^}]*\})", _rule, m.group(1)) + "</style>"
+
+  inner = re.sub(r"<style[^>]*>(.*?)</style>", _scope, inner, flags=re.I | re.S)
+  return f'<svg id="{pref}r" xmlns:xlink="http://www.w3.org/1999/xlink" x="{x:g}" y="{y:g}" width="{w:g}" height="{h:g}" viewBox="{vb}">{inner}</svg>'
+
+
+def wrap_svg(w, h, body, defs=None, meta=None, **kw):
+  if "font_family" not in kw and "font-family" not in kw:
+    kw["font_family"] = FONT_SANS
+  resolved = {}
+  for k, v in kw.items():
+    if v is None or v == "":
+      continue
+    explicit = k.startswith(("data_", "data-"))
+    name = f"data-{k.replace('_', '-')}" if k in _DATA_KEYS else k.replace("_", "-")
+    val = ";".join(str(x) for x in v) if isinstance(v, (list, tuple)) else str(v)
+    if not (name in resolved and resolved[name][1] and not explicit):
+      resolved[name] = (val, explicit)
+  _undbl = re.compile(r"&amp;(amp|lt|gt|quot|apos|#\d+|#x[0-9A-Fa-f]+);")
+  _clean_attr = lambda val: _undbl.sub(lambda m: f"&{m.group(1)};", esc(val))
+  attrs = "".join(f' {n}="{_clean_attr(v)}"' for n, (v, _) in resolved.items())
+  m_svg = (
+    f'\n<metadata id="bio-meta" type="application/json">'
+    f'<![CDATA[{json.dumps(meta, ensure_ascii=False).replace("]]>", "]]]]><![CDATA[>")}]]></metadata>'
+  ) if meta else ""
+  return (
+    f'<?xml version="1.0" encoding="UTF-8"?>\n'
+    f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+    f'width="{w:g}" height="{h:g}" viewBox="0 0 {w:g} {h:g}"{attrs}>'
+    f'{m_svg}\n{defs or ""}\n{_fix_ht(body)}\n</svg>\n'
+  ).replace("\r", "")

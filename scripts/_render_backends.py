@@ -308,7 +308,7 @@ def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
   elif c[9]and not(c[5]in cs and cs[c[5]][8]):
    ax,ay,w,h=_ar(c[0])
    if w<=0 and h<=0 and not c[1].strip():continue
-   g=c[3].get;kd=next((k for k in("ellipse","rhombus","swimlane")if k in c[4]or k in c[2]),"text"if"text"in c[2]and g("fillColor","none")=="none"and g("strokeColor","none")=="none"else"rect")
+   g=c[3].get;kd=next((k for k in("ellipse","rhombus","hexagon","swimlane")if k in c[4]or k in c[2]),"text"if"text"in c[2]and g("fillColor","none")=="none"and g("strokeColor","none")=="none"else"rect")
    rts[c[0]]=(ax,ay,max(1.,w),max(1.,h),kd);vs.append((c,ax,ay,w,h,kd,kd=="swimlane"or g("container")=="1"or"group"in c[2]or c[0]in pids or g("verticalAlign")=="top"and w*h>=25000));xs+=[ax,ax+w];ys+=[ay,ay+h]
  pw_,ph_,pd=_df(mr.get("pageWidth")),_df(mr.get("pageHeight")),24.
  _o=lambda a,s:0 if a and s>0 and min(a)>=0 else math.floor(min(a)-pd)if a else 0
@@ -342,7 +342,8 @@ def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
   return[f'<text x="{tx:.1f}" y="{y0+li*lh:.1f}" text-anchor="{an}" font-size="{fs:.1f}" fill="{fc}"'+(f'{bi(*rs[0][1:])}>{_he(rs[0][0])}</text>'if len(rs)==1 else f'>{"".join(f"<tspan{bi(b,i)}>{_he(t)}</tspan>"for t,b,i in rs)}</text>')for li,rs in enumerate(rl)]
  ct_,nd_=sorted([v for v in vs if v[6]],key=lambda v:-v[3]*v[4]),[v for v in vs if not v[6]]
  defs,gc,gn,ge_={},[],[],[]
- for bk,tgt in((ct_,gc),(nd_,gn)):
+ id_m={}
+ for bk,tgt,is_c in((ct_,gc,1),(nd_,gn,0)):
   for c,x,y,w,h,kd,_ in bk:
    kv=c[3];g=kv.get;ig="group"in c[2]and"fillColor"not in kv and"strokeColor"not in kv
    fl,sk=("none","none")if ig or kd=="text"else(_dcol(g("fillColor"),"#FFFFFF"),_dcol(g("strokeColor"),"#334155"))
@@ -352,8 +353,12 @@ def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
    if kd=="swimlane":ss=max(20.,min(h*.45,_df(g("startSize"),26)));ra=f' rx="{min(6.,h*.15):.1f}"'if rn else"";els=[rc_(x,y,w,h,f'{ra} fill="#fff" stroke="{_dq(sk)}" stroke-width="{sw:.2f}"{da}'),rc_(x,y,w,ss,ra+sa),*_dt(rl,x,y,w,ss,{**kv,"fontStyle":g("fontStyle","1")})]
    elif kd=="ellipse":els=[f'<ellipse cx="{cx:.1f}" cy="{cy:.1f}" rx="{w/2:.1f}" ry="{h/2:.1f}"{sa}/>',*_dt(rl,x,y,w,h,kv)]
    elif kd=="rhombus":els=[f'<polygon points="{cx:.1f},{y:.1f} {x+w:.1f},{cy:.1f} {cx:.1f},{y+h:.1f} {x:.1f},{cy:.1f}"{sa}/>',*_dt(rl,x,y,w,h,kv)]
+   elif kd=="hexagon":hx=min(w*.22,h*.45);els=[f'<polygon points="{x+hx:.1f},{y:.1f} {x+w-hx:.1f},{y:.1f} {x+w:.1f},{cy:.1f} {x+w-hx:.1f},{y+h:.1f} {x+hx:.1f},{y+h:.1f} {x:.1f},{cy:.1f}"{sa}/>',*_dt(rl,x,y,w,h,kv)]
    else:els=([rc_(x,y,w,h,(f' rx="{min(8.,h*.25,w*.25):.1f}"'if rn else"")+sa)]if not ig and kd!="text"else[])+_dt(rl,x,y,w,h,kv)
-   if els:tgt.append(f'<g id="{_sid(c[0])}"{oa("opacity","opacity")}>{"".join(els)}</g>')
+   if els:
+    sid=_sid(c[0]);id_m[c[0]]=sid;pt_=" ".join("".join(z[0]for z in r)for r in rl).strip()
+    da_a=(f' data-compartment-id="{sid}"'if is_c else f' data-entity-id="{sid}"')+(f' data-label="{_dq(pt_)}"'if pt_ else"")
+    tgt.append(f'<g id="{sid}"{da_a}{oa("opacity","opacity")}>{"".join(els)}</g>')
  for c in od:
   if not c[8]:continue
   kv=c[3];g=kv.get;ox,oy=ao(c[5]);wp=[(a+ox,b+oy)for a,b in c[15]];si,ti=rts.get(c[6]),rts.get(c[7])
@@ -376,6 +381,8 @@ def render_drawio_to_svg(drawio_path,out_svg_path,page_index=0):
    lw,lh=max(_ew("".join(z[0]for z in ln),fs)for ln in lr)+10,len(lr)*fs*1.28+4;dx,dy=ps[i+1][0]-ps[i][0],ps[i+1][1]-ps[i][1];mx,my=(ps[i][0]+ps[i+1][0])/2,(ps[i][1]+ps[i+1][1])/2
    bx,by=(mx+8,my-lh/2)if abs(dx)<abs(dy)*.7 else(mx-lw/2,my-lh-6)
    els+=[f'<rect data-halo="1" x="{bx:.1f}" y="{by:.1f}" width="{lw:.1f}" height="{lh:.1f}" rx="3" fill="#fff" fill-opacity="0.93"/>',*_dt(lr,bx,by,lw,lh,lkv,sc,10.5)]
-  ge_.append(f'<g id="{_sid(c[0])}">{"".join(els)}</g>')
+  ea_=(g("endArrow","classic")or"").strip().lower();epol="inhibition"if ea_ in("dash","bar","erone","ermandone","tee")else("binding"if ea_.startswith("diamond")else("catalysis"if ea_.startswith("oval")else("activation"if ea_ and ea_!="none"else"unspecified")))
+  esid=_sid(c[0]);el_s=" ".join("".join(z[0]for z in r)for r in lr).strip();sa_=(f' data-src="{_dq(id_m.get(c[6],c[6]))}"'if c[6]else"")+(f' data-dst="{_dq(id_m.get(c[7],c[7]))}"'if c[7]else"")+(f' data-label="{_dq(el_s)}"'if el_s else"")
+  ge_.append(f'<g id="{esid}" data-edge-id="{esid}" data-polarity="{epol}"{sa_}>{"".join(els)}</g>')
  op.write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="{vw}" height="{vh}" viewBox="{vx} {vy} {vw} {vh}" font-family="{_dq(_F)}">\n'+((f'<defs>{"".join(defs.values())}</defs>\n')if defs else"")+f'<rect id="drawio-bg" x="{vx}" y="{vy}" width="{vw}" height="{vh}" fill="#FFFFFF"/>\n'+"\n".join(f'<g id="drawio-layer-{n}">{"".join(a)}</g>'for n,a in(("compartments",gc),("nodes",gn),("edges",ge_))if a)+"\n</svg>\n",_U,newline="\n")
  return{"ok":T,"svg_path":_S(op),"backend":"stdlib_mxgraph","width":float(vw),"height":float(vh),"nodes":len(ct_)+len(nd_),"edges":len(ge_)}
