@@ -1,75 +1,96 @@
-# Minimal Illustrative Examples (Synthetic)
+# Minimal Synthetic Examples (Illustrative Only — Not Formal Case Outputs)
 
-> **Notice:** All inputs and outputs below are minimal synthetic examples illustrating the Skill interface and contract — never formal evaluation cases.
+All entities (`Ligand-X`, `Sensor-S1`, `Kinase-K1`, `Target-T1`, `Enz-E1`, `Met-0..3`) and numbers below are synthetic examples demonstrating the complete API and output contract.
 
-## Example 1: Create Quantitative Pathway + Embedded Matplotlib Panel
+## 1. Synthetic Input & Create + Quantitative Composite (`sk.Scene` + `plot_kit`)
 
-### Synthetic Input (`/input/`)
-- `case.json`: `{"case_id": "SYN_DEMO_01", "output_contract": {"required_keys": ["case_id","status","editable_source","export_artifact","content_map","compliance_checks","exceptions"]}}`
-- `notes.md`: Transmembrane receptor `R1` activates cytosolic kinase `K1` (`log2FC = +2.10, padj = 0.001`), which phosphorylates transcription factor `TF1` (`Ser45-P`) driving `*TargetA*` expression. Drug `Inh-X` inhibits `K1`.
+Synthetic `/input/quant.csv`:
+```csv
+entity,log2FC,qval
+Kinase-K1,2.20,0.0004
+Target-T1,-1.90,0.0021
+Regulator-N,NA,NA
+```
 
-### Minimal Generator (`work/build.py`)
 ```python
 import pathlib, sys
 sys.path.insert(0, "/skills/weekly-skill/scripts")
-import svg_defs as sd
+import svg_kit as sk, plot_kit as pk
 
-fig, ax = sd.bar_panel(
-    ["K1", "TargetA"], [2.10, 1.65], errs=[0.18, 0.15],
-    stars=["***", "**"], vlim=3.5, xlabel="log2FC", title="Synthetic Response", figsize=(4.2, 3.0),
+sc = sk.Scene(1400, 880, vlim=3.5, default_sr="notes.md", case_id="SYN-01")
+sc.header("Synthetic Signaling & Metabolic Composite", "Example: inline log2FC, ring_layout, and vector bar panel")
+sc.panel(24, 76, 860, 760, "A", "Mechanism")
+sc.comp("cyt", 44, 130, 820, 680, "Cytosol", kind="cytosol")
+sc.membrane(230, 130, 680, orient="v", label="Plasma membrane")
+sc.receptor("s1", 240, 270, "dimer", label="Sensor-S1", label_side="right")
+sc.node("lx", 120, 270, 110, 44, "Ligand-X", kind="cytokine")
+sc.node("k1", 460, 270, 120, 46, "Kinase-K1", kind="kinase", log2fc=2.20, ptm="P", sr="quant.csv")
+sc.node("t1", 690, 270, 120, 46, "Target-T1", log2fc=-1.90, lof=True, sr="quant.csv")
+sc.node("rn", 690, 390, 120, 46, "Regulator-N", is_na=True, sr="quant.csv")
+sc.edge("e1", "lx", "s1", "binding")
+sc.edge("e2", "s1", "k1", "activation")
+sc.edge("e3", "k1", "t1", "inhibition")
+
+# Cyclic metabolic ring via declarative ring_layout:
+rl = sk.ring_layout(440, 580, rx=150, ry=85, n=4)
+for i, (px, py) in enumerate(rl["nodes"]):
+    sc.node(f"m{i}", px, py, 108, 40, f"Met-{i}", kind="metabolite")
+sc.node("e1n", *rl["enzymes"][0], 110, 46, "Enz-E1", kind="enzyme", log2fc=1.85, sr="quant.csv")
+sc.edge("r0", "m0", "m1", "conversion")
+sc.edge("cat0", "e1n", "r0", "catalysis")
+sc.cofactor("cf0", "r0", "2 ATP -> 2 ADP + Pi", side=rl["cof_sides"][0])
+
+# Panel B quantitative chart:
+sc.panel(904, 76, 472, 460, "B", "Differential Expression")
+sc.add("annotations", pk.diverging_bar(["Kinase-K1", "Target-T1"], [2.20, -1.90], 920, 134, 440, 360,
+    vlim=3.5, qvals=[0.0004, 0.0021], show_q=True, xlabel="log2FC", prefix="pb"))
+
+sc.colorbar(920, 620, 220, 13, 3.5, "log2FC")
+sc.legend_badge("is_na", 920, 668, "NA (unmeasured)")
+sc.polarity_legend(920, 710, cols=2)
+pathlib.Path("work/fig.svg").write_text(
+    sc.to_svg(meta={"design_decisions": ["Shared RdBu vlim=3.5 across Panels A and B."]}),
+    "utf-8", newline="\n",
 )
-fg = sd.Fig(1200, 495, vlim=3.5, default_sr="notes.md", case_id="SYN_DEMO_01")
-fg.header("Synthetic R1\u2013K1 Signaling", "Illustrative example with quantitative panel")
-fg.comp("cyto", 40, 110, 660, 310, "Cytosol", "cytosol")
-fg.nucleus(440, 240, 230, 150, "nuc", "Nucleus", label_pos="tr")
-fg.bilayer(40, 100, 660, "h", 20)
-fg.receptor("r1", 160, 110, "R1", kind="dimer")
-fg.node("k1", 300, 200, 124, 52, "K1", kind="kinase", log2fc=2.10)
-fg.node("inhx", 160, 275, 108, 42, "Inh-X", kind="drug")
-fg.node("tf1", 555, 295, 116, 46, "TF1", kind="tf", ptm="P")
-fg.dna(465, 360, 180, genes=[(585, "TargetA", 72)])
-fg.edge("e1", "r1", "k1", "activation")
-fg.edge("e2", "inhx", "k1", "inhibition")
-fg.edge("e3", "k1", "tf1", "activation", label="Ser45-P")
-fg.mpl(fig, 730, 105, 430, 300, prefix="pb")
-fg.colorbar(740, 436, 180, 11)
-fg.legend(40, 456, cols=4)
-pathlib.Path("work/demo.svg").write_text(fg.to_svg(), "utf-8", newline="\n")
 ```
 
-### Illustrative Output (`/app/output/result.json`, Synthetic)
-```json
-{
-  "case_id": "SYN_DEMO_01",
-  "status": "complete",
-  "editable_source": {"path": "output/demo.svg", "format": "SVG", "version": 2, "canvas_px": [1200.0, 495.0], "edit_record": "output/edit_record.json"},
-  "export_artifact": {"render_tier": 1, "render_backend": "playwright", "rendered": true, "svg": "output/demo.svg", "png": {"path": "output/demo.png", "dpi": 300}, "pdf": {"path": "output/demo.pdf", "pages": 1}, "edit_record": "output/edit_record.json"},
-  "content_map": {"title": "Synthetic R1-K1 Signaling", "source_refs": ["notes.md"], "entities": [{"id": "r1", "label": "R1", "kind": "receptor", "source_ref": "notes.md"}, {"id": "k1", "label": "K1", "kind": "kinase", "log2fc": 2.1, "source_ref": "notes.md"}], "edges": [{"id": "e1", "src": "r1", "dst": "k1", "polarity": "activation", "directness": "direct", "source_ref": "notes.md"}], "compartments": [{"id": "cyto", "label": "Cytosol", "kind": "cytosol", "source_ref": "notes.md"}]},
-  "compliance_checks": {"audit_mode": "final", "pixel_inspection_performed": true, "topology": {"checked": true, "passed": true}, "edit_probe": {"passed": true}, "pdf_roundtrip": {"pages": 1, "text_recall": 1.0}},
-  "exceptions": []
-}
-```
+## 2. Lossless `.svg` / `.drawio` Edit, Honest `partial`, and `blocked` CLI
 
-## Example 2: Source-Preserving SVG / `.drawio` Edit & Partial / Blocked Modes
-
-### Surgical In-Place Edit (`work/edit_src.py`, Synthetic)
 ```python
 import sys
 sys.path.insert(0, "/skills/weekly-skill/scripts")
 import _svg_edit as se
 
-tree, root = se.load_svg("/input/source_pathway.svg")
-se.set_text(se.find_by_id(root, "lbl-kinase"), "Kinase-A (Alias1)")
-se.set_edge_marker(root, se.find_by_id(root, "edge-k-tf"), marker_end="url(#tbar-inh)", stroke="#B91C1C")
-se.save_svg_and_diff(tree, "/input/source_pathway.svg", "work/edited.svg", "work/edit_log.json")
-```
-```bash
-# Audit with element-level diff proof and outside-changed-pixel verification
-python -B "$S/export_audit.py" --mode checkpoint --run-script work/edit_src.py \
-  --svg work/edited.svg --intake work/intake_summary.json --out-dir /app/output \
-  --stem source_pathway_edited --diff-source /input/source_pathway.svg --edit-log work/edit_log.json
+tree, root = se.load_svg("/input/orig.svg")
+se.set_text(se.find_by_id(root, "lbl-k1"), "Kinase-K1 (P)")
+se.set_edge_marker(root, se.find_by_id(root, "e-k1-t1"), marker_end="mk-inh", stroke="#B91C1C")
+se.save_svg_and_diff(tree, "/input/orig.svg", "work/ed.svg", "work/edit_log.json", ["Phospho+inh"])
 
-# Honest blocked exit when primary input is missing or corrupt (no fabricated figure)
-python -B "$S/export_audit.py" --mode blocked --intake work/intake_summary.json --out-dir /app/output
+# Source-preserving .drawio edit:
+se.edit_drawio("/input/src.drawio", "work/ed.drawio",
+    [{"op": "set_label", "id": "c1", "label": "Updated Label"}], "work/edit_log.json")
 ```
-- **Partial / Conflict Disclosure:** When a supplementary table is absent or two sources conflict, tag affected nodes with `conflict="!"`, pass `meta={"conflict_notes": ["Table 1 (+1.8) vs Note B (-0.4) on TargetA"]}` to `fg.to_svg()`, and pass `--status partial` so `result.json["exceptions"]` records `DATA_CONFLICT_DISCLOSED` honestly.
+
+```bash
+S=/skills/weekly-skill/scripts
+# Checkpoint -> visually inspect work/preview_inspect.png -> seal
+python -B $S/audit_export.py --mode checkpoint --run-script work/build.py --svg work/fig.svg --intake work/intake_summary.json --out-dir /app/output
+python -B $S/audit_export.py --mode final --svg work/fig.svg --intake work/intake_summary.json --out-dir /app/output --preview-checked
+
+# Honest blocked delivery when primary inputs are missing/corrupt:
+python -B $S/audit_export.py --mode blocked --intake work/intake_summary.json --out-dir /app/output
+```
+
+## 3. Illustrative Output (`result.json`, Synthetic Example)
+
+```json
+{
+  "case_id": "SYN-01",
+  "status": "complete",
+  "editable_source": {"path": "/app/output/fig.svg", "format": "SVG", "version": 1, "canvas_px": [1400.0, 880.0], "edit_record": "/app/output/edit_record.json"},
+  "export_artifact": {"render_tier": 1, "rendered": true, "png": {"path": "/app/output/fig.png", "dpi": 300}, "pdf": {"path": "/app/output/fig.pdf", "pages": 1}},
+  "content_map": {"title": "Synthetic Signaling & Metabolic Composite", "entities": [{"id": "k1", "label": "Kinase-K1", "log2fc": 2.2, "source_ref": "quant.csv"}], "edges": [{"id": "e3", "src": "k1", "dst": "t1", "polarity": "inhibition"}], "design_decisions": ["Shared RdBu vlim=3.5 across Panels A and B."], "uncertainty": [], "human_confirmation_items": []},
+  "compliance_checks": {"audit_mode": "final", "pixel_inspection_performed": true, "defect_score": 0, "hard_blockers": [], "pdf_roundtrip": {"pages": 1, "passed": true}},
+  "exceptions": []
+}
+```
