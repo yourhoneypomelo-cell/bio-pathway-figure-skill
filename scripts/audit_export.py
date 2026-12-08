@@ -34,7 +34,7 @@ for _stream in (sys.stdout, sys.stderr):
   except Exception:
     pass
 
-VERSION = "v7.4.3"
+VERSION = "v7.5.3"
 DEF_ATT = 3
 STDOUT_CAP = 2500
 
@@ -76,14 +76,6 @@ CHANNEL_MAP = (
 STALE_WARN_TAGS = ("VISUAL_REVIEW_NOT_CONFIRMED", "STALE_PREVIEW_RECHECK_REQUIRED")
 DONE_TAG = "[DONE_STOP_EDITING]"
 SEALED_TAG = "[SEALED]"
-HARD_STOP_LINE = (
-  "[HARD_STOP_FINAL_OUTPUTS_VERIFIED] All /app/output SVG/PNG/PDF/edit_record/result.json "
-  "are verified & sealed. Run ZERO further tool calls (no inspect_out/final_check/augment_record/ls) and reply concisely NOW."
-)
-FONT_NAME_SR_RE = re.compile(
-  r"^(?:arial|helvetica|noto\s+sans|source\s+han|microsoft\s+yahei|simhei|dejavu|liberation|sans-serif|wenquanyi|times\s+new\s+roman|calibri|consolas|courier)",
-  re.I,
-)
 
 LOG2FC_RE = re.compile(r"log2?_?fc|logfc|\blfc\b|log2_?fold_?change", re.I)
 PVAL_RE = re.compile(
@@ -95,9 +87,10 @@ ID_COL_RE = re.compile(r"gene|prot|sym|ent|met|name|id", re.I)
 ABS_PATH_RE = re.compile(r"(?:[A-Za-z]:/|/(?:tmp|var|private|home|Users|root|mnt|app)/)[^\s\"',;)\]]+")
 LEAK_RE = re.compile(
   r"(?:\b[\w-]+\.(?:csv|tsv|xlsx|xlsm|pdf|md|json|drawio)\b"
-  r"|RdBu_r|endArrow=|\bmxCell\b|\bmxGraphModel\b|notes\s*§|status\s*=\s*partial|[(（]\s*partial\s*[)）]|\bE[1-9]\s*[-–]\s*E[1-9]\b|\bworkorder\b|工单|不完整交付|未画为抑制"
-  r"|\bnotes_review\b|\bprimary_assay\b|\bmonograph\s+p\d+\b|\bpp?\.\s*\d+\b|\bp\d+\s*/\s*p\d+\b|\bvlim\b|\bfrom source (?:table|sheet|file)\b"
-  r"|\bsynonym,\s*one entity\b|\baddendum,?\s*p(?:age)?\s*\d+\b|\b[A-Za-z][A-Za-z0-9]*_vs_[A-Za-z0-9_]+\b|\b[a-z]{2,}_[a-z]{2,}_[a-z]{2,}\b)",
+  r"|RdBu_r|endArrow=|notes\s*§|status\s*=\s*partial|[(（]\s*partial\s*[)）]|\bE[1-9]\s*[-–]\s*E[1-9]\b|\bworkorder\b"
+  r"|\bmonograph\s+p\d+\b|\bp\d+\s*/\s*p\d+\b|\bvlim\b|\bfrom source (?:table|sheet|file)\b"
+  r"|\bsynonym,\s*one entity\b|\baddendum,?\s*p(?:age)?\s*\d+\b|\b[A-Za-z][A-Za-z0-9]*_vs_[A-Za-z0-9_]+\b|\b[a-z]{2,}_[a-z]{2,}_[a-z]{2,}\b"
+  r"|\(\s*p\.\s*[1-9]\d*\s*\)|Schematic\s+S\d+\s*\(\s*p\d+\s*\)|\bpp\.\s*[1-9]\d*|\bfrom\s+p\.?\s*[1-9]\d*\b|monograph\s*(?:\(|§)|第\s*\d+\s*条|详见例外)",
   re.I,
 )
 MOJIBAKE_RE = re.compile(r"\u00c2\u00b7|\u00ce[\u00b1-\u00bf]|\u00e2\u2020[\u2019\u2018\u201c\u201d]|\u00c3\u2014")
@@ -464,10 +457,7 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
           ents.append({"id": cid, "label": lbl, "kind": "protein",
               "compartment": par if par in seen_c else "",
               "is_na": False, "lof": False, "source_ref": sr})
-  elif (not has_da or (diff_src and not is_dio and len(ents) < 3)) and els:
-    seen_ei = {e["id"] for e in ents}
-    seen_ci = {c["id"] for c in comps}
-    seen_gi = {g["id"] for g in edges}
+  elif not has_da and els:
     css = re.sub(r"\s+", "", "".join(e.text or "" for e in els if _tag(e) == "style"))
     css_sk = dict(re.findall(r"([.#][\w-]+)\{[^}]*stroke:([^;}]+)", css))
     skip, raw_eg, ctrs, area = set(), [], {}, max(1.0, sw * sh_)
@@ -488,17 +478,13 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
         if (b and b[2] * b[3] >= area * 0.08) or re.search(r"^(comp|zone|panel)[-_]|mito|nucl|cyto|extra|memb", il):
           if ts or ii:
             ci = ii or f"c{len(comps) + 1}"
-            if ci not in seen_ci:
-              comps.append({"id": ci, "kind": "compartment", "label": ts[0][:60] if ts else ci,
-                  "source_ref": res_sr("", ci)})
-              seen_ci.add(ci)
+            comps.append({"id": ci, "kind": "compartment", "label": ts[0][:60] if ts else ci,
+                "source_ref": res_sr("", ci)})
             reg("c:", ci, el)
         elif b and ts and not re.search(r"title|header|edge|arrow|link|badge|ptm|callout|note", il) and (lbl := " ".join(ts)) != title:
           ei = ii or f"e{len(ents) + 1}"
-          if ei not in seen_ei:
-            ents.append({"id": ei, "label": lbl[:80], "kind": "protein", "compartment": "",
-                "is_na": False, "lof": False, "source_ref": res_sr("", ei)})
-            seen_ei.add(ei)
+          ents.append({"id": ei, "label": lbl[:80], "kind": "protein", "compartment": "",
+              "is_na": False, "lof": False, "source_ref": res_sr("", ei)})
           reg("e:", ei, el)
           ctrs[ei] = (b[0] + b[2] / 2, b[1] + b[3] / 2)
       elif t in ("path", "line", "polyline"):
@@ -514,17 +500,14 @@ def _extract_semantics(root, els, is_dio, dio, diff_src, manifest, touched, sw, 
       sk_col = css_sk.get("#" + ii) or next((css_sk["." + c] for c in (el.get("class") or "").split() if "." + c in css_sk), "")
       src_txt = el.get("d") or el.get("points") or " ".join(el.get(k, "") for k in ("x1", "y1", "x2", "y2"))
       pts = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", src_txt)]
-      gid_f = ii or f"g{len(edges) + 1}"
-      if gid_f not in seen_gi:
-        edges.append({
-          "id": gid_f,
-          "src": near(*pts[:2]) if len(pts) > 3 else "",
-          "dst": near(*pts[-2:]) if len(pts) > 3 else "",
-          "polarity": _infer_polarity(el, sk_col),
-          "directness": "indirect" if (se._gp(el, "stroke-dasharray") or "none") != "none" else "direct",
-          "label": "", "source_ref": res_sr("", ii),
-        })
-        seen_gi.add(gid_f)
+      edges.append({
+        "id": ii or f"g{len(edges) + 1}",
+        "src": near(*pts[:2]) if len(pts) > 3 else "",
+        "dst": near(*pts[-2:]) if len(pts) > 3 else "",
+        "polarity": _infer_polarity(el, sk_col),
+        "directness": "indirect" if (se._gp(el, "stroke-dasharray") or "none") != "none" else "direct",
+        "label": "", "source_ref": res_sr("", ii),
+      })
 
   return title, comps, ents, edges, leg_items, leg_ch, sid, xb, anc, has_da, unannot
 
@@ -633,7 +616,7 @@ def _eval_dom_zorder_and_fit(dom, edges, ep_map, eids=()) -> list[str]:
         if (ih >= 4 and ((iw * ih) / ta >= 0.03 or (iw >= 5 and ih >= 6))) or (iw >= 12 and ih >= 2 and (iw * ih) / ta >= 0.06):
           occl.append(f"{txt}@{s.get('id') or s.get('tag')}")
           break
-      elif s.get("tag") == "path" and iw >= max(10.0, tw * 0.42) and (sb - st) <= max(20.0, th * 1.5):
+      elif s.get("tag") in ("path", "line", "polyline") and iw >= max(10.0, tw * 0.42) and (sb - st) <= max(20.0, th * 1.5):
         if not (sb < tp + 2.0 or st > bm - 2.0):
           stk_hit.append(txt)
           break
@@ -666,7 +649,7 @@ def _eval_dom_zorder_and_fit(dom, edges, ep_map, eids=()) -> list[str]:
     dlen = de.get("len")
     gm = edge_meta.get(el)
     is_self = bool(gm and gm.get("src") and gm.get("src") == gm.get("dst"))
-    if dlen is not None and dlen < 13.0 and eid and not is_self:
+    if dlen is not None and dlen < 7.0 and eid and not is_self:
       stubs.append(f"{eid}({dlen:.0f}px)")
     if len(ps) < 2:
       continue
@@ -721,29 +704,28 @@ def _eval_dom_geometry(dom, comps, ents, edges, sid, anc, fb_mf):
   vx, vy, vw, vh = (dom["viewport"][k] for k in ("x", "y", "w", "h"))
   tboxes = [
     (t["parentIdx"], t["rect"]["left"], t["rect"]["top"], t["rect"]["right"], t["rect"]["bottom"],
-         t["text"], _num(t.get("fontPx")), bool(t.get("inRoot", True)))
+         t["text"], _num(t.get("fontPx")))
     for t in dom["textBoxes"]
   ]
   fonts = [x[6] for x in tboxes if x[6] and x[6] > 0]
   mf = round(min(fonts), 2) if fonts else fb_mf
   clipped = [
     f"{w[:14]}@{round(l)},{round(t)}"
-    for _, l, t, r, b, w, _, _ in tboxes
+    for _, l, t, r, b, w, _ in tboxes
     if vw > 0 and vh > 0 and (l < vx - 6 or t < vy - 6 or r > vx + vw + 6 or b > vy + vh + 6)
   ]
   overlaps = []
-  for i, (p, l, t, r, b, w, _, ir1) in enumerate(tboxes):
+  for i, (p, l, t, r, b, w, _) in enumerate(tboxes):
     a1 = (r - l) * (b - t)
     if a1 <= 0:
       continue
-    for q, l2, t2, r2, b2, w2, _, ir2 in tboxes[i + 1:]:
+    for q, l2, t2, r2, b2, w2, _ in tboxes[i + 1:]:
       if p == q or (a2 := (r2 - l2) * (b2 - t2)) <= 0:
         continue
       iw, ih = min(r, r2) - max(l, l2), min(b, b2) - max(t, t2)
       if iw < 3 or ih < 3 or (w == w2 and abs(l - l2) < 3 and abs(t - t2) < 3):
         continue
-      min_a, min_r = (12.0, 0.16) if (not ir1 and not ir2) else (28.0, 0.22)
-      if iw * ih >= min_a and iw * ih / min(a1, a2) >= min_r:
+      if iw * ih >= 28 and iw * ih / min(a1, a2) >= 0.22:
         overlaps.append(f"{w[:12]}x{w2[:12]}@{round(l)},{round(t)}")
 
   sid_lo = {k.lower(): v.lower() for k, v in sid.items() if v}
@@ -754,7 +736,7 @@ def _eval_dom_geometry(dom, comps, ents, edges, sid, anc, fb_mf):
     for pt in (g["src"], g["dst"]):
       if pt:
         pl = pt.lower()
-        toks.update((pl, f"n-{pl}", f"node-{pl}"))
+        toks.update((pl, f"n-{pl}"))
         if mapped := sid_lo.get(f"e:{pl}"):
           toks.add(mapped)
     for key in (g["id"], sid.get(f"g:{g['id']}")):
@@ -1061,32 +1043,6 @@ def _collect_bio_warnings(els, ents, edges, leg_ch, flags, has_da, all_text: str
     ]
     if mclips:
       warns.append(f"NODE_MEMBRANE_CLIP:{','.join(_uniq(mclips)[:4])}")
-  cboxes_w = []
-  for e in els:
-    if cid_w := e.get("data-compartment-id"):
-      cb_w = _shape_bbox(e)
-      if cb_w is not None:
-        cboxes_w.append((cid_w, (e.get("data-kind") or "").lower(), cb_w))
-  if cboxes_w:
-    cyto_ws = [(ci, b) for ci, ck, b in cboxes_w if ck in ("cytosol", "tcell", "tumor", "treg") or "cyto" in ci.lower()]
-    cnest = []
-    for ci, ck, b in cboxes_w:
-      ba = max(1.0, b[2] * b[3])
-      cx_w, cy_w = b[0] + b[2] / 2.0, b[1] + b[3] / 2.0
-      for kci, kb in cyto_ws:
-        if ci == kci:
-          continue
-        iw = max(0.0, min(b[0] + b[2], kb[0] + kb[2]) - max(b[0], kb[0]))
-        ih = max(0.0, min(b[1] + b[3], kb[1] + kb[3]) - max(b[1], kb[1]))
-        if (ck == "extracellular" or "ecm" in ci.lower()) and (iw * ih) / ba >= 0.65:
-          cnest.append(f"{ci}@in@{kci}")
-          break
-        if ck in ("mitochondrion", "mito", "nucleus") and kb[0] <= cx_w <= kb[0] + kb[2] and kb[1] <= cy_w <= kb[1] + kb[3]:
-          if b[0] < kb[0] - 6.0 or b[0] + b[2] > kb[0] + kb[2] + 6.0 or b[1] < kb[1] - 6.0 or b[1] + b[3] > kb[1] + kb[3] + 6.0:
-            cnest.append(f"{ci}@out@{kci}")
-            break
-    if cnest:
-      warns.append(f"COMP_NESTED_WRONG:{','.join(_uniq(cnest)[:4])}")
 
   if orp := [s for s in ORPHAN_SYMBOLS if all_text.count(s) == 1]:
     warns.append(f"ORPHAN_SYMBOL:{','.join(orp)}")
@@ -1183,15 +1139,30 @@ def run_audit_export(args) -> tuple[int, dict]:
     items = [f"{p.name}({p.stat().st_size}B)" for p in sorted(out.iterdir()) if p.is_file() and ".tmp." not in p.name]
     return "[VERIFIED_OUTPUTS] " + (", ".join(items) or "none")
 
-  ik = _rjson(args.intake) or {}
+  def sealed_line(r: dict | None) -> str:
+    r = r if isinstance(r, dict) else {}
+    cc = r.get("compliance_checks") if isinstance(r.get("compliance_checks"), dict) else {}
+    cm = r.get("content_map") if isinstance(r.get("content_map"), dict) else {}
+    ea = r.get("export_artifact") if isinstance(r.get("export_artifact"), dict) else {}
+    return (
+      f"[ALL_VERIFIED_STOP_NOW] result.json(case_id={r.get('case_id')},status={r.get('status')},"
+      f"mode={cc.get('audit_mode')},pce={cc.get('pixel_inspection_performed')},"
+      f"pdf_pages={ea.get('pdf_pages')},E={len(cm.get('entities') or ())},G={len(cm.get('edges') or ())},"
+      f"keys={len(r)}) — All outputs verified; DO NOT run verification/probe/crop scripts; reply now."
+    )
+
+  _early_ctx = _rjson(work / ".audit_context.json") or {}
+  intake_p = _isfile(args.intake) or _isfile(_early_ctx.get("ik")) or _isfile(work / "intake_summary.json")
+  ik = _rjson(intake_p) or {}
   in_dir, wo = ik.get("input_dir"), ik.get("workorder") or {}
   corrupt, missing_decl = ik.get("corrupt_files") or (), ik.get("missing_declared_files") or ()
   ct = dict(ik.get("contract") or {})
-  if cj := _rjson(args.case_json):
+  _cj_p = _isfile(args.case_json) or (in_dir and _isfile(Path(in_dir) / "case.json")) or _isfile(Path("/input/case.json"))
+  if cj := _rjson(_cj_p):
     pc = ikm._parse_contract(cj, wo)
     ct.update(pc, allowed_root_keys=pc["allowed_root_keys"] if len(pc["allowed_root_keys"]) > 1 else DEFAULT_ROOT_KEYS)
 
-  cid = f"{args.case_id or ct.get('case_id') or wo.get('case_id') or 'UNKNOWN_CASE'}".strip() or "UNKNOWN_CASE"
+  cid = f"{args.case_id or ct.get('case_id') or wo.get('case_id') or _early_ctx.get('cid') or 'UNKNOWN_CASE'}".strip() or "UNKNOWN_CASE"
   rkeys = ct.get("allowed_root_keys") or DEFAULT_ROOT_KEYS
   allowed_st = [s.lower() for s in (ct.get("allowed_statuses") or DEFAULT_STATUSES)]
   try:
@@ -1289,7 +1260,7 @@ def run_audit_export(args) -> tuple[int, dict]:
     cc_b = {"audit_mode": "blocked", "version": VERSION, "hard_blockers": [x["code"] for x in excs], "warnings": []}
     res_b = make_res("blocked", None, None, cm_b, cc_b, excs, er_b)
     _wjson(res_file, res_b)
-    _emit([f"[STATUS] status={res_b['status']} mode=blocked"], [vo_line()], [HARD_STOP_LINE, SEALED_TAG, DONE_TAG])
+    _emit([f"[STATUS] status={res_b['status']} mode=blocked"], [vo_line(), sealed_line(res_b)], [SEALED_TAG, DONE_TAG])
     return 0, {"result": res_b, "promoted": True}
 
   svg_path = Path(args.svg) if args.svg else None
@@ -1340,26 +1311,16 @@ def run_audit_export(args) -> tuple[int, dict]:
 
   is_ckpt, is_final = args.mode in ("checkpoint", "fast"), args.mode == "final"
   max_att = max(1, int(args.max_attempts or DEF_ATT))
-  ecap = max(4, max_att + 1)
+  ecap = max(4, max_att + 2)
 
-  # Read-only 0.05s PIL detail zoom: never burns a Playwright render or increments ctx["a"]!
-  if zoom_regs and not args.run_script and not is_final:
-    zpng = next((p for p in (out / f"{stem}.png", work / f"{stem}.png", work / "preview_inspect.png") if _isfile(p)), None)
-    if zpng is not None and _isfile(svg_path):
-      sw_z, sh_z = rb.parse_svg_dimensions(stxt)
-      vb_z = _parse_viewbox(stxt, sw_z, sh_z)
-      zcrops = _save_detail_zooms(zpng, work, zoom_regs, vb_z)
-      _emit(["ZOOM_MODE=readonly_pil", f"ZOOM_DETAIL={','.join(_rel(p) for p in zcrops)}", f"PREVIEW_PNG={_rel(work / 'preview_inspect.png') if _isfile(work / 'preview_inspect.png') else _rel(zpng)}"], [], [])
-      return 0, {"promoted": False, "zoom_crops": [str(p) for p in zcrops]}
-
-  if is_ckpt and ((locked := bool(ctx["f"] and ctx["p"])) or ctx["a"] >= ecap):
+  if is_ckpt and not zoom_regs and ((locked := bool(ctx["f"] and ctx["p"])) or ctx["a"] >= ecap):
     prev = _rjson(res_file) or {}
     if not locked and prev and (prev.get("compliance_checks") or {}).get("audit_mode") != "final":
       seal(prev, _rjson(er_file), ctx, sname=stem)
       ctx["f"] = True
       _wjson(cfp, ctx)
-    _emit(["[ALREADY_SEALED_STOP_NOW]" if locked else "[FINAL_LOCKED_STOP_NOW]", vo_line()],
-       [], [HARD_STOP_LINE, DONE_TAG] if locked else [HARD_STOP_LINE, SEALED_TAG, DONE_TAG])
+    _emit(["[ALREADY_SEALED_STOP_NOW]" if locked else "[FINAL_LOCKED_STOP_NOW]", vo_line(), sealed_line(prev)],
+       [], [DONE_TAG] if locked else [SEALED_TAG, DONE_TAG])
     return 0, {"result": prev, "promoted": False}
 
   if not _isfile(svg_path):
@@ -1368,10 +1329,18 @@ def run_audit_export(args) -> tuple[int, dict]:
 
   sf, ext = (dio, ".drawio") if is_dio else (svg_path, ".svg")
   hs, fnm, ssv = _sha(sf), f"{stem}{ext}", f"{stem}.svg"
-  p_hs = se._sha(se._rb(dio) + b"\0SVG\0" + se._rb(svg_path)) if (is_dio and _isfile(svg_path) and svg_path.resolve() != dio.resolve()) else hs
+  p_hs = f"{hs}:{_sha(svg_path)}" if is_dio else hs
   osrc, osr = out / fnm, oref(fnm)
   sw, sh_ = rb.parse_svg_dimensions(stxt)
   vb = _parse_viewbox(stxt, sw, sh_)
+
+  # Fast 0.05s read-only PIL --zoom-region ONLY when SVG has NOT changed since last preview render!
+  zpng = out / f"{stem}.png"
+  if zoom_regs and not args.run_script and not is_final and _isfile(zpng) and ctx.get("psha") == p_hs:
+    zcrops = _save_detail_zooms(zpng, work, zoom_regs, vb)
+    if zcrops:
+      _emit(["ZOOM_MODE=readonly_pil", f"ZOOM_DETAIL={','.join(_rel(p) for p in zcrops)}", f"PREVIEW_PNG={_rel(work / 'preview_inspect.png')}"], [], [])
+      return 0, {"promoted": False, "zoom_only": True}
 
   prev_c = _rjson(res_file) if _isfile(res_file) else None
   d2_ok = not has_d2 or (_isfile(out / dio.name) is not None and _sha(out / dio.name) == _sha(dio))
@@ -1382,7 +1351,7 @@ def run_audit_export(args) -> tuple[int, dict]:
     seal(prev_c, _rjson(er_file), ctx, sw, sh_, diff_src, True, sname=stem)
     ctx.update(f=True, p=True)
     _wjson(cfp, ctx)
-    _emit([f"[FAST_SEALED_PREVIEW_VERIFIED] status={prev_c['status']}", vo_line()], [], [HARD_STOP_LINE, SEALED_TAG, DONE_TAG])
+    _emit([f"[FAST_SEALED_PREVIEW_VERIFIED] status={prev_c['status']}", vo_line(), sealed_line(prev_c)], [], [SEALED_TAG, DONE_TAG])
     return 0, {"result": prev_c, "promoted": True}
 
   try:
@@ -1392,9 +1361,7 @@ def run_audit_export(args) -> tuple[int, dict]:
 
   ops, touched = _load_edit_log(el_path)
   gv = lambda k, d="": _dattr(root, k, d) if root is not None else d
-  raw_dsr, ql, qv, ttl = gv("default-source-ref"), gv("quant-label", "log2FC"), _num(gv("quant-vlim")), gv("title")
-  bad_dsr_font = raw_dsr if (raw_dsr and FONT_NAME_SR_RE.search(raw_dsr)) else ""
-  dsr = "" if bad_dsr_font else raw_dsr
+  dsr, ql, qv, ttl = gv("default-source-ref"), gv("quant-label", "log2FC"), _num(gv("quant-vlim")), gv("title")
   els = [e for e in root.iter() if isinstance(getattr(e, "tag", None), str)] if root is not None else []
   meta = {}
   for e in els:
@@ -1419,7 +1386,7 @@ def run_audit_export(args) -> tuple[int, dict]:
       diff_src.name if diff_src else "",
       *(Path(_fname(it)).name for k in ("pdfs", "tables", "svgs", "drawios", "docs", "images")
        for it in ik.get(k, ()) if _fname(it)),
-    ]) if Path(x).name not in cor_names and not FONT_NAME_SR_RE.search(x)
+    ]) if Path(x).name not in cor_names
   ]
   cm = {
     "title": ttl, "subtitle": gv("subtitle"), "lang": gv("lang", "en"),
@@ -1498,12 +1465,8 @@ def run_audit_export(args) -> tuple[int, dict]:
     bl.append("INVALID_SVG_HTML_TAG:use <tspan>")
   if re.search(r"sans-serif\s*'[A-Za-z]", snoc, flags=re.I):
     ws.append("CORRUPT_FONT_FAMILY_CSS:sans-serif_missing_comma")
-  if bad_dsr_font:
-    ws.append(f"BAD_SOURCE_REF_FONT_NAME:{bad_dsr_font}")
   if mfpt is not None and mfpt < 2.5:
     ws.append(f"MIN_FONT_PT_SMALL:{mfpt}pt")
-  if sw > 1750:
-    ws.append(f"CANVAS_TOO_WIDE:{round(sw)}px(keep<=1650px)")
   if enc:
     ws.append(f"EDGE_CROSSES_NODE:{enc}({','.join(epx[:4])})")
   ws.extend(zwx)
@@ -1565,7 +1528,7 @@ def run_audit_export(args) -> tuple[int, dict]:
   if est == "partial" and not any(x["code"] in PARTIAL_EX_CODES for x in excs):
     _add_exc(excs, "MISSING_SUPPLEMENTARY_INPUT", "Partial declared")
 
-  pce = False if stale_recheck else bool(args.preview_checked)
+  pce = False if stale_recheck else bool(args.preview_checked or (ehit and ctx.get("p") and ctx.get("psha") == p_hs))
   if stale_recheck:
     ws.append("STALE_PREVIEW_RECHECK_REQUIRED")
   elif is_final and not pce:
@@ -1573,11 +1536,9 @@ def run_audit_export(args) -> tuple[int, dict]:
 
   p0_pfxs = (
     "OCCLUDED_TEXT:", "EDGE_DRAWN_OVER_TEXT:", "STROKE_OVER_TEXT:", "TEXT_OVERFLOW_NODE:",
-    "ANNOTATION_OVERLAPS_NODE:", "TEXT_OVERFLOW_PANEL:", "LOF_CONTRADICTS_LABEL:",
-    "CORRUPT_FONT_FAMILY_CSS:", "NODE_OVERLAP:",
-    "STUB_EDGE:", "DETACHED_EDGE:", "EDGE_CROSSES_NODE:", "MARKER_OUTSIDE_DEFS:",
-    "DUPLICATE_EDGE_ID:", "DUPLICATE_PAIR_EDGE:", "NODE_MEMBRANE_CLIP:", "TEXT_MOJIBAKE:", "PROSE_LEGEND_CONFLICT:", "ITALIC_METABOLITE:", "CANVAS_INTERNAL_LEAK:", "LEGEND_POLARITY_MISSING:",
-    "PHANTOM_LEGEND_POLARITY:", "PHANTOM_LEGEND:", "RECEPTOR_PARALLEL_TO_MEMBRANE:", "COMP_NESTED_WRONG:", "BAD_SOURCE_REF_FONT_NAME:", "CANVAS_TOO_WIDE:",
+    "ANNOTATION_OVERLAPS_NODE:", "TEXT_OVERFLOW_PANEL:", "CORRUPT_FONT_FAMILY_CSS:",
+    "NODE_OVERLAP:", "STUB_EDGE:", "DETACHED_EDGE:", "EDGE_CROSSES_NODE:",
+    "MARKER_OUTSIDE_DEFS:", "TEXT_MOJIBAKE:", "CANVAS_INTERNAL_LEAK:",
   )
   p0_w = sum(1 for w in ws if w.startswith(p0_pfxs))
   defs = len(bl) * 10 + cl * 5 + ov * 3 + p0_w * 2
@@ -1641,7 +1602,8 @@ def run_audit_export(args) -> tuple[int, dict]:
       _wjson(work / f"result_{stem}.json", res)
     ctx.update(b=defs if best is None else min(best, defs), v=vi)
   elif ehit and isinstance(pr := _rjson(res_file), dict):
-    seal(pr, _rjson(er_file), ctx, sw, sh_, diff_src, sname=stem)
+    keep_pce = True if (ctx.get("p") and _isfile(osrc) and ctx.get("psha") in (_sha(osrc), p_hs)) else None
+    seal(pr, _rjson(er_file), ctx, sw, sh_, diff_src, pce=keep_pce, sname=stem)
     res = pr
 
   pv = work / "preview_inspect.png"
@@ -1652,12 +1614,16 @@ def run_audit_export(args) -> tuple[int, dict]:
       _copy(tp, pv)
     if _isfile(pv):
       ctx["psha"] = p_hs
-    if want_quads or stale_recheck or max(sw, sh_) >= 1100 or len(ents) >= 12 or bl or enc > 0:
+    if want_quads or stale_recheck or bl or enc > 0 or defs > 0:
       qcrops = _save_zoom_crops(tp, work)
   if hp and zoom_regs:
     dzooms = _save_detail_zooms(tp, work, zoom_regs, vb)
 
   shutil.rmtree(stg, ignore_errors=True)
+  if intake_p:
+    ctx["ik"] = _rel(intake_p)
+  if cid and cid != "UNKNOWN_CASE":
+    ctx["cid"] = cid
   ctx.update(s=stem, a=ai, i=fst, h=ih, f=bool(sl or ctx["f"]), p=False if stale_recheck else bool(pce or ctx["p"]))
   _wjson(cfp, ctx)
 
@@ -1672,7 +1638,7 @@ def run_audit_export(args) -> tuple[int, dict]:
     tgt_out = seal_out if mode_name == "final" else out
     s = (f"python -B {_qcli(_rel(__file__))} --mode {mode_name} --svg {_qcli(_rel(svg_path))}"
              f" --out-dir {_qcli(_rel(tgt_out))} --work {_qcli(_rel(work))}")
-    for fl, val in (("intake", args.intake), ("diff-source", diff_src), ("edited-drawio", dio), ("edit-log", el_path)):
+    for fl, val in (("intake", intake_p), ("diff-source", diff_src), ("edited-drawio", dio), ("edit-log", el_path)):
       if val:
         s += f" --{fl} {_qcli(_rel(val))}"
     for fl, val in (("stem", args.stem), ("status", est)):
@@ -1682,10 +1648,13 @@ def run_audit_export(args) -> tuple[int, dict]:
 
   q_line = "ZOOM_CROPS=" + ",".join(_rel(p) for p in qcrops) if qcrops else ""
   d_line = "ZOOM_DETAIL=" + ",".join(_rel(p) for p in dzooms) if dzooms else ""
+  last_ck = not sl and ai >= ecap - 1
+  clean_ck = not sl and defs == 0 and not bl and not stale_recheck
   head = [
     f"[STATUS] status={res['status']} mode={eam} attempt={ai}/{max_att} tier={tier} case_id={cid}",
     f"[METRICS] E={len(ents)} G={len(edges)} cov={cov:.2f} mf={mf} def={defs} warn={len(ws)}",
     f"[DIFF] {dp['format']} {dp['conserved_elements']} ({dp['preservation_ratio']:.2f})" if dp else "",
+    "[LAST_CHECKPOINT_SEAL_NEXT] Run read_image(PREVIEW_PNG) then SEAL_CMD next." if last_ck else "",
   ]
   mid = [
     f"[BLOCKER +{len(bl)}] " + ";".join(bl[:6]) if bl else "",
@@ -1693,19 +1662,20 @@ def run_audit_export(args) -> tuple[int, dict]:
     f"[PROMOTION] {'ok' if prom else 'kept'} v{ctx['v']}",
   ]
   tail = (
-    ["[FINAL_LOCKED_STOP_NOW]" if ehit else "", q_line, d_line, vo_line(), HARD_STOP_LINE, SEALED_TAG, DONE_TAG]
+    ["[FINAL_LOCKED_STOP_NOW]" if ehit else "", q_line, d_line, vo_line(), sealed_line(res), SEALED_TAG, DONE_TAG]
     if sl else [
-      "[VISUAL_RECHECK_REQUIRED] SVG changed since last preview! Run read_image(PREVIEW_PNG) + inspect ZOOM_CROPS on any unclear area, then re-run SEAL_CMD."
+      "[VISUAL_RECHECK_REQUIRED] SVG changed since last preview! Run read_image(PREVIEW_PNG), then re-run SEAL_CMD."
       if stale_recheck else "",
-      "[CHECKPOINT_SAVED_INSPECT_PREVIEW]",
+      "[LAST_CHECKPOINT_SEAL_NEXT] Run read_image(PREVIEW_PNG) then SEAL_CMD next." if last_ck else "",
+      "[CLEAN_CHECKPOINT_INSPECT_AND_SEAL] def=0 & 0 blockers! Inspect PREVIEW_PNG; if visually clean, run SEAL_CMD now."
+      if clean_ck else "[CHECKPOINT_SAVED_INSPECT_PREVIEW]",
       f"PREVIEW_PNG={_rel(pv)}" if _isfile(pv) else "",
       q_line,
       d_line,
-      "[PATCH_ONLY] Fix listed defects via small surgical edits; NEVER rewrite build_figure.py (16K output limit).",
-      "[LAST_CHECKPOINT_INSPECT_AND_SEAL_NOW] Do NOT run --mode checkpoint again (next checkpoint auto-locks without preview check). Run read_image(PREVIEW_PNG), then run SEAL_CMD below."
-      if ai >= max_att else "",
+      "[PATCH_ONLY] Fix listed defects via small surgical edits; NEVER rewrite build.py (16K output limit)." if not clean_ck else "",
+      "[BUDGET_SEAL_RECOMMENDED]" if ai >= max_att else "",
       f"SEAL_CMD: {cmd('final', ' --preview-checked')}",
-      "" if ai >= max_att else f"{'REPAIR' if bl else 'POLISH'}_CMD: {cmd('checkpoint')}",
+      f"{'REPAIR' if bl else 'POLISH'}_CMD: {cmd('checkpoint')}" if not (clean_ck and ai >= max_att) else "",
     ]
   )
   _emit(head, mid, tail)

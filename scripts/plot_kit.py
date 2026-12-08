@@ -6,6 +6,7 @@ import math
 import os
 import re
 import sys
+import warnings
 from pathlib import Path
 
 os.environ["MPLBACKEND"] = "Agg"
@@ -107,9 +108,11 @@ def _fit_4pl(xa, ya):
   sp = max(yhi - ylo, 1.0)
   p0 = [ylo, yhi, math.sqrt(xlo * xhi), -1.0 if ya[-1] > ya[0] else 1.0]
   try:
-    popt, _ = curve_fit(_hill, xa, ya, p0=p0, maxfev=4000,
-        bounds=([ylo - 0.35 * sp, ylo - 0.1 * sp, xlo * 0.01, -8.0],
-        [yhi + 0.1 * sp, yhi + 0.35 * sp, xhi * 100.0, 8.0]))
+    with warnings.catch_warnings():
+      warnings.simplefilter("ignore")
+      popt, _ = curve_fit(_hill, xa, ya, p0=p0, maxfev=4000,
+          bounds=([ylo - 0.35 * sp, ylo - 0.1 * sp, xlo * 0.01, -8.0],
+          [yhi + 0.1 * sp, yhi + 0.35 * sp, xhi * 100.0, 8.0]))
   except (RuntimeError, ValueError, FloatingPointError):
     return None
   return ((lambda g: _hill(g, *popt)), tuple(float(p) for p in popt)) if np.all(np.isfinite(popt)) else None
@@ -126,7 +129,7 @@ def _resolve_sig(sigs, ci, si, cat, ser, n_ser, base_idx):
     if isinstance(sigs[0], (list, tuple, np.ndarray)):
       raw = sigs[si][ci] if (si < len(sigs) and ci < len(sigs[si])) else ""
     else:
-      tgt = min((i for i in range(n_ser) if i not in base_idx), default=n_ser - 1)
+      tgt = max((i for i in range(n_ser) if i not in base_idx), default=n_ser - 1)
       raw = sigs[ci] if (si == tgt and ci < len(sigs)) else ""
   txt = _stars(raw)
   return "" if (txt and si in base_idx and _is_ns(txt)) else txt
@@ -332,7 +335,7 @@ def grouped_bar(
       ax.set_yticklabels(cats, fontsize=9.3, fontstyle=fst)
       ax.invert_yaxis()
       ax.set_xlim(lim_lo, lim_hi)
-      _style(ax, "x", "" if n_ser > 1 else title, xlabel=xlabel or ylabel, ylabel="" if not ylabel else "")
+      _style(ax, "x", "" if n_ser > 1 else title, xlabel=xlabel or ylabel, ylabel=ylabel if xlabel else "")
     else:
       ax.set_xticks(base_pos)
       ax.set_xticklabels(cats, fontsize=9.3, fontstyle=fst, rotation=25 if n_cat >= 5 else 0, ha="right" if n_cat >= 5 else "center")
@@ -354,20 +357,45 @@ def grouped_bar(
 def dose_response(
   conc, curves, x, y, w, h,
   xlabel="Concentration (\u00b5M, log scale)", ylabel="Viability (% of control)",
-  ic50_line=50.0, title="", fit_4pl=True, prefix=None,
+  ic50_line=50.0, title="", fit_4pl=True, prefix=None, ylim=None,
 ):
-  fig, ax = _new_fig(w, h)
+  def _norm_curves(raw):
+    if isinstance(raw, dict):
+      out = []
+      for k, v in raw.items():
+        if isinstance(v, dict):
+          out.append({"name": str(k), **v})
+        elif isinstance(v, (list, tuple)) and len(v) in (2, 3) and isinstance(v[0], (list, tuple, np.ndarray)):
+          rec = {"name": str(k), "y": v[0], "yerr": v[1]}
+          if len(v) == 3:
+            rec["ic50"] = v[2]
+          out.append(rec)
+        else:
+          out.append({"name": str(k), "y": v})
+      return out
+    return list(raw or ())
+
+  entries = _norm_curves(curves)
+  _cnames = [str((e.get("name") or e.get("label") or "") if isinstance(e, dict) else (e[0] if e else "")) for e in entries]
+  _cjk = bool(re.search(r"[\u4e00-\u9fff]", " ".join([str(xlabel or ""), str(ylabel or ""), str(title or ""), *_cnames])))
+  fig, ax = _new_fig(w, h, has_cjk=_cjk)
   try:
     cf = [_num(c) for c in conc]
-    if not cf or not curves:
+    if not cf or not entries:
       return _empty(ax, fig, x, y, w, h, title, prefix)
     drops, y_all = [], []
-    for i, rc in enumerate(curves):
+    for i, rc in enumerate(entries):
       is_d = isinstance(rc, dict)
-      name = str(rc.get("name", f"Curve {i + 1}") if is_d else rc[0])
-      ys = [_num(v) for v in (rc.get("y", []) if is_d else rc[1])]
-      ye = [_num(v) for v in rc["yerr"]] if (is_d and rc.get("yerr") is not None) else None
-      ic50 = _num(rc.get("ic50")) if is_d else math.nan
+      name = str((rc.get("name") or rc.get("label") or f"Curve {i + 1}") if is_d else rc[0])
+      raw_y = (next((rc[k] for k in ("y", "mean", "vals", "values") if rc.get(k) is not None), []) if is_d else rc[1])
+      ys = [_num(v) for v in raw_y]
+      raw_ye = (
+        next((rc[k] for k in ("yerr", "err", "sd", "sem", "std") if rc.get(k) is not None), None)
+        if is_d else (rc[2] if len(rc) >= 3 and isinstance(rc[2], (list, tuple, np.ndarray)) else None)
+      )
+      ye = [_num(v) for v in raw_ye] if raw_ye is not None else None
+      raw_ic50 = rc.get("ic50") if is_d else (rc[3] if len(rc) >= 4 else (rc[2] if len(rc) == 3 and not isinstance(rc[2], (list, tuple, np.ndarray)) else None))
+      ic50 = _num(raw_ic50)
       col = (rc.get("color") if is_d else None) or CB_PALETTE[i % len(CB_PALETTE)]
       mk = (rc.get("marker") if is_d else None) or MARKERS[i % len(MARKERS)]
       ls = (rc.get("ls") if is_d else None) or LINESTYLES[i % len(LINESTYLES)]
@@ -376,7 +404,8 @@ def dose_response(
       if not pts:
         continue
       xa, ya, ea = (np.array([p[j] for p in pts], dtype=float) for j in range(3))
-      y_all.extend(ya.tolist())
+      y_all.extend((ya + ea).tolist())
+      y_all.extend((ya - ea).tolist())
       fit = _fit_4pl(xa, ya) if fit_4pl else None
       if fit is not None:
         fn, (bot, top, ec50_f, slope) = fit
@@ -405,8 +434,12 @@ def dose_response(
     ax.set_xscale("log")
     ax.xaxis.set_minor_locator(LogLocator(base=10.0, subs=tuple(np.arange(2, 10) * 0.1)))
     ax.tick_params(axis="x", which="minor", length=2.2, width=0.6, colors="#64748B")
-    ylo = min(0.0, min(y_all) - 6.0)
-    ax.set_ylim(ylo, max(y_all) + max(8.0, (max(y_all) - ylo) * 0.12))
+    if isinstance(ylim, (list, tuple)) and len(ylim) == 2 and all(math.isfinite(_num(v)) for v in ylim):
+      ylo, yhi = float(_num(ylim[0])), float(_num(ylim[1]))
+    else:
+      ylo = min(0.0, min(y_all) - 6.0)
+      yhi = max(y_all) + max(8.0, (max(y_all) - ylo) * 0.12)
+    ax.set_ylim(ylo, yhi)
     if ic50_line is not None:
       ax.axhline(ic50_line, color="#64748B", linestyle="--", linewidth=0.9, alpha=0.8, zorder=1)
     for xv, yv, col in drops:

@@ -39,7 +39,7 @@ PALETTE = {
   },
 }
 _DATA_KEYS = frozenset({
-  "case_id", "title", "subtitle", "lang",
+  "case_id", "title", "subtitle", "lang", "status",
   "default_source_ref", "quant_label", "quant_vlim", "source_refs",
 })
 _PROMOTER_SKIP = frozenset({"val", "value", "adj", "min", "max", "id", "ref"})
@@ -237,9 +237,11 @@ def bilayer(x, y, length, orient="h", h=20, label="", sr=""):
     lbl = (f'<g data-memb-lbl="1">'
          + _rect(lx - hw / 2, ly - 11, hw, 14, "#FFFFFF", rx=3, fop=0.92, halo=True)
          + _txt(lx, ly, esc(label), 9.8, "#92400E", weight=600) + "</g>")
+  cl = re.sub(r"\s+", " ", str(label or "")).strip()
+  ca = f' data-compartment-id="membrane-{_MEMB_C}" data-compartment-kind="membrane" data-label="{esc(cl)}"' if cl else ""
   sa = f' data-source-ref="{esc(sr)}"' if sr else ""
   return (
-    f'<g id="membrane-{_MEMB_C}" data-membrane="1" data-membrane-orient="{"h" if is_h else "v"}"{sa}>'
+    f'<g id="membrane-{_MEMB_C}" data-membrane="1" data-membrane-orient="{"h" if is_h else "v"}"{ca}{sa}>'
     f'{_rect(x, y, bw, bh, "#FDF6E3", "#D97706", 0.9)}{lip}{lbl}</g>'
   )
 
@@ -609,6 +611,8 @@ def ring_layout(cx, cy, rx, ry, n, start_deg=-90.0, enz_offset=76.0):
 def split_ring_layout(cx, cy, rx, ry, top_n=2, bot_n=4, split_y=None, enz_offset=86.0):
   cx, cy, rx, ry = float(cx), float(cy), float(rx), float(ry)
   my = cy if split_y is None else float(split_y)
+  top_n = len(top_n) if isinstance(top_n, (list, tuple)) else top_n
+  bot_n = len(bot_n) if isinstance(bot_n, (list, tuple)) else bot_n
   top_n, bot_n = max(1, int(top_n)), max(1, int(bot_n))
   top_angs = [-90.0] if top_n == 1 else ([-148.0, -32.0] if top_n == 2 else [(-154.0 + i * (128.0 / (top_n - 1))) for i in range(top_n)])
   bot_angs = [90.0] if bot_n == 1 else ([32.0, 148.0] if bot_n == 2 else ([24.0, 64.0, 116.0, 156.0] if bot_n == 4 else [(24.0 + i * (132.0 / (bot_n - 1))) for i in range(bot_n)]))
@@ -779,25 +783,30 @@ def node_box(
 
 def legend_badge(kind, x, y, label="", text=""):
   k = str(kind or "").lower()
+  lbl_s, txt_s = str(label or "").strip(), str(text or "").strip()
   if k == "lof":
     g = (f'<circle cx="{x + 9:.1f}" cy="{y:.1f}" r="7.5" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.2"/>'
        + _txt(x + 9, y + 3.4, "\u00d7", 10, "#991B1B", weight=700))
     lg, tx = "lof", x + 24.0
+    disp = f"{lbl_s}: {txt_s}" if (lbl_s and txt_s and txt_s not in lbl_s) else (lbl_s or txt_s)
   elif k == "ptm":
-    if text and label and len(str(text).strip()) > 14 and len(str(label).strip()) <= 12:
-      label, text = text, label
-    pt = text or "P"
+    if txt_s and lbl_s and len(txt_s) > 14 and len(lbl_s) <= 12:
+      lbl_s, txt_s = txt_s, lbl_s
+    pt = txt_s or "P"
     pw = max(18.0, _text_w(pt, 9.0) + 6.0)
     g = _rect(x, y - 7.0, pw, 14.0, "#FEF3C7", "#B45309", 1.0, 7.0) + _txt(x + pw / 2.0, y + 3.2, esc(pt), 9, "#78350F", weight=700)
     lg, tx = "ptm", x + pw + 7.0
+    disp = lbl_s
   elif k == "conflict":
     g = (f'<circle cx="{x + 9:.1f}" cy="{y:.1f}" r="7.5" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.1"/>'
        + _txt(x + 9, y + 3.2, "\u26a0", 9.5, "#854D0E", weight=700))
     lg, tx = "conflict", x + 24.0
+    disp = f"{lbl_s}: {txt_s}" if (lbl_s and txt_s and txt_s not in lbl_s) else (lbl_s or txt_s)
   else:
     g = _rect(x, y - 7.0, 26.0, 14.0, "url(#pat-na-hatch)", "#64748B", 0.9, 3.0)
     lg, tx = "is_na", x + 33.0
-  lt = _txt(tx, y + 3.5, fmt_chem(label, 9.8), 9.8, "#334155", anchor="start") if label else ""
+    disp = f"{lbl_s}: {txt_s}" if (lbl_s and txt_s and txt_s not in lbl_s) else (lbl_s or txt_s)
+  lt = _txt(tx, y + 3.5, fmt_chem(disp, 9.8), 9.8, "#334155", anchor="start") if disp else ""
   return f'<g data-legend-group="{lg}">{g}{lt}</g>'
 
 def colorbar(x, y, w, h, vlim=3.5, label="log2FC"):
@@ -873,7 +882,14 @@ def embed_mpl(fig, x, y, w, h, prefix=None, lang=None):
     return "<style>" + re.sub(r"([^{}]+)(\{[^}]*\})", _rule, m.group(1)) + "</style>"
 
   inner = re.sub(r"<style[^>]*>(.*?)</style>", _scope, inner, flags=re.I | re.S)
-  return f'<svg id="{pref}r" xmlns:xlink="http://www.w3.org/1999/xlink" x="{x:g}" y="{y:g}" width="{w:g}" height="{h:g}" viewBox="{vb}">{inner}</svg>'
+  rid = f"{pref}r"
+  svg_out = f'<svg id="{rid}" xmlns:xlink="http://www.w3.org/1999/xlink" x="{x:g}" y="{y:g}" width="{w:g}" height="{h:g}" viewBox="{vb}">{inner}</svg>'
+  _PENDING_MPL.append((_MC, rid, svg_out))
+  if len(_PENDING_MPL) > 24:
+    del _PENDING_MPL[:-24]
+  return svg_out
+
+_PENDING_MPL: list[tuple[int, str, str]] = []
 
 def wrap_svg(w, h, body, defs=None, meta=None, **kw):
   if "font_family" not in kw and "font-family" not in kw:
@@ -884,11 +900,13 @@ def wrap_svg(w, h, body, defs=None, meta=None, **kw):
     if v is None or v == "":
       continue
     norm_k = k.replace("-", "_")
-    if norm_k in ("width", "height", "viewbox", "xmlns"):
+    if norm_k in ("width", "height", "viewbox", "xmlns", "path", "out", "out_path", "output", "file", "filepath"):
       continue
     if norm_k in _META_KEYS:
       if norm_k not in meta_out:
         meta_out[norm_k] = v
+      continue
+    if isinstance(v, str) and re.search(r"(?:^[A-Za-z]:[\\/]|^/(?:tmp|var|private|home|Users|root|mnt|app)/)", v.strip()):
       continue
     if norm_k == "source_ref":
       if not _FONT_NAME_RE.search(str(v).strip()) and "data-default-source-ref" not in resolved:
@@ -908,7 +926,7 @@ def wrap_svg(w, h, body, defs=None, meta=None, **kw):
        f'<![CDATA[{json.dumps(meta_out, ensure_ascii=False).replace("]]>", "]]]]><![CDATA[>")}]]></metadata>') if meta_out else ""
   return (
     f'<?xml version="1.0" encoding="UTF-8"?>\n'
-    f'<svg xmlns="http://www.w3.org/2000/svg" width="{w:g}" height="{h:g}" viewBox="0 0 {w:g} {h:g}"{attrs}>'
+    f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{w:g}" height="{h:g}" viewBox="0 0 {w:g} {h:g}"{attrs}>'
     f'{m_svg}\n{defs or ""}\n{_fix_ht(body)}\n</svg>\n'
   ).replace("\r", "")
 
@@ -953,8 +971,10 @@ class Scene:
     self.nodes: dict[str, tuple[float, float, float, float, str]] = {}
     self.edges: dict[str, EdgeGeom] = {}
     self.membranes: list[tuple[float, float, float, float, str]] = []
+    self._memb_entries: list[tuple[int, float, float, float, float, str]] = []
     self.panels: list[tuple[float, float, float, float]] = []
     self.comps: list[tuple[float, float, float, float]] = []
+    self._comp_hdrs: list[tuple[float, float, float, float]] = []
     self._cyto_boxes: list[tuple[float, float, float, float]] = []
     self._rec_label_boxes: list[tuple[str, float, float, float, float]] = []
     self._edge_label_boxes: list[tuple[float, float, float, float]] = []
@@ -963,6 +983,7 @@ class Scene:
     self._edge_eps: list[tuple[str, str, float, float, float, float]] = []
     self._custom_mks: dict[str, str] = {}
     self._leg_n = 0
+    self._mpl_seq = _MC
     self.used_polarities: list[str] = []
     self.used_directness: set[str] = set()
 
@@ -971,7 +992,13 @@ class Scene:
       self.layers[layer if layer in self.layers else "annotations"].append(svg_str)
     return self
 
-  def header(self, title, subtitle="", x=24, y=34):
+  def header(self, title="", subtitle="", x=24, y=34, **kw):
+    title = title or kw.get("t", "")
+    subtitle = subtitle or kw.get("sub", "")
+    if title:
+      self.svg_kw.setdefault("title", re.sub(r"<[^>]+>", "", str(title)).strip())
+    if subtitle:
+      self.svg_kw.setdefault("subtitle", re.sub(r"<[^>]+>", "", str(subtitle)).strip())
     t = _txt(x, y, fmt_chem(title, 18.5), 18.5, "#0F172A", anchor="start", weight=700)
     s = _txt(x, y + 21, fmt_chem(subtitle, 11.0), 11.0, "#475569", anchor="start") if subtitle else ""
     return self.add("annotations", t + s)
@@ -1007,7 +1034,7 @@ class Scene:
     return fx, fy, fw, fh
 
   def comp(self, cid, x, y, w, h, label="", kind="compartment", fill="#F4F7FA",
-       stroke="#CBD5E1", rx=10, sr="", label_pos="tl", label_color="#334155"):
+       stroke="#CBD5E1", rx=10, sr="", label_pos="tl", label_color="#334155", **_extra):
     x, y, w, h = self._clamp_in_panel(x, y, w, h)
     self.comps.append((float(x), float(y), float(w), float(h)))
     if (kind or "").lower() in ("cytosol", "tcell", "tumor", "treg") or "cyto" in str(cid or "").lower():
@@ -1018,6 +1045,9 @@ class Scene:
       pos = (label_pos or "tl").lower()
       lx, anc = (x + w / 2.0, "middle") if pos == "tc" else ((x + w - 14.0, "end") if pos == "tr" else (x + 14.0, "start"))
       lbl = _txt(lx, y + 20, esc(cl), 11.5, label_color, anchor=anc, weight=700)
+      hw = max(30.0, _text_w(cl, 11.5) + 8.0)
+      hx0 = (lx - hw / 2.0) if pos == "tc" else ((lx - hw) if pos == "tr" else lx)
+      self._comp_hdrs.append((hx0, float(y) + 6.0, hx0 + hw, float(y) + 25.0))
     g = f'<g{_comp_tag(cid, kind, cl, sr or self.default_sr)}>{_rect(x, y, w, h, fill, stroke, 1.25, rx)}{lbl}</g>'
     return self.add("compartments", g)
 
@@ -1030,6 +1060,13 @@ class Scene:
   def nucleus(self, x, y, w, h, cid="", label="Nucleus", sr="", **kw):
     x, y, w, h = self._clamp_in_cyto(*self._clamp_in_panel(x, y, w, h))
     self.comps.append((float(x) + 14.0, float(y) + 14.0, max(20.0, float(w) - 28.0), max(20.0, float(h) - 28.0)))
+    if label:
+      tw_n = max(30.0, _text_w(label, 11.0) + 8.0)
+      lp = str(kw.get("label_pos") or "tl").lower()
+      rx_n = min(float(w), float(h)) * 0.22
+      inset_n = max(16.0, min(rx_n * 0.72, float(w) * 0.24))
+      hx0_n = (float(x) + float(w) / 2.0 - tw_n / 2.0) if lp == "tc" else ((float(x) + float(w) - inset_n - tw_n) if lp == "tr" else (float(x) + inset_n))
+      self._comp_hdrs.append((hx0_n, float(y) + 9.0, hx0_n + tw_n, float(y) + 28.0))
     cid = cid or f"nuc{len(self.layers['compartments']) + 1}"
     return self.add("compartments", nucleus(x, y, w, h, cid, label, sr or self.default_sr, **kw))
 
@@ -1041,11 +1078,39 @@ class Scene:
     cid = cid or f"er{len(self.layers['compartments']) + 1}"
     return self.add("compartments", er_mesh(x, y, w, h, cid, label, sr or self.default_sr, **kw))
 
-  def membrane(self, x, y, length, orient="h", h=20, label="", sr=""):
-    is_h = orient == "h"
+  def membrane(self, *args, **kw):
+    al = list(args)
+    if al and isinstance(al[0], str):
+      al.pop(0)
+    x = al[0] if len(al) > 0 else kw.pop("x", 0)
+    y = al[1] if len(al) > 1 else kw.pop("y", 0)
+    length = al[2] if len(al) > 2 else kw.pop("length", kw.pop("len", kw.pop("w", 400)))
+    orient = kw.pop("orient", "h")
+    h = kw.pop("h", 20)
+    label = kw.pop("label", "")
+    sr = kw.pop("sr", "")
+    if len(al) > 3:
+      if isinstance(al[3], (int, float)):
+        h = al[3]
+      else:
+        orient = al[3]
+    if len(al) > 4:
+      if isinstance(al[4], (int, float)):
+        h = al[4]
+      elif al[4] in ("h", "v"):
+        orient = al[4]
+      else:
+        label = al[4]
+    if len(al) > 5 and not label:
+      label = al[5]
+    if len(al) > 6 and not sr:
+      sr = al[6]
+    is_h = str(orient).lower() != "v"
     bw, bh = (float(length), float(h)) if is_h else (float(h), float(length))
+    idx_m = len(self.layers["membranes"])
     self.membranes.append((float(x), float(y), bw, bh, "h" if is_h else "v"))
-    return self.add("membranes", bilayer(x, y, length, orient, h, label, sr or self.default_sr))
+    self._memb_entries.append((idx_m, float(x), float(y), bw, bh, "h" if is_h else "v"))
+    return self.add("membranes", bilayer(x, y, length, "h" if is_h else "v", h, label, sr or self.default_sr))
 
   def dna_locus(self, x, y, w, tss_x=None, direction=1, label="", color="#6366F1", sr="", **_extra):
     rungs = "".join(f"M{rx:.1f},{y - 3:.1f}V{y + 3:.1f}" for rx in range(int(x + 10), int(x + w - 6), 16))
@@ -1062,16 +1127,25 @@ class Scene:
     na = bool(kw.get("is_na", False))
     sub_disp = _fmt_fc_sub(label, sub, kw.get("log2fc"), show_fc and not na)
     aw, _ = _node_box_dims(w, label, sub_disp, kw.get("fs", 12.0), auto_fit)
-    nx = float(x)
+    nx, ny, fh = float(x), float(y), float(h)
     if self.comps:
-      cands = [c for c in self.comps if c[0] <= nx <= c[0] + c[2] and c[1] <= float(y) <= c[1] + c[3] and c[2] >= aw + 12.0]
+      cands = [c for c in self.comps if c[0] <= nx <= c[0] + c[2] and c[1] <= ny <= c[1] + c[3] and c[2] >= aw + 12.0]
       if cands:
-        cx, _, cw, _ = min(cands, key=lambda c: c[2] * c[3])
+        cx, cy, cw, ch = min(cands, key=lambda c: c[2] * c[3])
         clamped_x = max(cx + 6.0 + aw / 2.0, min(cx + cw - 6.0 - aw / 2.0, nx))
         if abs(clamped_x - nx) <= 38.0:
           nx = clamped_x
-    self.nodes[eid] = (nx, float(y), aw, float(h), "rect")
-    self.add("nodes", node_box(eid, nx, y, w, h, label, sub, **kw))
+        if ch >= fh + 16.0:
+          clamped_y = max(cy + 6.0 + fh / 2.0, min(cy + ch - 6.0 - fh / 2.0, ny))
+          if abs(clamped_y - ny) <= 38.0:
+            ny = clamped_y
+    for hx0, hy0, hx1, hy1 in self._comp_hdrs:
+      if min(nx + aw / 2.0, hx1 + 4.0) > max(nx - aw / 2.0, hx0 - 4.0) and ny - fh / 2.0 < hy1 + 3.0 and ny + fh / 2.0 > hy0:
+        cand_y = hy1 + 4.0 + fh / 2.0
+        if cand_y - ny <= 42.0:
+          ny = cand_y
+    self.nodes[eid] = (nx, ny, aw, fh, "rect")
+    self.add("nodes", node_box(eid, nx, ny, w, h, label, sub, **kw))
     return eid
 
   def _align_receptor_orient(self, x, y, orient):
@@ -1137,7 +1211,7 @@ class Scene:
 
   def edge(self, eid, src, dst, polarity="activation", directness="direct", label="",
        curve=0.0, pad=3.0, width=None, color=None, sr="", label_dx=0.0, label_dy=0.0,
-       weight=None, fs=9.5):
+       weight=None, fs=9.5, **_extra):
     if src not in self.nodes:
       raise KeyError(f"Scene.edge({eid!r}): unknown src {src!r}")
     x0, y0, w0, h0, s0 = self.nodes[src]
@@ -1174,7 +1248,7 @@ class Scene:
     self._edge_eps.append((src, dst, geom.sx, geom.sy, geom.ex, geom.ey))
     if polarity not in self.used_polarities and not (polarity == "unspecified" and directness == "hypothetical"):
       self.used_polarities.append(polarity)
-    if directness in ("indirect", "attenuated", "hypothetical"):
+    if directness in ("indirect", "attenuated", "hypothetical") and not (polarity == "unspecified" and directness == "indirect"):
       self.used_directness.add(directness)
     dcol, me, ms = _POL_STYLE.get(polarity, _POL_STYLE["activation"])
     col = _hex(color or dcol)
@@ -1251,7 +1325,7 @@ class Scene:
       self.add("edge_labels", edge_label(lx_f, ly_f, label, fs=fs, color=lcol))
     return geom
 
-  def cofactor(self, eid, target_edge, label, side="top", offset=28.0, span=40.0, color="#0F766E", sr=""):
+  def cofactor(self, eid, target_edge, label, side="top", offset=28.0, span=40.0, color="#0F766E", sr="", **_extra):
     if target_edge not in self.edges:
       raise KeyError(f"Scene.cofactor({eid!r}): unknown target_edge {target_edge!r}")
     if "conversion" not in self.used_polarities:
@@ -1266,20 +1340,90 @@ class Scene:
       nx, ny = -nx, -ny
     hs = span / 2.0
     is_pair = ("->" in str(label or "") or "\u2192" in str(label or ""))
-    if is_pair:
-      ax, ay = tg.mx - tx * hs + nx * offset, tg.my - ty * hs + ny * offset
-      bx, by = tg.mx + tx * hs + nx * offset, tg.my + ty * hs + ny * offset
-      cx, cy = tg.mx + nx * (8.0 - offset), tg.my + ny * (8.0 - offset)
-    else:
-      out_kw = re.search(r"\b(out|release|product|urea|fumarate|co2|pi|h2o|adp|amp|ppi|nad\+|nadp\+)\b", str(label or ""), re.I)
-      if out_kw:
-        ax, ay = tg.mx + nx * 3.0, tg.my + ny * 3.0
-        bx, by = tg.mx + tx * hs * 0.75 + nx * offset, tg.my + ty * hs * 0.75 + ny * offset
-        cx, cy = tg.mx + tx * hs * 0.2 + nx * (offset * 0.55), tg.my + ty * hs * 0.2 + ny * (offset * 0.55)
+    ew_c = max(18.0, _text_w(label, 9.0) + 8.0)
+    eh_c = 14.0
+
+    def _cof_geom(nnx, nny, tsh=0.0):
+      mx_, my_ = tg.mx + tx * tsh, tg.my + ty * tsh
+      if is_pair:
+        pts = (
+          mx_ - tx * hs + nnx * offset, my_ - ty * hs + nny * offset,
+          mx_ + tx * hs + nnx * offset, my_ + ty * hs + nny * offset,
+          mx_ + nnx * (8.0 - offset), my_ + nny * (8.0 - offset),
+        )
       else:
-        ax, ay = tg.mx - tx * hs * 0.75 + nx * offset, tg.my - ty * hs * 0.75 + ny * offset
-        bx, by = tg.mx + nx * 3.0, tg.my + ny * 3.0
-        cx, cy = tg.mx - tx * hs * 0.2 + nx * (offset * 0.55), tg.my - ty * hs * 0.2 + ny * (offset * 0.55)
+        out_kw = re.search(r"\b(out|release|product|urea|fumarate|co2|pi|h2o|adp|amp|ppi|nad\+|nadp\+)\b", str(label or ""), re.I)
+        if out_kw:
+          pts = (
+            mx_ + nnx * 3.0, my_ + nny * 3.0,
+            mx_ + tx * hs * 0.75 + nnx * offset, my_ + ty * hs * 0.75 + nny * offset,
+            mx_ + tx * hs * 0.2 + nnx * (offset * 0.55), my_ + ty * hs * 0.2 + nny * (offset * 0.55),
+          )
+        else:
+          pts = (
+            mx_ - tx * hs * 0.75 + nnx * offset, my_ - ty * hs * 0.75 + nny * offset,
+            mx_ + nnx * 3.0, my_ + nny * 3.0,
+            mx_ - tx * hs * 0.2 + nnx * (offset * 0.55), my_ - ty * hs * 0.2 + nny * (offset * 0.55),
+          )
+      if abs(nnx) > 0.65:
+        lx_, ly_ = mx_ + nnx * (offset + 9.0), my_ + nny * (offset + 9.0)
+        lcx = (lx_ - ew_c / 2.0 + 4.0) if nnx < 0 else (lx_ + ew_c / 2.0 - 4.0)
+      else:
+        lx_, ly_ = mx_ + nnx * (offset + 14.0), my_ + nny * (offset + 14.0)
+        lcx = lx_
+      return pts, lx_, ly_, lcx
+
+    def _cof_pen(nnx, nny, tsh, flip_pen):
+      (p_ax, p_ay, p_bx, p_by, p_cx, p_cy), _, ly_, lcx = _cof_geom(nnx, nny, tsh)
+      mx_, my_ = tg.mx + tx * tsh, tg.my + ty * tsh
+      pts_ = [(p_ax, p_ay), (p_bx, p_by), (lcx, ly_)] + [
+        ((1 - t) ** 2 * p_ax + 2 * (1 - t) * t * p_cx + t ** 2 * p_bx,
+         (1 - t) ** 2 * p_ay + 2 * (1 - t) * t * p_cy + t ** 2 * p_by)
+        for t in (0.2, 0.5, 0.8)
+      ]
+      oob = sum(1 for px_, py_ in pts_ if not (12.0 <= px_ <= self.w - 12.0 and 12.0 <= py_ <= self.h - 12.0))
+      mhits = 0
+      for mx, my, mw, mh, mo in self.membranes:
+        for px_, py_ in pts_:
+          if mx - 4.0 <= px_ <= mx + mw + 4.0 and my - 4.0 <= py_ <= my + mh + 4.0:
+            mhits += 1
+          elif mo == "h" and mx <= px_ <= mx + mw and ((my_ > my + mh and py_ < my) or (my_ < my and py_ > my + mh)):
+            mhits += 2
+          elif mo == "v" and my <= py_ <= my + mh and ((mx_ > mx + mw and px_ < mx) or (mx_ < mx and px_ > mx + mw)):
+            mhits += 2
+      nhits = 0
+      lx0, ly0, lx1, ly1 = lcx - ew_c / 2.0, ly_ - eh_c / 2.0, lcx + ew_c / 2.0, ly_ + eh_c / 2.0
+      for _, (bx_, by_, bw_, bh_, _) in self.nodes.items():
+        if bw_ <= 8.0 or bh_ <= 8.0:
+          continue
+        if min(lx1, bx_ + bw_ / 2.0 + 3.0) > max(lx0, bx_ - bw_ / 2.0 - 3.0) and min(ly1, by_ + bh_ / 2.0 + 3.0) > max(ly0, by_ - bh_ / 2.0 - 3.0):
+          nhits += 2
+        if any(bx_ - bw_ / 2.0 + 2.0 <= px_ <= bx_ + bw_ / 2.0 - 2.0 and by_ - bh_ / 2.0 + 2.0 <= py_ <= by_ + bh_ / 2.0 - 2.0 for px_, py_ in pts_[:-1]):
+          nhits += 1
+      lhits = sum(
+        1 for bx_, by_, bw_, bh_ in self._edge_label_boxes
+        if min(lx1, bx_ + bw_ / 2.0 + 2.0) > max(lx0, bx_ - bw_ / 2.0 - 2.0)
+        and min(ly1, by_ + bh_ / 2.0 + 2.0) > max(ly0, by_ - bh_ / 2.0 - 2.0)
+      )
+      ehits = 0
+      for _, _, esx, esy, eex, eey in self._edge_eps:
+        if abs(esx - tg.sx) < 1.0 and abs(esy - tg.sy) < 1.0 and abs(eex - tg.ex) < 1.0 and abs(eey - tg.ey) < 1.0:
+          continue
+        for k_e in range(1, 10):
+          fe = k_e / 10.0
+          ex_, ey_ = esx + (eex - esx) * fe, esy + (eey - esy) * fe
+          if lx0 - 3.0 <= ex_ <= lx1 + 3.0 and ly0 - 3.0 <= ey_ <= ly1 + 3.0:
+            ehits += 1
+            break
+      return mhits * 25 + ehits * 16 + nhits * 14 + oob * 18 + lhits * 10 + flip_pen + (3 if tsh else 0)
+
+    cands_c = [
+      (_cof_pen(s * nx, s * ny, tsh, 0 if s == 1 else 2), s * nx, s * ny, tsh)
+      for s in (1, -1) for tsh in (0.0, 28.0, -28.0)
+    ]
+    _, nx, ny, best_tsh = min(cands_c, key=lambda c: c[0])
+    (ax, ay, bx, by, cx, cy), lx_c, ly_c, lcx_c = _cof_geom(nx, ny, best_tsh)
+    self._edge_label_boxes.append((lcx_c, ly_c, ew_c, eh_c))
     sra = f' data-source-ref="{esc(sr or self.default_sr)}"' if (sr or self.default_sr) else ""
     self.add("edges", f'<path data-edge-id="{esc(eid)}" data-src="{esc(target_edge)}" data-dst="{esc(target_edge)}" '
               f'data-polarity="conversion" data-directness="direct"{sra} '
@@ -1287,18 +1431,16 @@ class Scene:
               f'fill="none" stroke="{_hex(color)}" stroke-width="1.35" marker-end="url(#mk-conv)"/>')
     if abs(nx) > 0.65:
       anc = "end" if nx < 0 else "start"
-      lx, ly = tg.mx + nx * (offset + 9.0), tg.my + ny * (offset + 9.0)
-      ew, eh = max(18.0, _text_w(label, 9.0) + 8.0), 14.0
-      rx = (lx - ew + 4.0) if anc == "end" else (lx - 4.0)
-      lbl_g = (f'<g data-halo="1">{_rect(rx, ly - eh / 2.0, ew, eh, "#FFFFFF", rx=3, fop=0.93, halo=True)}'
-           f'{_txt(lx, ly + 3.1, fmt_chem(label, 9.0), 9.0, "#334155", anchor=anc)}</g>')
+      rx = (lx_c - ew_c + 4.0) if anc == "end" else (lx_c - 4.0)
+      lbl_g = (f'<g data-halo="1">{_rect(rx, ly_c - eh_c / 2.0, ew_c, eh_c, "#FFFFFF", rx=3, fop=0.93, halo=True)}'
+           f'{_txt(lx_c, ly_c + 3.1, fmt_chem(label, 9.0), 9.0, "#334155", anchor=anc)}</g>')
       self.add("edge_labels", lbl_g)
     else:
-      self.add("edge_labels", edge_label(tg.mx + nx * (offset + 14.0), tg.my + ny * (offset + 14.0), label, fs=9.0, color="#334155"))
+      self.add("edge_labels", edge_label(lx_c, ly_c, label, fs=9.0, color="#334155"))
     return self
 
   def polarity_legend(self, x, y, kinds=None, cols=2, title="", lang="auto",
-      show_directness=True, col_w=146.0, row_h=20.0):
+      show_directness=True, col_w=146.0, row_h=20.0, **_extra):
     pols = list(kinds) if kinds is not None else list(self.used_polarities)
     if not pols:
       return self
@@ -1362,13 +1504,13 @@ class Scene:
     lid = "legend-polarity" if self._leg_n == 1 else f"legend-polarity-{self._leg_n}"
     return self.add("legend", f'<g id="{lid}" data-legend-group="polarity">{"".join(parts)}</g>')
 
-  def colorbar(self, x, y, w=240, h=14, vlim=None, label="log2FC"):
+  def colorbar(self, x, y, w=240, h=14, vlim=None, label="log2FC", **_extra):
     return self.add("legend", colorbar(x, y, w, h, self.vlim if vlim is None else vlim, label))
 
-  def legend_badge(self, kind, x, y, label="", text=""):
+  def legend_badge(self, kind, x, y, label="", text="", **_extra):
     return self.add("legend", legend_badge(kind, x, y, label, text))
 
-  def note(self, x, y, txt, fs=9.5, color="#334155", halo=True, italic=False, anchor="start", max_w=None):
+  def note(self, x, y, txt, fs=9.5, color="#334155", halo=True, italic=False, anchor="start", max_w=None, **_extra):
     s_txt = str(txt or "")
     avail = max_w
     if avail is None and anchor == "start":
@@ -1415,6 +1557,8 @@ class Scene:
     return self.add("annotations", t_el)
 
   def to_svg(self, bilayer_h=20, extra_defs="", meta=None, **kw):
+    if isinstance(bilayer_h, dict) and meta is None:
+      meta, bilayer_h = bilayer_h, 20
     merged = {**self.svg_kw, **kw}
     if self.default_sr and "default_source_ref" not in merged:
       merged["default_source_ref"] = self.default_sr
@@ -1464,23 +1608,54 @@ class Scene:
         for s in comp_chunks
       ]
     memb_chunks = list(self.layers["membranes"])
-    if memb_chunks and self.membranes and self.nodes:
-      adj_membs = []
-      for s, (mx, my, mw, mh, mo) in zip(memb_chunks, self.membranes):
-        if mo == "h" and 'data-memb-lbl="1"' in s and mw >= 220.0:
-          mid_x = mx + mw / 2.0
-          near_n = [nx for nx, ny, nw, nh, _ in self.nodes.values() if abs(ny - (my + mh / 2.0)) <= max(44.0, nh / 2.0 + 22.0)]
-          if any(abs(nx - mid_x) < 95.0 for nx in near_n):
-            cands = (mx + mw * 0.17, mx + mw * 0.83)
-            best_x = max(cands, key=lambda cx_: min((abs(cx_ - nx) for nx in near_n), default=999.0))
-            s = s.replace('<g data-memb-lbl="1">', f'<g data-memb-lbl="1" transform="translate({best_x - mid_x:.1f},0)">', 1)
-        adj_membs.append(s)
-      if len(memb_chunks) > len(self.membranes):
-        adj_membs.extend(memb_chunks[len(self.membranes):])
-      memb_chunks = adj_membs
+    if memb_chunks and self._memb_entries and self.nodes:
+      for idx_m, mx, my, mw, mh, mo in self._memb_entries:
+        if 0 <= idx_m < len(memb_chunks):
+          s = memb_chunks[idx_m]
+          if mo == "h" and 'data-memb-lbl="1"' in s and mw >= 220.0:
+            mid_x = mx + mw / 2.0
+            near_n = [nx for nx, ny, nw, nh, _ in self.nodes.values() if abs(ny - (my + mh / 2.0)) <= max(44.0, nh / 2.0 + 22.0)]
+            if any(abs(nx - mid_x) < 95.0 for nx in near_n):
+              cands = (mx + mw * 0.17, mx + mw * 0.83)
+              best_x = max(cands, key=lambda cx_: min((abs(cx_ - nx) for nx in near_n), default=999.0))
+              memb_chunks[idx_m] = s.replace('<g data-memb-lbl="1">', f'<g data-memb-lbl="1" transform="translate({best_x - mid_x:.1f},0)">', 1)
+    ann_chunks = list(self.layers["annotations"])
+    all_existing = "".join(s for vs in self.layers.values() for s in vs)
+    for seq_m, rid_m, svg_m in _PENDING_MPL:
+      if seq_m > self._mpl_seq and f'id="{rid_m}"' not in all_existing:
+        ann_chunks.append(svg_m)
+        all_existing += svg_m
+    dna_chunks = list(self.layers["dna"])
+    if ann_chunks and self.nodes:
+      _line_re = re.compile(
+        r'^\s*<line\b(?=[^>]*\bx1="([-\d.]+)")(?=[^>]*\by1="([-\d.]+)")(?=[^>]*\bx2="([-\d.]+)")(?=[^>]*\by2="([-\d.]+)")[^>]*/>\s*$'
+      )
+      kept_ann = []
+      for s in ann_chunks:
+        lm = _line_re.match(s) if "marker-" not in s else None
+        if lm:
+          lx1, ly1, lx2, ly2 = (float(lm.group(i)) for i in range(1, 5))
+          xlo, xhi = min(lx1, lx2), max(lx1, lx2)
+          ylo, yhi = min(ly1, ly2), max(ly1, ly2)
+          crossed = sum(
+            1 for nx_, ny_, nw_, nh_, _ in self.nodes.values()
+            if nw_ > 12.0 and nh_ > 12.0 and (
+              (abs(ly1 - ly2) <= 2.0 and ny_ - nh_ / 2.0 + 3.0 <= ly1 <= ny_ + nh_ / 2.0 - 3.0 and xlo < nx_ - nw_ / 4.0 and xhi > nx_ + nw_ / 4.0)
+              or (abs(lx1 - lx2) <= 2.0 and nx_ - nw_ / 2.0 + 3.0 <= lx1 <= nx_ + nw_ / 2.0 - 3.0 and ylo < ny_ - nh_ / 4.0 and yhi > ny_ + nh_ / 4.0)
+            )
+          )
+          if crossed >= 2:
+            dna_chunks.append(s)
+            continue
+        kept_ann.append(s)
+      ann_chunks = kept_ann
+    _layer_map = {
+      "compartments": comp_chunks, "membranes": memb_chunks, "dna": dna_chunks,
+      "nodes": node_chunks, "annotations": ann_chunks,
+    }
     chunks = [bg_rect] + [
-      f'<g id="layer-{k}" data-layer="{k}">{"".join(comp_chunks if k == "compartments" else (memb_chunks if k == "membranes" else (node_chunks if k == "nodes" else self.layers[k])))}</g>'
-      for k in _LAYER_ORDER if self.layers[k]
+      f'<g id="layer-{k}" data-layer="{k}">{"".join(_layer_map.get(k, self.layers[k]))}</g>'
+      for k in _LAYER_ORDER if _layer_map.get(k, self.layers[k])
     ]
     all_extra = "".join(self._custom_mks.values()) + (extra_defs or "")
     return wrap_svg(self.w, self.h, "".join(chunks), defs_bundle(self.vlim, bilayer_h, all_extra), meta=meta, **merged)
