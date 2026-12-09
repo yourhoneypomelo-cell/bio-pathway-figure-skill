@@ -1019,7 +1019,7 @@ class Canvas:
       idxj,_,_,_,dsj,swj,_=er[j]
       if 0<=idxj<len(el):el[idxj]=el[idxj].replace("<path ",f'<path d="{dsj}" fill="none" stroke="#FFFFFF" stroke-width="{swj+3.4:g}" stroke-opacity="0.82" stroke-linecap="butt" stroke-linejoin="round"/><path ',1)
     bl=[f'<g id="{l}">\n'+"\n".join(b)+"\n</g>" if (b:=[bg]+self._L[l] if l=="layer-bg" else el if l=="layer-edges" else self._L[l]) else f'<g id="{l}"/>' for l in LAYERS]
-    svg=f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="{SVG_NS}" xmlns:xlink="{XLINK_NS}" width="{ws}" height="{hs}" viewBox="0 0 {ws} {hs}">\n<defs>\n'+"\n".join(df)+"\n</defs>\n"+"\n".join(bl)+"\n</svg>\n"
+    svg=f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="{SVG_NS}" xmlns:xlink="{XLINK_NS}" width="{ws}" height="{hs}" viewBox="0 0 {ws} {hs}" font-family="{self._fe}">\n<defs>\n'+"\n".join(df)+"\n</defs>\n"+"\n".join(bl)+"\n</svg>\n"
     for tk,ch,nh in self._ct:svg=svg.replace(tk,nh if self._has_log2fc_context else ch)
     return svg.replace("\r\n","\n").replace("\r","\n")
 
