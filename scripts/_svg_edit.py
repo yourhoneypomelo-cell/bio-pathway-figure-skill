@@ -1,286 +1,213 @@
-#!/usr/bin/env python3
-"""Lossless lxml SVG & .drawio surgical editor with diff tracking."""
-import base64 as _b64, hashlib, json, re, sys, urllib.parse as _up, zlib
-from collections import Counter
-from pathlib import Path
-sys.dont_write_bytecode = True
-try:
-  from lxml import etree as _ET
-  USING_LXML = True
-except ImportError:
-  import xml.etree.ElementTree as _ET
-  USING_LXML = False
-SVG_NS, XLINK_NS = "http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink"
-_FONT = "Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans','Noto Sans CJK SC','Source Han Sans SC','WenQuanYi Micro Hei','WenQuanYi Zen Hei','Microsoft YaHei','SimHei',sans-serif"
-_CSS = frozenset("stroke fill stroke-width stroke-dasharray opacity marker-end marker-start marker-mid font-family font-size font-weight font-style text-anchor display visibility".split())
-_LV = frozenset("rect circle ellipse polygon polyline line path text image use".split())
-_CAM = {"viewbox": "viewBox", "refx": "refX", "refy": "refY", "markerwidth": "markerWidth", "markerheight": "markerHeight", "markerunits": "markerUnits", "preserveaspectratio": "preserveAspectRatio"}
-_MKS = {
-  "inhibition": ("10", "14", "5", "7", "path", "M5,1 L5,13"),
-  "catalysis": ("10", "10", "5", "5", "circle", "3.8"),
-  "binding": ("10", "10", "5", "5", "circle", "3.6"),
-  "unspecified": None,
-  "activation": ("10", "10", "9", "5", "path", "M0,1 L10,5 L0,9 Z"),
-}
-_ln = lambda t: (t.split("}", 1)[1] if "}" in t else t) if isinstance(t, str) else ""
-_st = lambda n: f"{{{SVG_NS}}}{n}"
-_rt = lambda o: o.getroot() if hasattr(o, "getroot") else o
-_xp = lambda: _ET.XMLParser(remove_comments=False, strip_cdata=False, resolve_entities=False, huge_tree=True)
-_sha = lambda b: hashlib.sha256(b).hexdigest()
-_ps = lambda s: [(k.strip(), v.strip()) for x in (s or "").split(";") if ":" in x for k, v in [x.split(":", 1)] if k.strip()]
-def _rns(raw):
-  if not USING_LXML:
-    for m in re.finditer(r'xmlns(?::([\w.-]+))?\s*=\s*["\']([^"\']+)["\']', raw[:16384].decode("utf-8", "ignore")):
-      try: _ET.register_namespace(m[1] or "", m[2])
-      except Exception: pass
-def _pb(raw):
-  raw = raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw
-  _rns(raw)
-  el = _ET.fromstring(raw, parser=_xp()) if USING_LXML else _ET.fromstring(raw)
-  return _ET.ElementTree(el), el
-def _ser(tree, orig):
-  md = re.match(rb"\s*(<\?xml[^?]*\?>\s*)", orig.lstrip(b"\xef\xbb\xbf"))
-  et = tree if hasattr(tree, "getroot") else _ET.ElementTree(tree)
-  b = _ET.tostring(et, encoding="utf-8", xml_declaration=False) if USING_LXML else _ET.tostring(_rt(tree), encoding="utf-8")
-  d = ((md[1] + b) if md else b).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-  return d if d.endswith(b"\n") else d + b"\n"
-def _wj(p, o):
-  q = Path(p); q.parent.mkdir(parents=True, exist_ok=True)
-  q.write_text(json.dumps(o, ensure_ascii=False, indent=2) + "\n", "utf-8", newline="\n")
-def load_svg(path):
-  p = Path(path); _rns(p.read_bytes()[:16384])
-  t = _ET.parse(str(p), parser=_xp()) if USING_LXML else _ET.parse(str(p))
-  return t, t.getroot()
-def find_by_id(root, eid):
-  return next((e for e in _rt(root).iter() if _ln(e.tag) and e.get("id") == eid), None)
-def find_text(root, query, regex=False, case_sensitive=True):
-  pat = re.compile(query, 0 if case_sensitive else re.I) if regex else None
-  hit = (lambda s: bool(pat.search(s))) if pat else (lambda s: query in s if case_sensitive else query.lower() in s.lower())
-  out = []
-  for el in _rt(root).iter():
-    if _ln(el.tag) != "text": continue
-    lts = [c for c in el.iter() if c is not el and _ln(c.tag) == "tspan" and not any(_ln(k.tag) == "tspan" for k in c)]
-    if len(lts) > 1 or (len(lts) == 1 and ((el.text or "").strip() or (lts[0].tail or "").strip())):
-      if sh := [c for c in lts if hit("".join(c.itertext()))]: out.extend(sh); continue
-    tx = "".join(el.itertext())
-    if hit(tx) or hit(" ".join(tx.split())): out.append(el)
-  return out
-def set_style_prop(elem, prop, val):
-  pl, fd, out = prop.strip().lower(), False, []
-  for k, v in _ps(elem.get("style")):
-    if k.lower() == pl:
-      fd = True
-      if val is not None: out.append((k, str(val)))
-    else: out.append((k, v))
-  if not fd and val is not None: out.append((prop.strip(), str(val)))
-  elem.set("style", ";".join(f"{k}:{v}" for k, v in out)) if out else elem.attrib.pop("style", None)
-  return elem
-def set_attr(elem, **attrs):
-  for rk, val in attrs.items():
-    k = f"{{{XLINK_NS}}}{rk[6:]}" if rk.startswith("xlink_") else (_CAM.get(rk.lower(), rk) if "_" not in rk else rk.replace("_", "-"))
-    kl, sv = k.lower(), (None if val is None else str(val))
-    elem.attrib.pop(k, None) if sv is None else elem.set(k, sv)
-    if kl in _CSS:
-      ov = "none" if sv is None and kl in ("stroke-dasharray", "marker-end", "marker-start") else sv
-      if any(pk.lower() == kl for pk, _ in _ps(elem.get("style"))) or elem.get("class") or (sv is None and ov == "none"):
-        set_style_prop(elem, k, ov)
-  return elem
-def _fit(node, txt, toks):
-  pat = re.compile(rf"(?<!\w)({'|'.join(re.escape(t) for t in sorted(set(toks), key=len, reverse=True))})(?!\w)")
-  pos, last, node.text = 0, None, ""
-  for m in pat.finditer(txt):
-    if pre := txt[pos:m.start()]:
-      if last is None: node.text += pre
-      else: last.tail = (last.tail or "") + pre
-    sp = _ET.SubElement(node, _st("tspan"), **{"font-style": "italic"})
-    sp.text, last, pos = m[1], sp, m.end()
-  if pos < len(txt):
-    if last is None: node.text += txt[pos:]
-    else: last.tail = (last.tail or "") + txt[pos:]
-def set_text(elem, new_text, italic_tokens=None):
-  toks = [str(t) for t in (italic_tokens or ()) if str(t).strip()]
-  cts, lns = [c for c in elem if _ln(c.tag) == "tspan"], str(new_text).split("\n")
-  fx, fy = (cts[0].get("x"), cts[0].get("y")) if cts else (None, None)
-  if len(lns) == 1 and not toks and cts:
-    m = re.match(r"^([^(]+?)(\s*\([^)]+\)\s*)$", lns[0]) if len(cts) == 2 else None
-    if m: cts[0].text, cts[1].text, cts[0].tail, cts[1].tail = m[1], m[2], "", ""
+import base64 as _b,hashlib,html,json,re,sys,urllib.parse as _u,zlib
+from pathlib import Path as _P
+sys.dont_write_bytecode=True
+T,F,N=True,False,None
+try:from lxml import etree as _E;USING_LXML=T
+except ImportError:import xml.etree.ElementTree as _E;USING_LXML=F
+SVG_NS,XLINK_NS="http://www.w3.org/2000/svg","http://www.w3.org/1999/xlink"
+_X,_is,_S,_U,_W,_s=Exception,isinstance,_E.SubElement,"utf-8",("object","UserObject"),str
+ET,SubElement=_E,_S
+_F="Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans CJK SC',sans-serif"
+_CSS=set("stroke fill stroke-width stroke-dasharray opacity marker-end marker-start marker-mid font-family font-size font-weight font-style text-anchor display visibility".split())
+_CAM={k.lower():k for k in"viewBox refX refY markerWidth markerHeight markerUnits preserveAspectRatio".split()}
+_q=lambda s:html.escape(_s(s),T)
+_st=lambda n:f"{{{SVG_NS}}}{n}"
+_tg=lambda e:e.tag.split("}",1)[-1]if _is(e.tag,_s)else""
+_ln=lambda s:s.strip().lower()
+_rt=lambda o:o.getroot()if hasattr(o,"getroot")else o
+_rb=lambda p:_P(p).read_bytes()
+_sha=lambda b:hashlib.sha256(b).hexdigest()
+_ws=lambda s:" ".join((s or"").split())
+_tx=lambda e:_ws("".join(e.itertext()))
+_pd=lambda e:{a.strip().lower():b.strip()for x in(e.get("style")or"").split(";")if":"in x for a,b in[x.split(":",1)]if a.strip()}
+_ch=lambda p,t:next((c for c in p if _tg(c)==t),N)
+_gp=lambda e,p:e.get(p)or _pd(e).get(p)
+def _wb(p,d):q=_P(p);q.parent.mkdir(parents=T,exist_ok=T);q.write_bytes(d)
+_wj=lambda p,o:p is not N and _wb(p,(json.dumps(o,ensure_ascii=F,indent=2)+"\n").encode(_U))
+def _pb(r):
+ r=r.removeprefix(b"\xef\xbb\xbf")
+ if USING_LXML:return _E.fromstring(r,parser=_E.XMLParser(remove_comments=F,strip_cdata=F,resolve_entities=F,huge_tree=T))
+ for m in re.finditer(r'xmlns(?::([\w.-]+))?=["\']([^"\']+)["\']',r[:16384].decode(_U,"ignore")):
+  try:_E.register_namespace(m[1]or"",m[2])
+  except _X:pass
+ return _E.fromstring(r)
+def _ser(t,o):
+ m=re.match(rb"\s*(<\?xml[^?]*\?>\s*)",o.removeprefix(b"\xef\xbb\xbf"))
+ b=_E.tostring(t if hasattr(t,"getroot")else _E.ElementTree(t),encoding=_U)if USING_LXML else _E.tostring(_rt(t),encoding=_U)
+ return re.sub(rb"\r\n?",b"\n",m[1]+b if m else b).rstrip(b"\n")+b"\n"
+def _dd(d):
+ if ec:=[c for c in d if _tg(c)]:return(ec[0]if(m:=_ch(d,"mxGraphModel"))is N else m),F
+ rw=(d.text or"").strip();cb=re.sub(r"\s+","",rw)
+ for w in(-15,15,47,0)if cb else():
+  try:
+   rs=zlib.decompress(_b.b64decode(cb+"="*(-len(cb)%4)),w).decode(_U,"replace")if w else rw
+   if"<"in(s:=rs if w and rs.lstrip()[:1]=="<"else _u.unquote(rs)):return _pb(s.encode(_U)),bool(w)
+  except _X:pass
+ return N,F
+def decode_drawio_models(path_or_root):
+ x=path_or_root
+ if _is(x,_s):x=x.encode(_U)if x.lstrip("\ufeff \t\r\n")[:1]=="<"else _P(x)
+ r=_pb(_rb(x)if _is(x,_P)else bytes(x))if _is(x,(_P,bytes,bytearray))else _rt(x)
+ return[r]if _tg(r)=="mxGraphModel"else[m for d in r.iter()if _tg(d)=="diagram"and(m:=_dd(d)[0])is not N]
+def load_svg(path):r=_pb(_rb(path));return _E.ElementTree(r),r
+def find_by_id(root,eid):return next((e for e in _rt(root).iter()if _tg(e)and e.get("id")==eid),N)
+def find_text(root,query,regex=F,case_sensitive=T):
+ p=re.compile(query,0 if case_sensitive else re.I)if regex else N
+ h=(lambda s:bool(p.search(s)))if p else(lambda s:query in s if case_sensitive else query.lower()in s.lower())
+ o=[]
+ for e in _rt(root).iter():
+  if _tg(e)!="text":continue
+  ls=[c for c in e.iter()if c is not e and _tg(c)=="tspan"and not any(_tg(k)=="tspan"for k in c)]
+  if(len(ls)>1 or ls and(_ws(e.text)or _ws(ls[0].tail)))and(sh:=[c for c in ls if h("".join(c.itertext()))]):o+=sh
+  elif h("".join(e.itertext()))or h(_tx(e)):o.append(e)
+ return o
+def set_style_prop(el,prop,val):
+ d,p=_pd(el),_ln(prop);d.pop(p,0)if val is N else d.update({p:_s(val)})
+ el.set("style",";".join(f"{k}:{v}"for k,v in d.items()))if d else el.attrib.pop("style",0);return el
+def set_attr(el,**attrs):
+ for rk,v in attrs.items():
+  k=f"{{{XLINK_NS}}}{rk[6:]}"if rk[:6]=="xlink_"else _CAM.get(rk.lower(),rk.replace("_","-"))
+  kl,sv=k.lower(),N if v is N else _s(v);el.attrib.pop(k,0)if sv is N else el.set(k,sv)
+  if kl in _CSS:
+   ov="none"if sv is N and kl in("stroke-dasharray","marker-end","marker-start")else sv
+   if kl in _pd(el)or el.get("class")or sv is N and ov=="none":set_style_prop(el,k,ov)
+ return el
+def _fit(n,tx,tk):
+ if not tk:n.text=tx;return
+ p=re.split(rf"(?<!\w)({'|'.join(re.escape(t)for t in sorted(set(tk),key=len,reverse=T))})(?!\w)",tx);n.text=p[0]
+ for i in range(1,len(p),2):s=_S(n,_st("tspan"),**{"font-style":"italic"});s.text,s.tail=p[i],p[i+1]
+def set_text(el,new_text,italic_tokens=N):
+ tk=[_s(t)for t in italic_tokens or()if _s(t).strip()];cs,ls=[c for c in el if _tg(c)=="tspan"],_s(new_text).split("\n")
+ fx,fy=(cs[0].get("x"),cs[0].get("y"))if cs else(N,N)
+ if len(ls)==1 and not tk and cs:
+  for c in cs:c.text=c.tail=""
+  if len(cs)==2 and(m:=re.match(r"^([^(]+?)(\s*\([^)]+\)\s*)$",ls[0])):cs[0].text,cs[1].text=m[1],m[2]
+  else:cs[0].text=ls[0]
+  if _ws(el.text):el.text=""
+  return el
+ [el.remove(c)for c in cs]
+ [el.set(a,v)for a,v in(("x",fx),("y",fy))if v and not el.get(a)]
+ if len(ls)==1:_fit(el,ls[0],tk);return el
+ px,q,tt=N,getattr(el,"getparent",lambda:N)(),("text","tspan");pr=q if q is not N and _tg(q)in tt else N
+ while q is not N and px is N and _tg(q)in tt:px,q=q.get("x"),q.getparent()
+ el.text,xa=N,el.get("x")or px or fx or"0"
+ mf=re.search(r"[\d.]+",_gp(el,"font-size")or(pr is not N and _gp(pr,"font-size"))or"12");lh=f"{float(mf[0])*1.25:.1f}"if mf else"15.0"
+ [_fit(_S(el,_st("tspan"),x=xa,dy=lh if i else"0"),ln,tk)for i,ln in enumerate(ls)];return el
+def _mk(s,sub=0):
+ l=_ln(s)
+ if sub and"unspec"in l or l in"u unspecified plain none headless".split():return"u"
+ for g in"i:inh tbar blunt block repress inhibition;c:cat circ circle open_circle catalysis;b:bind dot filled_circle binding".split(";"):
+  k,ts=g.split(":")
+  if any(t in l and not(t=="cat"and"locat"in l)if sub else l in(k,t)for t in ts.split()):return k
+ return"a"
+def ensure_marker(root,mid,kind="activation",color=N):
+ r=_rt(root)
+ if(ex:=find_by_id(r,mid))is not N:return ex
+ if(k:=_mk(kind))=="u":return
+ c=_q(color or("#B91C1C"if k=="i"else"#1E293B"))
+ if(df:=_ch(r,"defs"))is N:df=_E.Element(_st("defs"));r.insert(0,df)
+ mh,rx,ry,b={"i":(14,5,7,f'path d="M5,1V13" stroke="{c}" stroke-width="2.6" stroke-linecap="round"'),"c":(10,5,5,f'circle cx="5" cy="5" r="3.8" fill="#FFF" stroke="{c}" stroke-width="1.8"'),"b":(10,5,5,f'polygon points="0,5 5,1.2 10,5 5,8.8" fill="{c}"'),"a":(10,9,5,f'path d="M0,1L10,5 0,9Z" fill="{c}"')}[k]
+ return add_element(df,f'<marker id="{_q(mid)}" viewBox="0 0 10 {mh}" markerWidth="10" markerHeight="{mh}" refX="{rx}" refY="{ry}" orient="auto" markerUnits="userSpaceOnUse"><{b}/></marker>')
+def set_edge_marker(root,el,marker_end=N,marker_start=N,stroke=N,dasharray=N):
+ r,col,u=_rt(root),stroke or _gp(el,"stroke"),{}
+ if stroke is not N:u["stroke"]=stroke
+ if dasharray is not N:u["stroke-dasharray"]=N if _ln(_s(dasharray))in("","none")else dasharray
+ for at,sp in(("marker-end",marker_end),("marker-start",marker_start)):
+  if sp is N:continue
+  s=sp.strip();mid=m[1]if(m:=re.match(r"^url\(\s*#([^)\s\"']+)\s*\)$",s))else s.lstrip("#")
+  if not s or _mk(s)=="u"or(k:=_mk(mid,1))=="u":u[at]=N
+  else:ensure_marker(r,mid,k,col);u[at]=f"url(#{mid})"
+ return set_attr(el,**u)
+def add_ptm_badge(root,parent,bid,label,x,y,w=N,h=22.,fill="#FEF3C7",stroke=N,text_color=N,avoid_borders=N,font_size=10.5,color=N):
+ r,t,fs=_rt(root),_s(label),font_size;remove_by_id(r,bid)
+ bw,bh,cx,cy=max(28.,round(sum(1 if ord(c)>11903 else .72 if c.isupper()else .36 if c in"ilI1.,:;|! "else .58 for c in t)*fs+16.,1))if w is N else float(w),float(h),float(x),float(y)
+ hr=bh/2;ys=[float(b["y"]if _is(b,dict)else b[0]if _is(b,(tuple,list))else b)for b in avoid_borders or()]
+ rq=hr+16.;ok=lambda v:all(abs(v-b)>=rq-1e-6 for b in ys)
+ if ys and not ok(cy):
+  try:ps=[float(z)for z in re.split(r"[\s,]+",(r.get("viewBox")or"").strip())];vb=(ps[1],ps[1]+ps[3])if len(ps)==4 else N
+  except ValueError:vb=N
+  cs=[b+d for b in ys for d in(-rq-.5,rq+.5)]
+  cy=min([c for c in cs if ok(c)and(not vb or vb[0]<=c-hr and c+hr<=vb[1])]or[c for c in cs if ok(c)]or[cy],key=lambda c:abs(c-cy))
+ q=_q(bid);g=add_element(r if parent is N else parent,f'<g id="{q}"><rect id="{q}-bg" x="{cx-bw/2:.1f}" y="{cy-hr:.1f}" width="{bw:.1f}" height="{bh:.1f}" rx="{hr:.1f}" fill="{_q(fill)}" stroke="{_q(stroke or color or"#D97706")}" stroke-width="1.3"/><text id="{q}-txt" x="{cx:.1f}" y="{cy+fs*.35:.1f}" text-anchor="middle" font-family="{_q(_F)}" font-size="{fs:.1f}" font-weight="700" fill="{_q(text_color or color or"#92400E")}"/></g>')
+ g[1].text=t;return g
+def add_element(parent,tag,**attrs):
+ s=_s(tag).strip()
+ if s[:1]=="<"and not attrs:
+  if not(ks:=list(_pb(f'<svg xmlns="{SVG_NS}" xmlns:xlink="{XLINK_NS}">{s}</svg>'.encode()))):raise ValueError("Empty XML")
+  [parent.append(c)for c in ks];return ks[-1]
+ tx,el=attrs.pop("text",N),_S(parent,_st(s))
+ if tx is not N:el.text=_s(tx)
+ return set_attr(el,**attrs)if attrs else el
+def remove_by_id(root,eid):
+ r=_rt(root);e=find_by_id(r,eid)
+ p=N if e is N else(e.getparent()if USING_LXML else next((q for q in r.iter()if _tg(q)and any(c is e for c in q)),N))
+ return F if p is N else(p.remove(e)or T)
+def _fp(n):return(_tg(n),tuple(sorted((k,_ws(v))for k,v in n.attrib.items())),_ws(n.text),_ws(n.tail),tuple(_fp(c)for c in n if _tg(c)))
+def _db(ob,eb):
+ o,e=_pb(ob),_pb(eb);im=lambda r:{i:x for x in r.iter()if _tg(x)and(i:=x.get("id"))}
+ oi,ei,tp=im(o),im(e),{i for x in(o,*o)if _tg(x)and(i:=x.get("id"))}
+ k=set(oi)-tp;os_,es_=(k,set(ei)-tp)if k else(set(oi),set(ei))
+ ad,rm,cm,md=sorted(es_-os_),sorted(os_-es_),sorted(os_&es_),[]
+ for i in cm:
+  oe,ne=oi[i],ei[i]
+  if _fp(oe)!=_fp(ne):ot,nt=_tx(oe),_tx(ne);ac={k:{"before":oe.get(k),"after":ne.get(k)}for k in sorted({*oe.attrib,*ne.attrib})if oe.get(k)!=ne.get(k)};md.append({"id":i,"tag":_tg(ne),**({"text_before":ot[:160],"text_after":nt[:160]}if ot!=nt else{}),**({"attrs_changed":ac}if ac else{})})
+ pr,pt,sb,sa=len(cm)-len(md),len(os_),_sha(ob),_sha(eb)
+ return{"sha256_before":sb,"sha256_after":sa,"changed_bytes":sb!=sa,"non_empty_diff":bool(md or ad or rm or _fp(o)!=_fp(e)),"orig_id_count":pt,"edited_id_count":len(es_),"preserved_count":pr,"preservation_ratio":round(pr/pt,4)if pt else 1.,"modified_count":len(md),"modified":md[:50],"added":ad[:50],"removed":rm[:50]}
+def compute_svg_diff(orig_path,edited_path):return _db(_rb(orig_path),_rb(edited_path))
+def save_svg_and_diff(tree,orig_path,out_path,record_path=N,notes=N,edit_record_path=N,meta=N):
+ r=_rt(tree)
+ if not r.get("data-default-source-ref"):r.set("data-default-source-ref","source")
+ if find_by_id(r,"bio-meta")is N:
+  mo=dict(meta)if _is(meta,dict)else{"design_decisions":[_s(notes)]if _is(notes,_s)and notes.strip()else["Source-preserving edit keeping untouched IDs, layers, filters, and transforms."],"conflict_notes":[],"uncertainty":[],"human_confirmation_items":[]}
+  md=_E.Element(_st("metadata"),id="bio-meta",type="application/json");md.text=json.dumps(mo,ensure_ascii=F)
+  df=_ch(r,"defs");r.insert((list(r).index(df)+1)if df is not N else 0,md)
+ ob=_rb(orig_path);d=_ser(tree,ob);_wb(out_path,d)
+ res={"mode":"EDIT_EXISTING_SVG","source_svg":_s(orig_path),"edited_svg":_s(out_path),"lxml_used":USING_LXML,"notes":notes,**_db(ob,d)}
+ _wj(edit_record_path if record_path is N else record_path,res);return res
+def edit_drawio(src_path,out_path,edits,record_path=N):
+ ob=_rb(src_path);rt=_pb(ob);M,G,A="mxCell","mxGeometry",{"as":"geometry"}
+ gr=lambda m:m if(r:=_ch(m,"root"))is N else r
+ df=lambda g,i:next(((h,c)for h in g if(c:=_ch(h,M)if _tg(h)in _W else h if _tg(h)==M else N)is not N and i in(h.get("id"),c.get("id"))),(N,N))
+ pgs=[(N,"Page-1",rt,F)]if _tg(rt)=="mxGraphModel"else[(d,d.get("name")or f"P{i+1}",m,cp)for i,d in enumerate(e for e in rt.iter()if _tg(e)=="diagram")for m,cp in[_dd(d)]if m is not N]
+ if not pgs:raise ValueError(f"No diagram in {src_path}")
+ oc=sum(sum(1 for c in gr(m)if _tg(c)in(M,*_W))for _,_,m,_ in pgs);ap,sk,ad,rm,md,sq=[],[],[],[],set(),1
+ for i,ed in enumerate(edits or ()):
+  eg=ed.get;ra,ps,cid=_s(eg("op","")).lower(),eg("page"),_s(eg("id",""))
+  a={"set_text":"set_label","text":"set_label","rename":"set_label","add_node":"add_cell","add_vertex":"add_cell","delete_cell":"remove_cell","delete":"remove_cell","remove":"remove_cell"}.get(ra,ra)
+  g=gr((pgs[ps]if _is(ps,int)and 0<=ps<len(pgs)else next((p for p in pgs if ps is not N and p[1]==_s(ps)),pgs[0]))[2])
+  _lv=next((eg(k)for k in("label","text","value")if eg(k)is not N),"")
+  lb,pa=_s(_lv),_s(eg("parent")or"1")
+  if a in("add_cell","add_edge"):
+   while not cid or df(g,cid)[0]is not N:cid,sq=f"edit-{a[4:]}-{sq}",sq+1
+   ie=a=="add_edge";pol=_s(eg("polarity","")).lower();st=_s(eg("style")or"")
+   if ie:
+    is_inh=pol in("inhibition","inhibit","inh","block","repress","tbar","blunt")or bool(re.search(r"inhibit|repress|block|tbar|阻断|抑制",f"{cid} {lb}",re.I))or bool(re.search(r"strokeColor=#(?:B91C1C|DC2626|C62828|991B1B)",st,re.I))
+    if not st:
+     st="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=dash;endSize=10;endFill=0;strokeColor=#B91C1C;strokeWidth=2;"if is_inh else("edgeStyle=orthogonalEdgeStyle;html=1;endArrow=oval;endFill=0;"if pol=="catalysis"else("edgeStyle=orthogonalEdgeStyle;html=1;endArrow=oval;endFill=1;"if pol=="binding"else"edgeStyle=orthogonalEdgeStyle;html=1;endArrow=classic;"))
     else:
-      cts[0].text, cts[0].tail = lns[0], ""
-      for ex in cts[1:]: ex.text = ex.tail = ""
-    if (elem.text or "").strip(): elem.text = ""
-    return elem
-  for c in cts: elem.remove(c)
-  if fx and not elem.get("x"): elem.set("x", fx)
-  if fy and not elem.get("y"): elem.set("y", fy)
-  if len(lns) == 1:
-    _fit(elem, lns[0], toks) if toks else setattr(elem, "text", lns[0])
-    return elem
-  px, p_ = None, elem.getparent() if hasattr(elem, "getparent") else None
-  par = p_ if p_ is not None and _ln(p_.tag) in ("text", "tspan") else None
-  while p_ is not None and px is None and _ln(p_.tag) in ("text", "tspan"):
-    px, p_ = p_.get("x"), p_.getparent()
-  elem.text, xa = None, elem.get("x") or px or fx or "0"
-  fs = elem.get("font-size") or next((v for k, v in _ps(elem.get("style")) if k.lower() == "font-size"), None)
-  if not fs and par is not None: fs = par.get("font-size") or next((v for k, v in _ps(par.get("style")) if k.lower() == "font-size"), None)
-  mf = re.search(r"[\d.]+", fs or "12")
-  lh = f"{(float(mf[0]) if mf else 12.0) * 1.25:.1f}"
-  for i, ln in enumerate(lns):
-    ts = _ET.SubElement(elem, _st("tspan"), x=xa, dy="0" if i == 0 else lh)
-    _fit(ts, ln, toks) if toks else setattr(ts, "text", ln)
-  return elem
-def ensure_marker(root, mid, kind="inhibition", color="#B91C1C"):
-  r = _rt(root)
-  if (ex := find_by_id(r, mid)) is not None: return ex
-  kl = kind.strip().lower()
-  k = "inhibition" if kl in ("inhibition", "tbar", "blunt", "block", "repress") else ("catalysis" if kl in ("catalysis", "circle", "open_circle") else ("binding" if kl in ("binding", "filled_circle", "dot") else ("unspecified" if kl in ("unspecified", "plain", "none", "headless") else "activation")))
-  if (sp := _MKS[k]) is None: return None
-  defs = next((c for c in r if _ln(c.tag) == "defs"), None)
-  if defs is None: defs = _ET.Element(_st("defs")); r.insert(0, defs)
-  mw, mh, rx, ry, ct, geo = sp
-  mk = _ET.SubElement(defs, _st("marker"), id=mid, markerWidth=mw, markerHeight=mh, refX=rx, refY=ry, orient="auto", markerUnits="userSpaceOnUse")
-  ca = {"d": geo, "stroke": color, "stroke-width": "2.6", "stroke-linecap": "round"} if k == "inhibition" else ({"cx": "5", "cy": "5", "r": geo, "fill": "#FFF" if k == "catalysis" else color, **({"stroke": color, "stroke-width": "1.8"} if k == "catalysis" else {})} if ct == "circle" else {"d": geo, "fill": color})
-  _ET.SubElement(mk, _st(ct), **ca)
-  return mk
-def set_edge_marker(root, edge_elem, marker_end=None, marker_start=None, stroke=None, dasharray=None):
-  r = _rt(root)
-  col = stroke or edge_elem.get("stroke") or next((v for k, v in _ps(edge_elem.get("style")) if k.lower() == "stroke"), None)
-  upd = ({} if stroke is None else {"stroke": stroke}) | ({} if dasharray is None else {"stroke-dasharray": None if str(dasharray).strip().lower() in ("", "none") else dasharray})
-  for at, sp in (("marker-end", marker_end), ("marker-start", marker_start)):
-    if sp is None: continue
-    s = sp.strip()
-    if not s or s.lower() in ("none", "unspecified", "plain", "headless"): upd[at] = None; continue
-    m = re.match(r"^url\(\s*#([^)\s\"']+)\s*\)$", s)
-    mid = m[1] if m else s.lstrip("#"); lo = mid.lower()
-    if "unspec" in lo: upd[at] = None; continue
-    k = "inhibition" if any(t in lo for t in ("inh", "tbar", "blunt", "block")) else ("catalysis" if any(t in lo for t in ("cat", "circ")) else ("binding" if "bind" in lo else "activation"))
-    ensure_marker(r, mid, k, col or ("#B91C1C" if k == "inhibition" else "#1E293B"))
-    upd[at] = f"url(#{mid})"
-  return set_attr(edge_elem, **upd)
-def add_ptm_badge(root, parent, bid, text, x, y, w=None, h=22.0, fill="#FEF3C7", stroke="#D97706", text_color="#92400E", avoid_borders=None, font_size=10.5):
-  r = _rt(root); remove_by_id(r, bid)
-  tw = sum(1.02 if ord(c) > 0x2E7F else (0.72 if c.isupper() else (0.36 if c in "ilI1.,:;|! " else 0.58)) for c in text) * font_size
-  bw, bh, cx, cy = (max(28.0, round(tw + 16.0, 1)) if w is None else float(w)), float(h), float(x), float(y)
-  ys = [float(b["y"] if isinstance(b, dict) else (b[0] if isinstance(b, (tuple, list)) else b)) for b in (avoid_borders or ())]
-  req = bh / 2 + 16.0
-  if ys and not all(abs(cy - by) >= req - 1e-6 for by in ys):
-    pts = re.split(r"[\s,]+", (r.get("viewBox") or "").strip())
-    try: vb = (float(pts[1]), float(pts[1]) + float(pts[3])) if len(pts) == 4 and pts[0] else None
-    except ValueError: vb = None
-    ok = lambda v: all(abs(v - by) >= req - 1e-6 for by in ys)
-    cs = [v for by in ys for v in (by - req - .5, by + req + .5)] + [cy + s * k * 4 for k in range(1, 32) for s in (-1, 1)]
-    cy = min([c for c in cs if ok(c) and (not vb or vb[0] <= c - bh / 2 and c + bh / 2 <= vb[1])] or [c for c in cs if ok(c)] or [cy], key=lambda c: abs(c - cy))
-  g = _ET.SubElement(r if parent is None else parent, _st("g"), id=bid)
-  _ET.SubElement(g, _st("rect"), id=f"{bid}-bg", x=f"{cx-bw/2:.1f}", y=f"{cy-bh/2:.1f}", width=f"{bw:.1f}", height=f"{bh:.1f}", rx=f"{bh/2:.1f}", ry=f"{bh/2:.1f}", fill=fill, stroke=stroke, **{"stroke-width": "1.3"})
-  _ET.SubElement(g, _st("text"), id=f"{bid}-txt", x=f"{cx:.1f}", y=f"{cy+font_size*.35:.1f}", **{"text-anchor": "middle", "font-family": _FONT, "font-size": f"{font_size:.1f}", "font-weight": "700", "fill": text_color}).text = text
-  return g
-def add_element(parent, xml_str):
-  kids = list(_pb(f'<svg xmlns="{SVG_NS}" xmlns:xlink="{XLINK_NS}">{xml_str.strip()}</svg>'.encode())[1])
-  if not kids: raise ValueError("Empty XML fragment")
-  for c in kids: parent.append(c)
-  return kids[0] if len(kids) == 1 else kids[-1]
-def remove_by_id(root, eid):
-  r = _rt(root); el = find_by_id(r, eid)
-  p = None if el is None else (el.getparent() if USING_LXML else next((q for q in r.iter() if _ln(q.tag) and any(c is el for c in q)), None))
-  if p is None: return False
-  p.remove(el); return True
-def _fp(el):
-  s = lambda n: [_ln(n.tag), sorted((k, " ".join(v.split())) for k, v in n.attrib.items()), " ".join((n.text or "").split()), " ".join((n.tail or "").split()), [s(c) for c in n if _ln(c.tag)]]
-  return _sha(json.dumps(s(el), ensure_ascii=False, separators=(",", ":")).encode())[:16]
-def _diff_b(ob, eb):
-  o, e = _pb(ob)[1], _pb(eb)[1]
-  oi = {x.get("id"): x for x in o.iter() if _ln(x.tag) and x.get("id")}
-  ei = {x.get("id"): x for x in e.iter() if _ln(x.tag) and x.get("id")}
-  top = {x.get("id") for x in (o, *o) if _ln(x.tag) and x.get("id")}
-  os_, es_ = (set(oi) - top, set(ei) - top) if (set(oi) - top) else (set(oi), set(ei))
-  add, rem, com, mod = sorted(es_ - os_), sorted(os_ - es_), sorted(os_ & es_), []
-  for i in com:
-    if _fp(oi[i]) == _fp(ei[i]): continue
-    oe, ne = oi[i], ei[i]
-    ot, nt = " ".join("".join(oe.itertext()).split()), " ".join("".join(ne.itertext()).split())
-    ac = {k: {"before": oe.get(k), "after": ne.get(k)} for k in sorted(set(oe.attrib) | set(ne.attrib)) if oe.get(k) != ne.get(k)}
-    mod.append({"id": i, "tag": _ln(ne.tag), **({"text_before": ot[:160], "text_after": nt[:160]} if ot != nt else {}), **({"attrs_changed": ac} if ac else {})})
-  ip, it = len(com) - len(mod), len(os_)
-  obg, ebg = Counter((_ln(x.tag), _fp(x)) for x in o.iter() if _ln(x.tag) in _LV), Counter((_ln(x.tag), _fp(x)) for x in e.iter() if _ln(x.tag) in _LV)
-  sp, st = sum((obg & ebg).values()), sum(obg.values())
-  sb, sa = _sha(ob), _sha(eb)
-  return {"sha256_before": sb, "sha256_after": sa, "changed_bytes": sb != sa, "non_empty_diff": bool(mod or add or rem or _fp(o) != _fp(e)), "orig_id_count": it, "edited_id_count": len(es_), "preserved_count": sp if it < 3 else ip, "preservation_ratio": round(sp / st, 4) if it < 3 and st else (round(ip / it, 4) if it else 1.0), "modified_count": len(mod), "modified": mod[:50], "added": add[:50], "removed": rem[:50]}
-def compute_svg_diff(orig_path, edited_path):
-  """Element-level ID/text/attr diff and SHA-256 hashes."""
-  return _diff_b(Path(orig_path).read_bytes(), Path(edited_path).read_bytes())
-def save_svg_and_diff(tree, orig_path, out_svg_path, edit_record_path=None, notes=None):
-  """Write UTF-8 no-BOM LF-only SVG, compute diff, optionally write edit record."""
-  op, ep = Path(orig_path), Path(out_svg_path); ob = op.read_bytes(); data = _ser(tree, ob)
-  ep.parent.mkdir(parents=True, exist_ok=True); ep.write_bytes(data)
-  rec = {"mode": "EDIT_EXISTING_SVG", "source_svg": str(op), "edited_svg": str(ep), "lxml_used": USING_LXML, "notes": notes, **_diff_b(ob, data)}
-  if edit_record_path is not None: _wj(edit_record_path, rec)
-  return rec
-def edit_drawio(src_path, out_path, edits, record_path=None):
-  """Surgically edit .drawio (compressed/uncompressed) + optional record JSON."""
-  sp, op = Path(src_path), Path(out_path); ob = sp.read_bytes(); tree, root = _pb(ob)
-  def _dec(d):
-    if len(d): return d[0], False
-    rw = (d.text or "").strip()
-    try: return _pb(_up.unquote(zlib.decompress(_b64.b64decode(rw), -15).decode()).encode())[1], True
-    except Exception: return _pb(_up.unquote(rw).encode())[1], False
-  def _df(gr, cid):
-    for ch in gr:
-      c = ch.find("mxCell") if _ln(ch.tag) in ("object", "UserObject") else (ch if _ln(ch.tag) == "mxCell" else None)
-      if c is not None and cid in (ch.get("id"), c.get("id")): return ch, c
-    return None, None
-  pgs = [(None, "Page-1", root, False)] if _ln(root.tag) == "mxGraphModel" else [(d, d.get("name") or f"P{i+1}", *_dec(d)) for i, d in enumerate(root.findall(".//diagram"))]
-  if not pgs: raise ValueError(f"No diagram in {sp}")
-  ocnt = sum(sum(1 for c in (m if m.find("root") is None else m.find("root")) if _ln(c.tag) in ("mxCell", "object", "UserObject")) for _, _, m, _ in pgs)
-  app, skp, add, rem, mods, seq = [], [], [], [], set(), 1
-  for i, ed in enumerate(edits):
-    act, ps, cid = str(ed.get("op", "")).lower(), ed.get("page"), str(ed.get("id", ""))
-    m_ = (pgs[ps] if isinstance(ps, int) and 0 <= ps < len(pgs) else next((p for p in pgs if ps is not None and p[1] == str(ps)), pgs[0]))[2]
-    gr = m_ if (r_ := m_.find("root")) is None else r_
-    lbl = str(ed.get("label", ed.get("value", "")))
-    if act in ("add_cell", "add_edge"):
-      while not cid or _df(gr, cid)[0] is not None: cid, seq = f"edit-{act[4:]}-{seq}", seq + 1
-      if act == "add_cell":
-        c = _ET.SubElement(gr, "mxCell", id=cid, value=lbl, style=str(ed.get("style") or "rounded=1;whiteSpace=wrap;html=1;"), vertex="1", parent=str(ed.get("parent") or "1"))
-        _ET.SubElement(c, "mxGeometry", x=str(ed.get("x", 0)), y=str(ed.get("y", 0)), width=str(ed.get("width", ed.get("w", 120))), height=str(ed.get("height", ed.get("h", 48))), **{"as": "geometry"})
-      else:
-        at = {"id": cid, "value": lbl, "style": str(ed.get("style") or "edgeStyle=orthogonalEdgeStyle;html=1;endArrow=classic;"), "edge": "1", "parent": str(ed.get("parent") or "1"), **{k: str(ed[k]) for k in ("source", "target") if ed.get(k)}}
-        gm = _ET.SubElement(_ET.SubElement(gr, "mxCell", **at), "mxGeometry", relative="1", **{"as": "geometry"})
-        if ed.get("waypoints"):
-          ar = _ET.SubElement(gm, "Array", **{"as": "points"})
-          for x_, y_ in ed["waypoints"]: _ET.SubElement(ar, "mxPoint", x=str(x_), y=str(y_))
-      add.append(cid); app.append({"op": act, "id": cid}); continue
-    w, c = _df(gr, cid)
-    if c is None or act not in ("set_label", "set_style", "set_geometry", "remove_cell"):
-      skp.append({"i": i, "op": act, "id": cid}); continue
-    if act == "set_label":
-      (w.set("label", lbl) if _ln(w.tag) in ("object", "UserObject") else c.set("value", lbl)); mods.add(cid)
-    elif act == "set_style":
-      if isinstance(ed.get("props"), dict):
-        kv = dict(tk.split("=", 1) for tk in c.get("style", "").split(";") if "=" in tk)
-        flags = [tk for tk in c.get("style", "").split(";") if tk.strip() and "=" not in tk]
-        for k, v in ed["props"].items():
-          if v is None: kv.pop(k, None); flags = [f for f in flags if f != k]
-          else: kv[k] = str(v)
-        c.set("style", ";".join(flags + [f"{k}={v}" for k, v in kv.items()]) + ";")
-      else: c.set("style", str(ed.get("style", "")))
-      mods.add(cid)
-    elif act == "set_geometry":
-      gm = c.find("mxGeometry")
-      if gm is None: gm = _ET.SubElement(c, "mxGeometry", **{"as": "geometry"})
-      for k in ("x", "y", "width", "height"):
-        if ed.get(k) is not None: gm.set(k, str(ed[k]))
-      mods.add(cid)
-    else:
-      gr.remove(w); rem.append(cid)
-    app.append({"op": act, "id": cid})
-  for d, _, m_, comp in pgs:
-    if d is None: continue
-    if comp:
-      for ch in list(d): d.remove(ch)
-      co = zlib.compressobj(9, zlib.DEFLATED, -15)
-      d.text = _b64.b64encode(co.compress(_up.quote(_ET.tostring(m_, encoding="utf-8").decode(), safe="~()*!.'").encode()) + co.flush()).decode("ascii")
-    elif not len(d): d.text = None; d.append(m_)
-  data = _ser(tree, ob); op.parent.mkdir(parents=True, exist_ok=True); op.write_bytes(data)
-  pres = max(0, ocnt - len(mods) - len(rem))
-  rec = {"mode": "EDIT_EXISTING_DRAWIO", "source_drawio": str(sp), "edited_drawio": str(op), "sha256_before": _sha(ob), "sha256_after": _sha(data), "orig_cell_count": ocnt, "preserved_count": pres, "preservation_ratio": round(pres / ocnt, 4) if ocnt else 1.0, "applied_count": len(app), "skipped_count": len(skp), "modified_ids": sorted(mods), "added_ids": add, "removed_ids": rem, "applied": app, "skipped": skp}
-  if record_path is not None: _wj(record_path, rec)
-  return rec
+     if is_inh and re.search(r"endArrow=block\b",st,re.I):
+      st=re.sub(r"endArrow=block\b","endArrow=dash;endSize=10",st,flags=re.I)
+      st=re.sub(r"endFill=1\b","endFill=0",st,flags=re.I)if"endFill="in st else(st.rstrip(";")+";endFill=0;")
+     if"edgeStyle="not in st:st="edgeStyle=orthogonalEdgeStyle;"+st
+   elif not st:st="rounded=1;whiteSpace=wrap;html=1;"
+   gm=_S(_S(g,M,id=cid,value=lb,style=st,parent=pa,**({"edge":"1",**{k:_s(ed[k])for k in("source","target")if eg(k)}}if ie else{"vertex":"1"})),G,**({"relative":"1"}if ie else{k:_s(eg(k,eg(ak,dv)))for k,ak,dv in(("x","x",0),("y","y",0),("width","w",120),("height","h",48))}),**A)
+   if ie and eg("waypoints"):ar=_S(gm,"Array",**{"as":"points"});[_S(ar,"mxPoint",x=_s(x),y=_s(y))for x,y in ed["waypoints"]]
+   ad.append(cid)
+  else:
+   w,c=df(g,cid);ok=c is not N
+   if ok and a=="set_label":(w.set("label",lb)if _tg(w)in _W else c.set("value",lb));md.add(cid)
+   elif ok and a=="set_style":
+    if _is(pr:=eg("props"),dict):ts=(c.get("style")or"").split(";");kv=dict(t.split("=",1)for t in ts if"="in t);[kv.pop(k,0)if v is N else kv.update({k:_s(v)})for k,v in pr.items()];c.set("style",";".join([t for t in ts if t.strip()and"="not in t and t not in pr]+[f"{k}={v}"for k,v in kv.items()])+";")
+    else:c.set("style",_s(eg("style","")))
+    md.add(cid)
+   elif ok and a=="set_geometry":gm=_S(c,G,**A)if(c_:=_ch(c,G))is N else c_;[gm.set(k,_s(gv))for k,ak in zip(("x","y","width","height"),"xywh")if(gv:=eg(k,eg(ak)))is not N];md.add(cid)
+   elif ok and a=="remove_cell":g.remove(w);rm.append(cid)
+   else:sk.append({"i":i,"op":a,"id":cid});continue
+  ap.append({"op":a,"id":cid})
+ for d,_,m,cp in pgs:
+  if d is N:continue
+  if cp:[d.remove(h)for h in list(d)];d.text=_b.b64encode(zlib.compress(_u.quote(_E.tostring(m,encoding=_U).decode(),safe="~()*!.'").encode(),9)[2:-4]).decode()
+  elif not any(_tg(c)for c in d):d.text=N;d.append(m)
+ d=_ser(_E.ElementTree(rt),ob);_wb(out_path,d);pr=max(0,oc-len(md)-len(rm))
+ r={"mode":"EDIT_EXISTING_DRAWIO","source_drawio":_s(src_path),"edited_drawio":_s(out_path),"sha256_before":_sha(ob),"sha256_after":_sha(d),"orig_cell_count":oc,"preserved_count":pr,"preservation_ratio":round(pr/oc,4)if oc else 1.,"applied_count":len(ap),"skipped_count":len(sk),"modified_ids":sorted(md),"added_ids":ad,"removed_ids":rm,"applied":ap,"skipped":sk}
+ _wj(record_path,r);return r
