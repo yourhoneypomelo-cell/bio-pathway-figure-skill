@@ -85,3 +85,30 @@ python -B /skills/weekly-skill/scripts/audit_export.py --mode final --svg /app/o
 ```
 
 `/app/output/result.json` reports `"status": "complete"` and `"exceptions": []`.
+
+## 5. Illustrative Output Snippets (`[ILLUSTRATIVE EXAMPLE]`)
+
+Abbreviated schema illustration for synthetic `result.json` (7 `output_contract` root keys) and `edit_record.json` (all values illustrative):
+
+```json
+{
+  "case_id": "synthetic-create-demo",
+  "status": "complete",
+  "editable_source": {"path": "fig.svg", "format": "SVG", "version": 2},
+  "export_artifact": {"rendered": true, "png": {"path": "fig.png", "dpi": 300}, "pdf": {"path": "fig.pdf", "pages": 1}},
+  "content_map": {
+    "title": "Synthetic Receptor-Kinase Pathway",
+    "source_refs": ["p2 Fig1", "quant.csv"],
+    "entities": [{"id": "kk", "label": "Kinase-K", "log2fc": 2.4, "source_ref": "quant.csv"}],
+    "data_mapping": {"quant": {"label": "log2FC", "vlim": 3.0, "used": true, "na_used": true}}
+  },
+  "compliance_checks": {
+    "audit_mode": "final",
+    "pixel_inspection_performed": true,
+    "defect_score": 0,
+    "edit_probe": {"checked": true, "passed": true},
+    "repair_delta": {"defects_before": 2, "defects_after": 0, "promoted": true}
+  },
+  "exceptions": []
+}
+```

@@ -678,7 +678,7 @@ def _fvals(x,inp=None):
 def _strip_excl(obj):
  if _is(obj,dict):return {k:_strip_excl(v) for k,v in obj.items() if not re.match(r"^(?:exclude|excluded|ignore|ignored|omit|skip)",str(k),re.I)}
  return [_strip_excl(v) for v in obj] if _is(obj,list) else obj
-def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=10,explicit_ocr=None,time_budget_s=BUDGET_S):
+def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=8,explicit_ocr=None,time_budget_s=BUDGET_S):
  t0,inp,outp=_now(),Path(input_dir),Path(out_path)
  wd,rdir=outp.parent,(Path(render_pages_dir) if render_pages_dir else outp.parent/"pdf_pages")
  _mk(wd/"intake")
@@ -807,7 +807,7 @@ def format_stdout(s):
  return f"{body}\n{tail}"
 def main(argv=None):
  ap=argparse.ArgumentParser()
- for k,v in (("--input-dir",{"required":True,"type":Path}),("--out",{"required":True,"type":Path}),("--render-pages-dir",{"type":Path,"default":None}),("--max-pages",{"type":int,"default":10}),("--ocr",{"default":""}),("--time-budget",{"type":float,"default":BUDGET_S})):ap.add_argument(k,**v)
+ for k,v in (("--input-dir",{"required":True,"type":Path}),("--out",{"required":True,"type":Path}),("--render-pages-dir",{"type":Path,"default":None}),("--max-pages",{"type":int,"default":8}),("--ocr",{"default":""}),("--time-budget",{"type":float,"default":BUDGET_S})):ap.add_argument(k,**v)
  a=ap.parse_args(argv)
  print(format_stdout(run_intake(a.input_dir,a.out,a.render_pages_dir,max(1,a.max_pages),[int(x) for x in a.ocr.split(",") if x.strip().isdigit()],max(5.0,a.time_budget))))
  return 0

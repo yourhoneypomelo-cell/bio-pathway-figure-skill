@@ -188,8 +188,8 @@ def _fp(el):
   return _sha(json.dumps(s(el), ensure_ascii=False, separators=(",", ":")).encode())[:16]
 def _diff_b(ob, eb):
   o, e = _pb(ob)[1], _pb(eb)[1]
-  oi = {x.get("id"): x for x in o.iter() if _ln(x.tag) and x.get("id")}
-  ei = {x.get("id"): x for x in e.iter() if _ln(x.tag) and x.get("id")}
+  oi = {x.get("id"): x for x in o.iter() if _ln(x.tag) and _ln(x.tag) != "metadata" and x.get("id")}
+  ei = {x.get("id"): x for x in e.iter() if _ln(x.tag) and _ln(x.tag) != "metadata" and x.get("id")}
   top = {x.get("id") for x in (o, *o) if _ln(x.tag) and x.get("id")}
   os_, es_ = (set(oi) - top, set(ei) - top) if (set(oi) - top) else (set(oi), set(ei))
   add, rem, com, mod = sorted(es_ - os_), sorted(os_ - es_), sorted(os_ & es_), []
@@ -205,12 +205,16 @@ def _diff_b(ob, eb):
   sb, sa = _sha(ob), _sha(eb)
   return {"sha256_before": sb, "sha256_after": sa, "changed_bytes": sb != sa, "non_empty_diff": bool(mod or add or rem or _fp(o) != _fp(e)), "orig_id_count": it, "edited_id_count": len(es_), "preserved_count": sp if it < 3 else ip, "preservation_ratio": round(sp / st, 4) if it < 3 and st else (round(ip / it, 4) if it else 1.0), "modified_count": len(mod), "modified": mod[:50], "added": add[:50], "removed": rem[:50]}
 def compute_svg_diff(orig_path, edited_path):
-  """Element-level ID/text/attr diff and SHA-256 hashes."""
   return _diff_b(Path(orig_path).read_bytes(), Path(edited_path).read_bytes())
 def save_svg_and_diff(tree, orig_path, out_svg_path, edit_record_path=None, notes=None):
-  """Write UTF-8 no-BOM LF-only SVG, compute diff, optionally write edit record."""
-  op, ep = Path(orig_path), Path(out_svg_path); ob = op.read_bytes(); data = _ser(tree, ob)
-  ep.parent.mkdir(parents=True, exist_ok=True); ep.write_bytes(data)
+  op, ep = Path(orig_path), Path(out_svg_path); ob = op.read_bytes(); r = _rt(tree)
+  if not r.get("data-source-ref"): r.set("data-source-ref", op.name)
+  if find_by_id(r, "bio-meta") is None:
+    nt = ("; ".join(str(x).strip() for x in notes if str(x).strip()) if isinstance(notes, (list, tuple)) else str(notes or "")).strip()[:220]
+    md = _ET.Element(_st("metadata"), id="bio-meta", type="application/json")
+    md.text = json.dumps({"schema": "bio-meta/v5.5", "mode": "edit_existing_svg", "source": op.name, **({"notes": nt} if nt else {})}, ensure_ascii=False, separators=(",", ":"))
+    r.insert(next((i + 1 for i, c in enumerate(r) if _ln(c.tag) == "defs"), 0), md)
+  data = _ser(tree, ob); ep.parent.mkdir(parents=True, exist_ok=True); ep.write_bytes(data)
   rec = {"mode": "EDIT_EXISTING_SVG", "source_svg": str(op), "edited_svg": str(ep), "lxml_used": USING_LXML, "notes": notes, **_diff_b(ob, data)}
   if edit_record_path is not None: _wj(edit_record_path, rec)
   return rec
