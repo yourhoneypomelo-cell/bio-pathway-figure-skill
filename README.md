@@ -1,8 +1,8 @@
-# Bio-Pathway Figure Skill (`v5.4.4`)
+# Bio-Pathway Figure Skill (`v5.4.5`)
 
 A clean-room, reusable agent skill for constructing and surgically editing publication-grade biological pathway diagrams, multi-panel quantitative composites, and editable vector/slide deliverables from primary research papers, multi-sheet experimental source tables, third-party SVGs, multi-page `.drawio` files, and editable `.pptx` decks.
 
-## What's New in `v5.4.4`
+## What's New in `v5.4.5`
 
 - **Calm, low-overhead execution core (`bio_canvas.py`, `audit_export.py`, `SKILL.md`):** Preserves the proven `v5.4.1` readable unminified 2D canvas, 4.75 pt print typography floor, 2× crisp inspection preview, and strict 2-attempt calm sealing rhythm while adding silent unique SVG ID deduplication, root `<svg font-family>` injection, inline `data-*` entity/edge provenance + `<metadata id="bio-meta">`, distinct `family` stacked-card motif, `mk-translocation` marker, `layer-legend` z-order layering, enclosing-panel Matplotlib clamping with Linux CJK fonts & deterministic `svg.hashsalt`, and fast `<1s` preview-verified sealing.
 - **Authentic multi-format real-paper intake & lossless editing (`intake.py`, `_svg_edit.py`, `_render_backends.py`):** Captions-first `paper_index.md` (`<= 6.6 KB`, `PAPER_INDEX_CAP=6800`), `openpyxl` merged-cell header propagation, wide table column profiling, explicit `domain_label_mismatch` reporting, lightweight `.pptx` shape/font/table profiling plus in-place `_svg_edit.edit_pptx(...)` patching, multi-page `.drawio` `<diagram>` targeting (`page=`) and stacked `page_index="all"` vector preview with perpendicular edge-label clearance, and automatic writable `/tmp` cache configuration for non-root Linux containers.
@@ -21,7 +21,7 @@ A clean-room, reusable agent skill for constructing and surgically editing publi
 
 ```text
 bio-pathway-figure/
-├── SKILL.md                             # Agent workflow, budget/exception rules & inline v5.4.4 API quick-card
+├── SKILL.md                             # Agent workflow, budget/exception rules & inline v5.4.5 API quick-card
 ├── README.md                            # Overview, scope boundary, setup, CLI reference & self-check
 ├── GITHUB_URL.txt                       # Canonical public repository URL
 ├── scripts/
@@ -137,7 +137,7 @@ See [references/layout_recipes.md](references/layout_recipes.md) for runnable Py
 
 ## Methodological Innovations & Boundaries vs. Baselines
 
-| Capability | Raw LLM Prompt / Direct SVG Baseline | Generic Diagramming (Mermaid / Graphviz / Raw Matplotlib) | `bio-pathway-figure` (`v5.4.4`) | Scope Boundary |
+| Capability | Raw LLM Prompt / Direct SVG Baseline | Generic Diagramming (Mermaid / Graphviz / Raw Matplotlib) | `bio-pathway-figure` (`v5.4.5`) | Scope Boundary |
 | --- | --- | --- | --- | --- |
 | **3-Axis Bio Visual Grammar** | Ad-hoc arrow colors & mixed meanings; enzymes drawn as substrate-to-product arrows | Fixed graph edges; no reaction-midpoint catalysis or coupled cofactor tangent arcs | Orthogonal *polarity* × *directness* × *PTM/LOF* tokens, distinct `family`/`complex`/`protein` motifs, `add_catalysis_to_edge`, and `add_cofactor_arc` | 2D mechanistic schematics only (not 3D atomic surfaces) |
 | **Quantitative 4-Channel Integrity** | Manual hex guessing; `NA` values dropped or plotted as `0` | Requires hand-coded colormaps and separate legends | Zero-centered `RdBu_r` (`log2fc`), `weight`, `significance`, and explicit `NA` hatch with merged-cell `.xlsx` parsing and table fidelity checks | Requires numeric/tabular inputs in `/input/` |
@@ -154,7 +154,7 @@ Every exported `result.json` and `edit_record.json` records machine-auditable ev
 
 ## Versioning & Maintenance
 
-- **Current version:** `v5.4.4` (synchronized across `README.md`, `SKILL.md`, `scripts/audit_export.py`, and `references/`).
+- **Current version:** `v5.4.5` (synchronized across `README.md`, `SKILL.md`, `scripts/audit_export.py`, and `references/`).
 - **Compatibility:** Python 3.10+, non-root Linux containers (auto `/tmp` cache fallback for Matplotlib/XDG/LibreOffice), Windows, and macOS.
 - **Limitations & honest failure modes:** See [references/failure_modes.md](references/failure_modes.md) for degraded scans, locked-down renderers, missing CJK fonts, overcrowding triage, and corrupt input handling.
 - **License:** MIT License — `https://github.com/yourhoneypomelo-cell/bio-pathway-figure-skill`.

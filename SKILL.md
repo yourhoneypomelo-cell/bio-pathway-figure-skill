@@ -3,18 +3,18 @@ name: bio-pathway-figure
 description: Build or surgically edit bio pathway figures (SVG, draw.io, PPTX, 300 DPI PNG, PDF, edit_record.json, result.json) from papers, tables, or diagrams using 3-axis grammar, 4-channel encoding, and audit.
 ---
 
-# Bio-Pathway Figure (`v5.4.4`)
+# Bio-Pathway Figure (`v5.4.5`)
 
 ## Contract, Scope & Budget
 - **Sources & Scope:** `SKILL_DIR=/skills/weekly-skill` (or local `Base dir`). Ground entities/PTMs/compartments/edges/values in `/input/` & `figure-workorder.json`; ignore wrong `domain`; pass `source_ref=` (`default_source_ref=`). Out-of-scope: statistical re-analysis, experimental design, manuscript drafting, aesthetic redesign, 3D.
 - **Outputs (`/app/output/`):** `complete` | `partial` (missing aux/fallback/conflict -- `add_conflict_callout` + `--status partial`/`exceptions`) | `blocked` (corrupt/missing primary, no fake fig). Emit `.svg` (+`.drawio`/`.pptx`), 300 DPI `.png`, 1p `.pdf`, `edit_record.json`, `result.json`.
-- **Budget & Text/CJK:** `64` reqs/`900s`/`16,384` output tokens -- never rehearse code/coords in thinking; dense `>12` nodes -> triage core backbone/split panel. 1-3w labels (`sublabel` for sites); keep `case_id`, filenames, page refs, wrong domains/verbatim wrong draft claims, pipeline notes, `snake_case` off SVG/callouts (paraphrase). Plots/CJK: `Agg`, `unicode_minus=False`, `figsize=(ew/96,eh/96)`, `Noto Sans CJK SC`/`WenQuanYi Micro Hei`.
+- **Budget & Text/CJK:** `64` reqs/`900s`/`16,384` output tokens -- never verify (x,y) coords in thinking (audit_export checks); dense `>12` nodes -> triage core backbone/split panel. 1-3w labels (`sublabel` for sites); keep `case_id`, filenames, page refs, wrong domains/verbatim wrong draft claims, pipeline notes, `snake_case` off SVG/callouts (paraphrase). Plots/CJK: `Agg`, `unicode_minus=False`, `figsize=(ew/96,eh/96)`, `Noto Sans CJK SC`/`WenQuanYi Micro Hei`.
 
 ## Workflow (7-12 Requests)
 1. **Intake (parallel):** Run `intake.py` + read `case.json`, `task.md`, `figure-workorder.json`, small `.md`/`.csv`. `MODE=BLOCKED_MISSING_INPUT` -> `BLOCKED_CMD` and stop.
 2. **Inspect:** Read stdout `FULL_TEXT`/`KEY_SECTIONS`/`TABLES`/`PDF_PAGES` (`work/paper_index.md` or `work/intake_summary.json` if `[TRUNC`); `read_image` key `work/pdf_pages/*.png`.
 3. **Build:** Write `work/build_figure.py` (~80-150 LOC, zone header) in 1 write via Quick-Card (no raw XML/`plan.txt`). **NEVER** `ls`/`glob` `SKILL_DIR` or read/grep `scripts/*.py`, `palettes_and_motifs.json`, `--help` unless a call errors.
-4. **Checkpoint:** ALWAYS `python -B` `audit_export.py --mode checkpoint ...` for BOTH create & `.svg`/`.drawio`/`.pptx` edits (**NEVER** write `result.json`, custom `.drawio` SVG renderers, or standalone `build_figure.py`/`probe*.py` by hand).
+4. **Checkpoint:** ALWAYS `python -B` `audit_export.py --mode checkpoint ...` for create/edits (`.drawio`: `--svg work/<ed>.drawio --diff-source ...`, no `bio_canvas` rebuild; **NEVER** hand-write `result.json` or `.drawio` renderers).
 5. **Verify & Seal:** View `PREVIEW_PNG` once (check polarity, membrane/cell placement, overlaps, CJK/italic). Clean -> `SEAL_CMD` (`<1s`); else 1 fix + `POLISH_CMD`/`REPAIR_CMD`, inspect preview, seal. **STOP** on `[FINAL_LOCKED_STOP_NOW]` (**NEVER** touch `output/result.json` or re-run `audit_export`).
 
 ## Grammar
@@ -51,7 +51,7 @@ c.add_text_note(text,x,y,w=None,fs=11,color="#334155",bold=0,italic=0,align="sta
 c.add_conflict_callout(x,y,w,items,title="Notes & Data Conflicts")
 c.add_diverging_bar_panel(x,y,w,h,items,title,metric_label="NES",vlim=None,letter=None,show_balance=0,summary_bullets=None)
 c.add_matplotlib_panel(fig,x,y,w,h,panel_id="mpl",letter=None,title=None)
-c.add_auto_legend(x=24,y=None,w=None,lang=None,extra_items=None,show_italic_rule=1)
+c.add_auto_legend(x=24,y=None,w=None,lang=None,extra_items=None,show_italic_rule=None)
 c.add_decision("...");c.save("work/fig.svg","work/manifest.json")
 t,r=se.load_svg(p);el=se.find_by_id(r,"id");els=se.find_text(r,"q")
 se.set_text(el,"t");se.set_attr(el,stroke="#B91C1C");se.set_style_prop(el,"fill","#FFF")

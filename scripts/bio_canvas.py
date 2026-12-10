@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v5.4.4 composable 2D SVG vector diagramming engine (domain-agnostic, stdlib core)."""
+"""v5.4.5 composable 2D SVG vector diagramming engine (domain-agnostic, stdlib core)."""
 from __future__ import annotations
 import io,json,math,os,re,sys,tempfile
 from pathlib import Path
@@ -21,13 +21,15 @@ try:
 except ImportError:pass
 SVG_NS,XLINK_NS="http://www.w3.org/2000/svg","http://www.w3.org/1999/xlink"
 PALETTE_PATH=_HERE.parent/"references"/"palettes_and_motifs.json"
-FONT_STACK="Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans CJK SC',sans-serif"
+FONT_STACK="Arial,Helvetica,'Liberation Sans','DejaVu Sans',sans-serif"
 LAYERS=("layer-bg","layer-chrome","layer-panels","layer-compartments","layer-membrane","layer-organelles","layer-edges",
   "layer-nodes","layer-badges","layer-legend","layer-annotations","layer-matplotlib")
-_LALIAS={**{l:l for l in LAYERS},**{l[6:]:l for l in LAYERS},**{k:f"layer-{v}" for k,v in (x.split(":") for x in "background:bg panel:panels compartment:compartments membranes:membrane organelle:organelles edge:edges node:nodes badge:badges annotation:annotations annot:annotations notes:annotations mpl:matplotlib charts:matplotlib title:chrome".split())}}
 _RDBU_FB=((-1.0,"#2166AC"),(0.0,"#F7F7F7"),(1.0,"#B2182B"))
-_PALIAS=dict(x.split(":") for x in "tbar:inhibition blunt:inhibition repress:inhibition repression:inhibition inhibit:inhibition promote:activation activate:activation cleavage_degradation:cleavage degradation:cleavage transport:translocation reaction:conversion metabolic:conversion plain:unspecified none:unspecified".split())
-_CALIAS=dict(x.split(":") for x in "sender:t_cell donor:t_cell effector:tumor_cell target:tumor_cell cancer:tumor_cell tumor:tumor_cell mac:macrophage tam:macrophage treg:treg_cell stroma:stromal_cell caf:stromal_cell epi:epithelial_cell".split())
+_PA_D=json.loads(PALETTE_PATH.read_text(encoding="utf-8")).get("aliases",{}) if PALETTE_PATH.exists() else {}
+_LA,_LC,_LO,_LN,_LE,_LM="layer-annotations","layer-compartments","layer-organelles","layer-nodes","layer-edges","layer-matplotlib"
+_LALIAS={**{l:l for l in LAYERS},**{l[6:]:l for l in LAYERS},**{k:f"layer-{v}" for k,v in _PA_D.get("layer",{}).items()}}
+_PALIAS=_PA_D.get("polarity",{"tbar":"inhibition","blunt":"inhibition"})
+_CALIAS=_PA_D.get("cell",{})
 _NA_T=frozenset({"","na","n/a","nan","nd","n.d.","null","none","missing","-","—","\u2212","缺失"})
 _HEX_R=re.compile(r"^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _PAL=None
@@ -52,10 +54,9 @@ def load_palette():
     try:
       if PALETTE_PATH.exists():d=json.loads(PALETTE_PATH.read_text(encoding="utf-8"))
     except Exception:pass
-    for k,v in (("font_stack",{"sans":FONT_STACK}),("compartments",{"generic":_DCP}),("nodes",{"protein":_DND}),("edges",{"activation":_DED}),("directness",{"direct":{"dasharray":None,"en":"","zh":""}}),("ptm_badges",{"P":_DPTM}),("na_style",{"bg":"#E2E8F0","stripe":"#64748B","stroke":"#475569","dasharray":"4,2"}),("domain_colors",["#93C5FD","#6EE7B7"])):d.setdefault(k,v)
+    for k,v in (("font_stack",{"sans":FONT_STACK}),("compartments",{"generic":_DCP}),("nodes",{"protein":_DND}),("edges",{"activation":_DED}),("directness",{"direct":{"dasharray":None,"en":"","zh":""}}),("ptm_badges",{"P":_DPTM}),("na_style",{"bg":"#E2E8F0","stripe":"#64748B","stroke":"#475569","dasharray":"4,2"}),("domain_colors",["#93C5FD"])):d.setdefault(k,v)
     _PAL=d
   return _PAL
-# --- Color & SVG ---
 def _safe_hex(c,fb="#1E293B"):
   if not (m:=_HEX_R.match(c.strip()) if isinstance(c,str) else None):return fb
   h=m.group(1).upper();return "#"+("".join(x*2 for x in h) if len(h)==3 else h)
@@ -97,7 +98,6 @@ def _rc(x,y,w,h,rx=0,fill="none",st=None,sw=1,**kw):
 def _ln(x1,y1,x2,y2,st="#1E293B",sw=1,**kw):return f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{st}" stroke-width="{sw:g}"'+_ka(kw)+"/>"
 def _ci(cx,cy,r,fill="none",st=None,sw=1,**kw):return f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{fill}"'+(f' stroke="{st}" stroke-width="{sw:g}"' if st else "")+_ka(kw)+"/>"
 def _pa(d,fill="none",st=None,sw=1.5,cap=True,**kw):return f'<path d="{d}" fill="{fill}"'+(f' stroke="{st}" stroke-width="{sw:g}"'+(' stroke-linecap="round"' if cap else "") if st else "")+_ka(kw)+"/>"
-# --- Sub/sup & wrap ---
 _USUP,_USUB=str.maketrans("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹","+-0123456789"),str.maketrans("₀₁₂₃₄₅₆₇₈₉","0123456789")
 _USUP_R,_USUB_R=re.compile(r"[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+"),re.compile(r"[₀₁₂₃₄₅₆₇₈₉]+")
 _FMAP={"1O2":[("1","p"),("O","n"),("2","b")],**{k:[(a,"n"),(b,"b"),(c,"p")] for k,a,b,c in (("O2-","O","2","-"),("O2.-","O","2","·-"),("NH4+","NH","4","+"),("NO2-","NO","2","-"),("NO3-","NO","3","-"),("SO42-","SO","4","2-"),("PO43-","PO","4","3-"),("HCO3-","HCO","3","-"),("Xc-","X","c","-"))}}
@@ -170,7 +170,6 @@ def _wrap(t,mw,fs,bd=False):
     if len(rows)>=2 and len(rows[-1])==1 and len(rows[-1][0])==1 and _cjk(rows[-1][0]) and len(rows[-2])>=2:rows[-1].insert(0,rows[-2].pop())
     out.extend(jn(r) for r in rows if r)
   return out or [""]
-# --- Layout & geometry ---
 def _dist1(a,s,n,pad):
   k=int(n)
   if k<=0:return []
@@ -259,7 +258,6 @@ def _pmid(pts):
     if ac+l>=hf and l>1e-6:u=(hf-ac)/l;return a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u,(b[0]-a[0])/l,(b[1]-a[1])/l
     ac+=l
   ux,uy,_=_nv(pts[-1][0]-pts[0][0],pts[-1][1]-pts[0][1]);return (pts[0][0]+pts[-1][0])/2,(pts[0][1]+pts[-1][1])/2,ux,uy
-# --- Markers, bilayer, cristae & scoper ---
 _MK_FB=("14 11 10.5 5.5",'<path d="M 1.2 1.2 L 13 5.5 L 1.2 9.8 L 3.8 5.5 Z" fill="{c}"/>')
 def _mk_xml(mid,k,col):sp=(load_palette().get("markers") or {}).get(k,_MK_FB);mw,mh,rx,ry=sp[0].split();return f'<marker id="{mid}" markerUnits="userSpaceOnUse" markerWidth="{mw}" markerHeight="{mh}" refX="{rx}" refY="{ry}" orient="auto">{sp[1].format(c=_safe_hex(col))}</marker>'
 def _bilayer(pid,th):
@@ -406,10 +404,9 @@ class Canvas:
   def _ctab(self,x,y,w,label,fs,fg,st,tid="",tx_off=12.0,center=False):
     if not (s:=str(label or "").strip()):return 0.0
     f=min(fs,max(self._fmin,fs*max(40,w-32)/max(_mpx(s,fs,1),1)));tw,th=min(max(36.0,w-16.0),_mpx(s,f,1)+16.0),round(max(20.0,f*1.58),1)
-    tx0,ty0=(x+(w-tw)/2 if center else max(x+6.0,min(x+w-tw-8.0,x+tx_off))),y-2.0
-    self._L["layer-annotations"].append(f'<g class="container-tab">{_rc(tx0,ty0,tw,th,th/2,"#FFFFFF",st,1.3,fo=0.96)}{self._tx(tx0+tw/2,ty0+th/2+f*0.35,_rich(s,f),f,"700",fg,"middle",tid=tid)}</g>')
+    tx0,ty0=(x+(w-tw)/2 if center else max(x+6.0,min(x+w-tw-8.0,x+tx_off))),max(4.0,y-th*0.48)
+    self._L[_LA].append(f'<g class="container-tab">{_rc(tx0,ty0,tw,th,th/2,"#FFFFFF",st,1.3,fo=0.96)}{self._tx(tx0+tw/2,ty0+th/2+f*0.35,_rich(s,f),f,"700",fg,"middle",tid=tid)}</g>')
     self._lboxes.append((tx0,ty0,tw,th));return th
-  # --- Containers ---
   def add_panel(self,pid,title,x,y,w,h,letter=None,fill="#FFFFFF",stroke="#CBD5E1",**_extra):
     pf,lf=round(max(13.0,self._fmin+1.0),1),round(max(12.2,self._fmin),1);sid,hdr=_sid(pid,"panel"),(round(max(30.0,pf*2.25),1) if title or letter else 0.0)
     p=[f'<g id="{sid}">',_rc(x+1.5,y+1.5,w,h,8,"#0F172A",fo=0.06),_rc(x,y,w,h,8,_safe_hex(fill,"#FFFFFF"),_safe_hex(stroke,"#CBD5E1"),1.3)]
@@ -420,11 +417,11 @@ class Canvas:
       f=min(pf,max(self._fmin,pf*max(40,x+w-tx-10)/max(_mpx(title,pf,1),1)));p.append(self._tx(tx,y+hdr*0.67,_rich(title,f),f,"700",tid=f"{sid}-title"))
     if hdr:p.append(_ln(x+1,y+hdr,x+w-1,y+hdr,"#E2E8F0"))
     ic=any(cx<=x+6 and cy<=y+6 and x+w<=cx+cw+6 and y+h<=cy+ch+6 for _,_,cx,cy,cw,ch,_ in self._cboxes)
-    self._L["layer-organelles" if ic else "layer-panels"].append("".join(p)+"</g>");self._pn.append({"id":pid,"letter":letter,"title":title,"x":x,"y":y,"w":w,"h":h});self._tr(y+h);return (x+12,y+hdr+12,max(10,w-24),max(10,h-hdr-24))
+    self._L[_LO if ic else "layer-panels"].append("".join(p)+"</g>");self._pn.append({"id":pid,"letter":letter,"title":title,"x":x,"y":y,"w":w,"h":h});self._tr(y+h);return (x+12,y+hdr+12,max(10,w-24),max(10,h-hdr-24))
   def add_compartment(self,cid,label,x,y,w,h,kind="cytosol",dashed=False,fill=None,stroke=None,**_extra):
     cf,sid,c=round(max(12.2,self._fmin),1),_sid(cid,"comp"),self.palette["compartments"].get(kind,_DCP);st=_safe_hex(stroke,c["stroke"]) if stroke else c["stroke"]
     th=self._ctab(x,y,w,label,cf,c.get("title","#334155"),st,f"{sid}-label",12.0);hdr=round(max(22.0,th+2.0),1) if th else 0.0
-    self._L["layer-compartments"].append(f'<g id="{sid}">'+_rc(x,y,w,h,10,_safe_hex(fill,c["fill"]) if fill else c["fill"],st,1.4,sd="7,4" if dashed else None)+"</g>")
+    self._L[_LC].append(f'<g id="{sid}">'+_rc(x,y,w,h,10,_safe_hex(fill,c["fill"]) if fill else c["fill"],st,1.4,sd="7,4" if dashed else None)+"</g>")
     self._cp.append({"id":cid,"label":label,"kind":kind,"x":x,"y":y,"w":w,"h":h});self._rcb(cid,kind,label,x,y,w,h,1);self._tr(y+h);return (x+12,y+hdr+4,max(10,w-24),max(10,h-hdr-16))
   def add_membrane(self,mid,x1,y1,x2,y2,thickness=20.0,label=None,style="bilayer",**_extra):
     sid,dx,dy=_sid(mid,"mem"),float(x2)-float(x1),float(y2)-float(y1)
@@ -450,7 +447,7 @@ class Canvas:
     if row_label:rlw=_mpx(row_label,rf,1)+14;rxp,ryp=x+w-mt-rlw-8,y+mt+6;p.append(_rc(rxp,ryp,rlw,rh_l,rh_l/2,"#FFFFFF",st)+self._tx(rxp+rlw/2,ryp+rh_l/2+rf*0.35,_rich(row_label,rf),rf,"700",tc,"middle"))
     if label:f=min(cf,max(self._fmin,cf*max(40,w-2*mt-rlw-28)/max(_mpx(label,cf,1),1)));p.append(self._tx(x+mt+12,y+mt+max(19.0,cf*1.5),_rich(label,f),f,"700",tc,tid=f"{sid}-label"))
     ck=(re.sub(r"\s+","_",_flat(label).lower()).strip("_") or "cytosol") if kind=="t_cell" and label and "t cell" not in _flat(label).lower() and "treg" not in _flat(label).lower() else kind
-    self._L["layer-compartments"].append("".join(p)+"</g>");self._cp.append({"id":cid,"label":label,"kind":kind,"x":x,"y":y,"w":w,"h":h});self._rcb(cid,ck,label,x,y,w,h,2);self._tr(y+h)
+    self._L[_LC].append("".join(p)+"</g>");self._cp.append({"id":cid,"label":label,"kind":kind,"x":x,"y":y,"w":w,"h":h});self._rcb(cid,ck,label,x,y,w,h,2);self._tr(y+h)
     hdr,pd=(round(max(26.0,cf*2.05),1) if label or row_label else 0),mt+10;return (x+pd,y+mt+hdr+6,max(10,w-2*pd),max(10,h-2*mt-hdr-16))
   def add_organelle(self,oid,label,x,y,w,h,kind="mitochondrion",**_extra):
     sid,k,of,ct=_sid(oid,"org"),str(kind or "mitochondrion").lower(),round(max(11.8,self._fmin),1),self._ctab;p=[f'<g id="{sid}">']
@@ -486,8 +483,7 @@ class Canvas:
       fl,fi,st,tc=("#FDEBD8","#FEF6EE","#D97706","#9A3412") if k=="lysosome" else ("#DBEAFE","#EFF6FF","#3B82F6","#1E40AF");ro=min(w,h)*0.48
       p.append(_rc(x,y,w,h,ro,fl,st,1.6)+_rc(x+5,y+5,w-10,h-10,max(6,ro-5),fi,st,1,so=0.75))
       th=ct(x,y,w,label,of,tc,st,f"{sid}-label",center=True);th0=max(24.0,th+6 if th else 12.0);ret=(x+14,y+th0,max(12,w-28),max(12,h-th0-10))
-    self._L["layer-organelles"].append("".join(p)+"</g>");self._og.append({"id":oid,"label":label,"kind":k,"x":x,"y":y,"w":w,"h":h});self._rcb(oid,k,label,x,y,w,h,3);self._tr(y+h);return ret
-  # --- Entities ---
+    self._L[_LO].append("".join(p)+"</g>");self._og.append({"id":oid,"label":label,"kind":k,"x":x,"y":y,"w":w,"h":h});self._rcb(oid,k,label,x,y,w,h,3);self._tr(y+h);return ret
   def _es(self,k,lfc,na0,fov,sov):
     v,na=_cq(lfc,na0);c=self.palette["nodes"].get(k,_DND)
     if na:self._has_na=True;ns=self.palette["na_style"];return None,True,"url(#pat-na-hatch)",ns["stroke"],"#0F172A",ns["dasharray"]
@@ -527,7 +523,7 @@ class Canvas:
       shd=_rc(x0+1.5,y0+1.5,bw,bh,rx_r,"#0F172A",fo=0.06)
       bd=(_rc(x0+5,y0-5,bw,bh,rx_r,fl,st,1.15,fo=0.52,sd=sd) if sh=="family" else "")+_rc(x0,y0,bw,bh,rx_r,fl,st,1.7,sd=sd)+(_rc(x0+3.6,y0+3.6,max(4,bw-7.2),max(4,bh-7.2),5,"none",st,1,sd="4,3",so=0.82)+_pa(" ".join(f"M {_q(cx+s*(bw/2-8.5),cy-6)} L {_q(cx+s*(bw/2-6),cy-6)} L {_q(cx+s*(bw/2-6),cy+6)} L {_q(cx+s*(bw/2-8.5),cy+6)}" for s in (-1,1)),st=st,sw=1.25,so=0.78) if sh=="complex" else "")
     it=bool(italic) if italic is not None else k=="gene"
-    self._L["layer-nodes"].append(f'<g id="{sid}" data-entity-id="{_esc(nid)}" data-kind="{_esc(k)}"{self._dsr(source_ref)}>{shd}{bd}{self._ml([(l,fm,"700",it) for l in ml]+[(l,fs,"500",0) for l in sl],cx,cy,tc,bw*bh if na else None,f"{sid}-label")}</g>')
+    self._L[_LN].append(f'<g id="{sid}" data-entity-id="{_esc(nid)}" data-kind="{_esc(k)}"{self._dsr(source_ref)}>{shd}{bd}{self._ml([(l,fm,"700",it) for l in ml]+[(l,fs,"500",0) for l in sl],cx,cy,tc,bw*bh if na else None,f"{sid}-label")}</g>')
     self._badges(nid,cx,cy,bw,bh,ptm,ptm_pos,lof,conflict,significance);self._reg(nid,sid,lbl,sublabel,k,sh,cx,cy,bw,bh,comp,species,v,na,lof,ptm,conflict,source_ref,**_exm({**_extra,"significance":significance,"size_scale":size_scale}));self._tr(cy+bh/2+8);return nid
   def add_receptor(self,rid,label,cx,cy,w=130,h=46,orientation="h",archetype="dimer",kind="receptor",sublabel=None,
                    log2fc=None,is_na=False,lof=False,ptm=None,compartment=None,species="human",source_ref=None,**_extra):
@@ -541,7 +537,7 @@ class Canvas:
     fm,fs=round(max(11.6*self._sf,self._fmin+0.8),1),round(max(10.2*self._sf,self._fmin),1)
     lbl=str(label or rid).strip();subs=self._qs(lbl,sublabel,v,na)
     bw,ph=max([float(w),_mpx(lbl,fm,1)+28]+[_mpx(s,fs)+24 for s in subs]),max(float(h),math.ceil(fm*1.22+len(subs)*(fs*1.22+2.4)+14))
-    hw,hh,ov,sid=bw/2,ph/2,(0.0 if ar=="peripheral" else 12.5),_sid(rid,"rec");rm,sm=(hh if ori=="h" else hw),(hw if ori=="h" else hh);sy=rm+ov
+    hw,hh,ov,sid=bw/2,ph/2,(0.0 if ar=="peripheral" else 22.0 if ar in ("gpcr","single_pass") else 14.0),_sid(rid,"rec");rm,sm=(hh if ori=="h" else hw),(hw if ori=="h" else hh);sy=rm+ov
     if ar=="single_pass":mf=_rc(cx-6,cy-sy+5,12,sy*2-10,4,fl,st,1.4,sd=sd)+_pa(f"M {_q(cx-14,cy-sy)} C {_q(cx-14,cy-rm-1)} {_q(cx+14,cy-rm-1)} {_q(cx+14,cy-sy)}",st=st,sw=2.2)+_pa(f"M {_q(cx-10,cy+rm)} C {_q(cx-10,cy+sy)} {_q(cx+10,cy+sy)} {_q(cx+10,cy+rm)}",fl,st,1.4)
     elif ar=="channel":
       gx=min(26,sm*0.44)
@@ -555,7 +551,7 @@ class Canvas:
       d=min(22,sm*0.36)
       mf="".join(_rc(cx+s*d-5,cy-sy+5,10,sy*2-10,4,fl,st,1.4,sd=sd) for s in (-1,1))+_pa(" ".join(f"M {_q(cx+s*(d+6),cy-sy)} Q {_q(cx+s*d,cy-rm-1)} {_q(cx+s*3,cy-rm-3)}" for s in (-1,1)),st=st,sw=2.1)+_pa(" ".join(f"M {_q(cx+s*d-7,cy+rm)} Q {_q(cx+s*d,cy+sy+1)} {_q(cx+s*d+7,cy+rm)}" for s in (-1,1)),fl,st,1.3)
     rot=f' transform="rotate(90 {_q(cx,cy)})"' if ori=="v" else ""
-    self._L["layer-nodes"].append(f'<g id="{sid}" data-entity-id="{_esc(rid)}" data-kind="{_esc(k)}" data-archetype="{_esc(ar)}"{self._dsr(source_ref)}><g{rot}>{mf}</g>{_rc(cx-hw+1.5,cy-hh+1.5,bw,ph,8,"#0F172A",fo=0.06)}{_rc(cx-hw,cy-hh,bw,ph,8,fl,st,1.7,sd=sd)}{self._ml([(lbl,fm,"700",0)]+[(s,fs,"500",0) for s in subs],cx,cy,tc,bw*ph if na else None,f"{sid}-label")}</g>')
+    self._L[_LN].append(f'<g id="{sid}" data-entity-id="{_esc(rid)}" data-kind="{_esc(k)}" data-archetype="{_esc(ar)}"{self._dsr(source_ref)}><g{rot}>{mf}</g>{_rc(cx-hw+1.5,cy-hh+1.5,bw,ph,8,"#0F172A",fo=0.06)}{_rc(cx-hw,cy-hh,bw,ph,8,fl,st,1.7,sd=sd)}{self._ml([(lbl,fm,"700",0)]+[(s,fs,"500",0) for s in subs],cx,cy,tc,bw*ph if na else None,f"{sid}-label")}</g>')
     ow,oh,cf=(bw if ori=="h" or ar=="peripheral" else bw+2*ov),(ph if ori=="v" or ar=="peripheral" else ph+2*ov),bool(_extra.get("conflict",False))
     self._badges(rid,cx,cy,bw,ph,ptm,_extra.get("ptm_pos","ne"),lof,cf,_extra.get("significance"));self._reg(rid,sid,lbl,sublabel,k,"rect",cx,cy,ow,oh,comp,species,v,na,lof,ptm,cf,source_ref,_rec=True,**_exm(_extra));self._tr(cy+oh/2+8);return rid
   def add_dna_tss(self,did,gene_label,cx,cy,w=170,motif=None,log2fc=None,is_na=False,compartment=None,species="human",source_ref=None,**_extra):
@@ -572,7 +568,7 @@ class Canvas:
     p.append(_pa(f"M {_q(tx,yt)} L {_q(tx,yt-18)} L {_q(tx+22,yt-18)}",st="#1E293B",sw=1.8,slj="round")+_pa(f"M {_q(tx+17,yt-22)} L {_q(tx+24,yt-18)} L {_q(tx+17,yt-14)} Z","#1E293B"))
     gx,gh=max(tx+12,x1-gw-6),(round(max(24.0,fm*1.75),1) if v is None and not na else round(max(34.0,(fm+fs)*1.45),1));gy=(yt+yb-gh)/2
     gl=[(lbl,fm,"700",1)]+([("NA",fs,"600",0)] if na else [(_sgn(v,2),fs,"600",0)] if v is not None else [])
-    self._L["layer-nodes"].append("".join(p)+_rc(gx+1.5,gy+1.5,gw,gh,4,"#0F172A",fo=0.06)+_rc(gx,gy,gw,gh,4,fl,st,1.4,sd=sd)+self._ml(gl,gx+gw/2,gy+gh/2,tc,gw*gh if na else None,f"{sid}-label")+"</g>")
+    self._L[_LN].append("".join(p)+_rc(gx+1.5,gy+1.5,gw,gh,4,"#0F172A",fo=0.06)+_rc(gx,gy,gw,gh,4,fl,st,1.4,sd=sd)+self._ml(gl,gx+gw/2,gy+gh/2,tc,gw*gh if na else None,f"{sid}-label")+"</g>")
     self._reg(did,sid,lbl,motif,"gene","dna_tss",cx,cy,bw,max(46,gh+22),comp,species,v,na,0,None,0,source_ref,anchor_top=(ax,ay),**_exm(_extra));self._tr(max(yb+8,gy+gh+6));return did
   def add_domain_bar(self,bid,protein_label,x,y,w,length_aa,domains,sites=None,h=30.0,source_ref=None,**_extra):
     ft,fd,tx_=round(max(12.2,self._fmin+0.8),1),self._fmin,self._tx;sid,tot,bh,dc=_sid(bid,"dom"),max(1,float(length_aa)),max(16,float(h),fd*2.1),self.palette["domain_colors"]
@@ -596,7 +592,7 @@ class Canvas:
     p.append(_ln(x,sy,x+w,sy,"#94A3B8"));st,tv,tks=_nice(tot/5),0.0,[0.0]
     while (tv:=tv+st)<tot*0.92:tks.append(tv)
     for tv in tks+[tot]:tx=x+tv/tot*w;p.append(_ln(tx,sy,tx,sy+4,"#64748B")+tx_(tx,sy+fd+4.5,str(int(round(tv))),fd,fill="#64748B",anc="middle"))
-    self._L["layer-nodes"].append("".join(p)+"</g>");self._reg(bid,sid,protein_label,f"{int(round(tot))} aa","protein","rect",x+w/2,by+bh/2,w,bh,None,"human",None,0,0,None,0,source_ref,**_exm(_extra));self._tr(sy+fd+12);return bid
+    self._L[_LN].append("".join(p)+"</g>");self._lboxes.append((x,sy-2,w,fd+10));self._reg(bid,sid,protein_label,f"{int(round(tot))} aa","protein","rect",x+w/2,by+bh/2,w,bh,None,"human",None,0,0,None,0,source_ref,**_exm(_extra));self._tr(sy+fd+18);return bid
   def _an(self,sp,nid,cx,cy,w0,h0,k0,comp):
     g=sp.get;return self.add_node(nid,str(g("label",nid)),cx,cy,float(g("w",w0)),float(g("h",h0)),str(g("kind",k0)),g("shape"),g("sublabel"),g("log2fc"),bool(g("is_na",0)),bool(g("lof",0)),g("ptm"),str(g("ptm_pos","ne")),bool(g("conflict",0)),g("italic"),bool(g("auto_size",1)),g("compartment") if g("compartment") is not None else comp,str(g("species","human")),g("source_ref"),g("fill"),g("stroke"),**_exm(sp))
   def add_cycle_nodes(self,prefix,items,cx,cy,rx,ry,start_deg=-90.0,clockwise=True,auto_edges=True,edge_polarity="conversion",compartment=None,**_extra):
@@ -625,7 +621,6 @@ class Canvas:
       nids.append(self._an(sp,nid,mx+ox*off,my+oy*off,116,40,kind,comp))
       ceids.append(self.add_catalysis_to_edge(nid,eid,label=g("edge_label"),polarity=str(g("polarity","catalysis")),curve=float(g("curve",0.0)),source_ref=g("source_ref")))
     return nids,ceids
-  # --- Edges & catalysis ---
   def _ep(self,r):
     if isinstance(r,(tuple,list)) and len(r)>=2:return None,float(r[0]),float(r[1])
     k=str(r)
@@ -654,7 +649,7 @@ class Canvas:
       if sc<=0.0:return cv
       if sc+0.002*abs(cv)<best[0]:best=(sc+0.002*abs(cv),cv)
     return best[1]
-  def _rec_e(self,ep,epts,ds,sw,wv=None):xs,ys=[q[0] for q in epts],[q[1] for q in epts];self._erecs.append((len(self._L["layer-edges"])-1,ep,epts,(min(xs),min(ys),max(xs),max(ys)),ds,float(sw),wv))
+  def _rec_e(self,ep,epts,ds,sw,wv=None):xs,ys=[q[0] for q in epts],[q[1] for q in epts];self._erecs.append((len(self._L[_LE])-1,ep,epts,(min(xs),min(ys),max(xs),max(ys)),ds,float(sw),wv))
   def _hl(self,cx,cy,t,fs=None,col="#1E293B",reg=True):
     if not (s:=str(t or "").strip()):return ""
     ls,fz,rw,rh=self._hlm(s,fs);lx,ly=max(6+rw/2,min(self.width-6-rw/2,cx)),max(6+rh/2,min(max(self.height,self._bot)-6-rh/2,cy))
@@ -703,9 +698,12 @@ class Canvas:
         eb=min(d1*0.45,eb)
       else:
         p0,p1=bp(ns,dx,dy,port_src),bp(nd,sx,sy,port_dst);ps,pd=str(port_src).lower()[:1],str(port_dst).lower()[:1]
+        v0=(ps in ("n","s")) or (ps not in ("e","w") and bool(ns and abs(p0[1]-ns["cy"])>=ns["h"]/2-1.5))
+        v1=(pd in ("n","s")) or (pd not in ("e","w") and bool(nd and abs(p1[1]-nd["cy"])>=nd["h"]/2-1.5))
         if ps in ("n","s") and ps==pd:oy=(min(p0[1],p1[1])-24) if ps=="n" else (max(p0[1],p1[1])+24);md=[(p0[0],oy),(p1[0],oy)]
         elif ps in ("e","w") and ps==pd:ox=(max(p0[0],p1[0])+24) if ps=="e" else (min(p0[0],p1[0])-24);md=[(ox,p0[1]),(ox,p1[1])]
-        elif abs(p1[0]-p0[0])>=abs(p1[1]-p0[1]) and ps not in ("n","s"):md=[((p0[0]+p1[0])/2,p0[1]),((p0[0]+p1[0])/2,p1[1])]
+        elif v0!=v1:md=[(p0[0],p1[1])] if v0 else [(p1[0],p0[1])]
+        elif not v0:md=[((p0[0]+p1[0])/2,p0[1]),((p0[0]+p1[0])/2,p1[1])]
         else:md=[(p0[0],(p0[1]+p1[1])/2),(p1[0],(p0[1]+p1[1])/2)]
         u0x,u0y,_=_nv(md[0][0]-p0[0],md[0][1]-p0[1]);u1x,u1y,_=_nv(p1[0]-md[-1][0],p1[1]-md[-1][1]);sb,eb=pbs,pbe
       pts=[(p0[0]+u0x*sb,p0[1]+u0y*sb)]+md+[(p1[0]-u1x*eb,p1[1]-u1y*eb)];ds,(mx,my,tx,ty)=_rpoly(pts,10 if via else 9),_pmid(pts)
@@ -720,15 +718,15 @@ class Canvas:
       if (p1[0]-p0[0])*(dx-sx)+(p1[1]-p0[1])*(dy-sy)<=1e-6 and _hp(dx-sx,dy-sy)>1e-6:ux,uy,_=_nv(dx-sx,dy-sy);cxm,cym=(p0[0]+p1[0])/2,(p0[1]+p1[1])/2;p0,p1=(cxm-ux*3.0,cym-uy*3.0),(cxm+ux*3.0,cym+uy*3.0)
       else:ux,uy,sl=_nv(p1[0]-p0[0],p1[1]-p0[1]);es,ee=min(sl*0.35,pbs),min(sl*0.4,pbe+tex(ux,uy));p0,p1=(p0[0]+ux*es,p0[1]+uy*es),(p1[0]-ux*ee,p1[1]-uy*ee)
       ds,mx,my,tx,ty,elen,epts=f"M {_q(*p0)} L {_q(*p1)}",(p0[0]+p1[0])/2,(p0[1]+p1[1])/2,ux,uy,_hp(p1[0]-p0[0],p1[1]-p0[1]),[p0,p1]
-    self._L["layer-edges"].append(f'<g id="{sid}" data-edge-id="{_esc(edge_id)}" data-polarity="{pol}" data-directness="{dk}"{self._dsr(source_ref)}>'+_pa(ds,st=col,sw=sw,id=f"{sid}-path",slj="round",sd=dc.get("dasharray"),ms=f"url(#{ms})" if ms else None,me=f"url(#{me})" if me else None)+"</g>")
+    self._L[_LE].append(f'<g id="{sid}" data-edge-id="{_esc(edge_id)}" data-polarity="{pol}" data-directness="{dk}"{self._dsr(source_ref)}>'+_pa(ds,st=col,sw=sw,id=f"{sid}-path",slj="round",sd=dc.get("dasharray"),ms=f"url(#{ms})" if ms else None,me=f"url(#{me})" if me else None)+"</g>")
     self._rec_e({edge_id}|{x for x in (src,dst) if isinstance(x,str)},epts,ds,sw,wrec)
     ef,pf,lsg=round(max(10.5*self._sf,self._fmin),1),round(max(10.2*self._sf,self._fmin),1),None
-    if label and str(label).strip():_,_,rw,rh=self._hlm(str(label),ef);lx,ly,lsg=self._place_lbl(mx,my,tx,ty,elen,rw,rh);self._L["layer-annotations"].append(self._hl(lx,ly,str(label),ef))
+    if label and str(label).strip():_,_,rw,rh=self._hlm(str(label),ef);lx,ly,lsg=self._place_lbl(mx,my,tx,ty,elen,rw,rh);self._L[_LA].append(self._hl(lx,ly,str(label),ef))
     if ptm and str(ptm).strip():
       ph_=round(max(15.5,pf*1.48),1);pw_=max(ph_+2.0,_mpx(_flat(ptm),pf,1)+8.5)
       px_,py_=(mx,my) if lsg is None and self._ovl(mx,my,pw_,ph_)<=0 else self._place_lbl(mx,my,tx,ty,elen,pw_,ph_,-lsg if lsg is not None else None)[:2]
-      self._L["layer-annotations"].append(self._ptm(px_,py_,str(ptm),pf)[0])
-    elif dk=="hypothetical" and not (label and str(label).strip()):qf=self._fmin;qr=round(max(7.5,qf*0.68),1);self._L["layer-annotations"].append('<g class="edge-label">'+_ci(mx,my,qr,"#FFFFFF",col,1.1)+self._tx(mx,my+qf*0.34,"?",qf,"700",col,"middle")+"</g>")
+      self._L[_LA].append(self._ptm(px_,py_,str(ptm),pf)[0])
+    elif dk=="hypothetical" and not (label and str(label).strip()):qf=self._fmin;qr=round(max(7.5,qf*0.68),1);self._L[_LA].append('<g class="edge-label">'+_ci(mx,my,qr,"#FFFFFF",col,1.1)+self._tx(mx,my+qf*0.34,"?",qf,"700",col,"middle")+"</g>")
     if (pol,dk) not in self._ue:self._ue.append((pol,dk))
     self._edges[edge_id]={"id":edge_id,"svg_id":sid,"src":src if isinstance(src,str) else list(src),"dst":dst if isinstance(dst,str) else list(dst),"polarity":pol,"directness":dk,"label":label,"ptm":ptm,"mx":mx,"my":my,"tx":tx,"ty":ty,"len":elen,"curve":cv,"cat":[],"source_ref":(source_ref if source_ref is not None else self.default_source_ref),**_exm({**_extra,"weight":weight,"confidence":confidence})}
     return edge_id,(mx,my)
@@ -748,9 +746,9 @@ class Canvas:
       p0=_bpt(nz,mx,my) if nz else (ex,ey);u1x,u1y,elen=_nv(mx-p0[0],my-p0[1]);p1=(mx-u1x*pb,my-u1y*pb)
       ds,lx,ly,epts=f"M {_q(*p0)} L {_q(*p1)}",p0[0]+(p1[0]-p0[0])*0.45,p0[1]+(p1[1]-p0[1])*0.45,[p0,p1];ted["cat"].append(1 if (ex-mx)*(-ty)+(ey-my)*tx>=0 else -1)
     ef=round(max(10.5*self._sf,self._fmin),1)
-    self._L["layer-edges"].append(f'<g id="{sid}" data-edge-id="{_esc(eid)}" data-polarity="{pol}" data-target-edge="{_esc(target_edge_id)}"{self._dsr(source_ref)}>{_ci(mx,my,5.4,"#FFFFFF",fo=0.9)}{_pa(ds,st=col,sw=1.95,id=f"{sid}-path",me=f"url(#{me})" if me else None)}</g>')
+    self._L[_LE].append(f'<g id="{sid}" data-edge-id="{_esc(eid)}" data-polarity="{pol}" data-target-edge="{_esc(target_edge_id)}"{self._dsr(source_ref)}>{_ci(mx,my,5.4,"#FFFFFF",fo=0.9)}{_pa(ds,st=col,sw=1.95,id=f"{sid}-path",me=f"url(#{me})" if me else None)}</g>')
     self._rec_e({eid,target_edge_id}|{x for x in (enzyme_id,ted["src"],ted["dst"]) if isinstance(x,str)},epts,ds,1.95)
-    if label and str(label).strip():ctx,cty,_=_nv(p1[0]-p0[0],p1[1]-p0[1]);clx,cly,_=self._place_lbl(lx,ly,ctx,cty,elen,*self._hlm(str(label),ef)[2:]);self._L["layer-annotations"].append(self._hl(clx,cly,str(label),ef,col))
+    if label and str(label).strip():ctx,cty,_=_nv(p1[0]-p0[0],p1[1]-p0[1]);clx,cly,_=self._place_lbl(lx,ly,ctx,cty,elen,*self._hlm(str(label),ef)[2:]);self._L[_LA].append(self._hl(clx,cly,str(label),ef,col))
     if (pol,"direct") not in self._ue:self._ue.append((pol,"direct"))
     self._edges[eid]={"id":eid,"svg_id":sid,"src":enzyme_id,"dst":target_edge_id,"polarity":pol,"directness":"direct","label":label,"ptm":None,"mx":lx,"my":ly,"tx":u1x,"ty":u1y,"len":elen,"curve":cv,"cat":[],"source_ref":(source_ref if source_ref is not None else self.default_source_ref),**_exm(_extra)};return eid
   def add_cofactor_arc(self,target_edge_id,substrate,product,side="auto",radius=26.0,font_size=None,**_extra):
@@ -782,15 +780,14 @@ class Canvas:
     col=_safe_hex(_extra.get("color"),"#475569");mk=self._mkc("mk-cofactor",col,"#475569")
     if sub_s and prod_s:dp=f"M {_q(p0x,p0y)} Q {_q(2*kx-(p0x+p1x)/2,2*ky-(p0y+p1y)/2)} {_q(p1x,p1y)}"
     else:sg1=-1 if sub_s else 1;ka,kb=mx+nx*5.5+sg1*tx*2,my+ny*5.5+sg1*ty*2;a_,b_=((p0x,p0y),(ka,kb)) if sub_s else ((ka,kb),(p1x,p1y));dp=f"M {_q(*a_)} Q {_q(ka+sg1*tx*r*0.58+nx*r*0.12,kb+sg1*ty*r*0.58+ny*r*0.12)} {_q(*b_)}"
-    self._L["layer-annotations"].append(f'<g class="cofactor-arc" data-target-edge="{_esc(target_edge_id)}">'+_pa(dp,st=col,sw=1.45,me=f"url(#{mk})")+(self._hl(*_nd(s0x,s0y,sw0,sh0,-1),sub_s,fs,"#334155") if sub_s else "")+(self._hl(*_nd(s1x,s1y,sw1,sh1,1),prod_s,fs,"#334155") if prod_s else "")+"</g>")
-  # --- Annotations & charts ---
+    self._L[_LA].append(f'<g class="cofactor-arc" data-target-edge="{_esc(target_edge_id)}">'+_pa(dp,st=col,sw=1.45,me=f"url(#{mk})")+(self._hl(*_nd(s0x,s0y,sw0,sh0,-1),sub_s,fs,"#334155") if sub_s else "")+(self._hl(*_nd(s1x,s1y,sw1,sh1,1),prod_s,fs,"#334155") if prod_s else "")+"</g>")
   def add_text_note(self,text,x,y,w=None,fs=None,color="#334155",bold=False,italic=False,align="start",bg=None,border=None,**_extra):
     fz,col,anc,pd=round(max(float(fs) if fs is not None else 11.0*self._sf,self._fmin),1),_safe_hex(color,"#334155"),(align if align in ("start","middle","end") else "start"),(7 if bg or border else 0)
     ls=_wrap(str(text or ""),max(30,float(w)-2*pd if w else self.width-x-16),fz,bold);bw,bh=(float(w) if w else max((_mpx(l,fz,bold) for l in ls),default=20)+2*pd),sum(fz*1.32+(2.8 if _hsup(l) else 0) for l in ls)+2*pd
     bx,tx=(x if anc=="start" else x-bw/2 if anc=="middle" else x-bw),(x+pd if anc=="start" else x if anc=="middle" else x-pd)
     p,yc=['<g class="text-note">']+([_rc(bx,y,bw,bh,5,_safe_hex(bg,"#FFFFFF") if bg else "none",_safe_hex(border,"#CBD5E1") if border else None)] if bg or border else []),y+pd
     for l in ls:yc+=(2.8 if _hsup(l) else 0)+fz*0.98;p.append(self._tx(tx,yc,_rich(l,fz),fz,"700" if bold else "400",col,anc,italic));yc+=fz*0.34
-    self._L["layer-annotations"].append("".join(p)+"</g>");self._tr(y+bh+4)
+    self._L[_LA].append("".join(p)+"</g>");self._tr(y+bh+4)
     if bw*bh<45000:self._lboxes.append((bx,float(y),bw,bh))
     return (bx,float(y),bw,bh)
   def add_conflict_callout(self,x,y,w,items,title="Notes & Data Conflicts",fs=None,**_extra):
@@ -800,7 +797,7 @@ class Canvas:
     for b in wb:
       for li,l in enumerate(b):yc+=(2.5 if _hsup(l) else 0)+fz*0.95;p.append((_ci(x+16.5,yc-fz*0.34,2.1,"#B45309") if li==0 else "")+self._tx(x+24.5,yc,_rich(l,fz),fz,fill="#451A03"));yc+=fz*0.39
       yc+=3
-    self._L["layer-annotations"].append("".join(p)+"</g>");self._tr(y+uh+6);return uh
+    self._L[_LA].append("".join(p)+"</g>");self._tr(y+uh+6);return uh
   def add_diverging_bar_panel(self,x,y,w,h,items,title="Quantitative Summary",metric_label="NES",vlim=None,letter=None,show_balance=False,summary_bullets=None,**_extra):
     pid,ps,fb=str(_extra.get("pid") or f"bar_{len(self._ch)+1}"),[],self._fmin
     for it in items:
@@ -862,7 +859,7 @@ class Canvas:
     for b in bls:
       for li,l in enumerate(b):ya+=blh;p.append((_ci(ix+4,ya-fb*0.33,1.8,"#475569") if li==0 else "")+tx(ix+10.5,ya,_rich(l,fb),fb,fill="#334155"))
       ya+=2.5
-    self._L["layer-matplotlib"].append("".join(p)+"</g>");self._ch.append({"id":pid,"type":"diverging_bar","title":title,"n_items":len(ps),"axis_lim":al});self._tr(max(y+eh,ya+8));return (x,y,w,eh)
+    self._L[_LM].append("".join(p)+"</g>");self._ch.append({"id":pid,"type":"diverging_bar","title":title,"n_items":len(ps),"axis_lim":al});self._tr(max(y+eh,ya+8));return (x,y,w,eh)
   def add_matplotlib_panel(self,fig,x,y,w,h,panel_id="mpl",letter=None,title=None,pad=8.0,**_extra):
     _ensure_mpl_dir();import matplotlib as mpl;sp=self._uid(panel_id,"mpl")
     if not (title or letter) and (q:=next((q for q in self._pn if q["x"]-4<=x and q["y"]-4<=y and x+w<=q["x"]+q["w"]+4 and y+h<=q["y"]+q["h"]+4),None)):
@@ -873,11 +870,9 @@ class Canvas:
     buf=io.BytesIO();la,cj=["Arial","Liberation Sans","DejaVu Sans"],["Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei","WenQuanYi Zen Hei","Microsoft YaHei","SimHei"]
     with mpl.rc_context({"svg.fonttype":"none","svg.hashsalt":f"bio_{sp}","axes.unicode_minus":False,"font.family":"sans-serif","font.sans-serif":(cj+la if self.lang=="zh" else la+cj)}):fig.savefig(buf,format="svg",bbox_inches="tight",facecolor="white")
     vb,inn=_scope_svg(buf.getvalue().decode("utf-8",errors="replace"),f"mpl_{sp}_")
-    self._L["layer-matplotlib"].append(f'<svg id="mpl_{sp}_root" x="{ex:.1f}" y="{ey:.1f}" width="{ew:.1f}" height="{eh:.1f}" viewBox="{_esc(vb)}" preserveAspectRatio="xMidYMid meet">{inn}</svg>')
+    self._L[_LM].append(f'<svg id="mpl_{sp}_root" x="{ex:.1f}" y="{ey:.1f}" width="{ew:.1f}" height="{eh:.1f}" viewBox="{_esc(vb)}" preserveAspectRatio="xMidYMid meet">{inn}</svg>')
     self._ch.append({"id":panel_id,"type":"matplotlib","title":title or "","x":x,"y":y,"w":w,"h":h});self._tr(y+h);return (ex,ey,ew,eh)
-
-  # --- Auto-legend & export ---
-  def add_auto_legend(self,x=24.0,y=None,w=None,lang=None,extra_items=None,show_italic_rule=True,**_extra):
+  def add_auto_legend(self,x=24.0,y=None,w=None,lang=None,extra_items=None,show_italic_rule=None,**_extra):
     tx=self._tx;lg,lw,fs,tk=("zh" if str(lang or self.lang).lower().startswith("zh") else "en"),(float(w) if w is not None else max(200,self.width-2*float(x))),round(max(10.6*self._sf,self._fmin),1),[]
     zh=lg=="zh";lt=lambda o,c,s:tx(o,c+fs*0.35,_esc(s),fs,fill="#1E293B")
     for pol,dk in self._ue:
@@ -910,23 +905,28 @@ class Canvas:
       w0,w1=self._ew_rng;wl=("线宽: 低 — 高" if zh else "Width: low — high")+(f" ({w0:g}–{w1:g})" if w1>w0 else "")
       tk.append((44+_mpx(wl,fs),lambda o,c,_l=wl:_ln(o+1,c,o+14,c,"#475569",1.5)+_ln(o+18,c,o+32,c,"#1E293B",4.0)+lt(o+38,c,_l)))
     if self._has_conflict:cl="数据冲突 / 注释" if zh else "Data conflict / note";cr=round(max(6.8,fs*0.65),1);tk.append((cr*2+22+_mpx(cl,fs),lambda o,c,_l=cl,_r=cr:_ci(o+_r,c,_r,"#FEF3C7","#D97706",1.2)+tx(o+_r,c+fs*0.34,"\u2020",fs,"700","#92400E","middle")+lt(o+_r*2+6,c,_l)))
+    if self._has_sig:sl="显著性 (*<0.05, **<0.01, ***<0.001)" if zh else "Significance (*<0.05, **<0.01, ***<0.001)";tk.append((44+_mpx(sl,fs),lambda o,c,_l=sl:_rc(o,c-6.5,24,13,6.5,"#FFFFFF","#B91C1C",1.1)+tx(o+12,c+fs*0.32,"***",round(fs*0.86,1),"700","#B91C1C","middle")+lt(o+29,c,_l)))
     for ex in (extra_items or ()):
+      if isinstance(ex,(tuple,list)) and len(ex)>=2 and not _HEX_R.match(str(ex[1]).strip()):
+        nt=f"{str(ex[0]).strip()}: {str(ex[1]).strip()}" if str(ex[0]).strip() else str(ex[1]).strip()
+        if nt:tk.append((18+_mpx(nt,fs),lambda o,c,_l=nt:tx(o,c+fs*0.35,_rich(_l,fs),fs,fill="#334155")))
+        continue
       el,ef,es=(str(ex.get("label","")),_safe_hex(ex.get("fill"),"#E2E8F0"),_safe_hex(ex.get("stroke"),"#475569")) if isinstance(ex,dict) else (str(ex[0]),_safe_hex(ex[1],"#E2E8F0"),"#475569") if isinstance(ex,(tuple,list)) and len(ex)>=2 else (str(ex),"#E2E8F0","#475569")
       if el:tk.append((36+_mpx(el,fs),lambda o,c,_f=ef,_s=es,_l=el:_rc(o,c-5.5,14,11,2.5,_f,_s,1.1)+tx(o+19,c+fs*0.35,_rich(_l,fs),fs,fill="#1E293B")))
+    sir=bool("gene" in self._uk or any(n.get("kind")=="gene" for n in self._nodes.values())) if show_italic_rule is None else bool(show_italic_rule)
     rows,cur,cw=[],[],0.0
     for wi,fn in tk:
       if cur and cw+wi>lw-28:rows.append(cur);cur,cw=[(wi,fn)],wi
       else:cur.append((wi,fn));cw+=wi
     if cur:rows.append(cur)
-    rh_l,hy0=round(max(24.0,fs*2.2),1),round(fs*2.4+4,1);lh=round(hy0+max(1,len(rows))*rh_l+(fs*1.55+4 if show_italic_rule else 6),1);ly=float(y) if y is not None else math.ceil(self._bot+16)
+    rh_l,hy0=round(max(24.0,fs*2.2),1),round(fs*2.4+4,1);lh=round(hy0+max(1,len(rows))*rh_l+(fs*1.55+4 if sir else 6),1);ly=float(y) if y is not None else math.ceil(self._bot+16)
     if ly+lh+26>self.height:self.height=math.ceil(ly+lh+26)
     p=['<g id="auto-legend">',_rc(x,ly,lw,lh,8,"#F8FAFC","#CBD5E1",1.1),tx(x+14,ly+fs+7,"图例" if zh else "LEGEND",fs,"700","#475569",ls="0.6")]
     for ri,row in enumerate(rows):
       ox=x+14.0
       for wi,fn in row:p.append(fn(ox,ly+hy0+ri*rh_l));ox+=wi
-    if show_italic_rule:p.append(tx(x+14,ly+lh-fs*0.55,_esc("斜体 = 基因符号；正体 = 蛋白 / 复合物 / 代谢物" if zh else "Italic = gene symbol; Upright = protein / complex / metabolite"),fs,fill="#64748B",it=1))
+    if sir:p.append(tx(x+14,ly+lh-fs*0.55,_esc("斜体 = 基因符号；正体 = 蛋白 / 复合物 / 代谢物" if zh else "Italic = gene symbol; Upright = protein / complex / metabolite"),fs,fill="#64748B",it=1))
     self._L["layer-legend"].append("".join(p)+"</g>");self._tr(ly+lh);return (float(x),ly,lw,lh)
-
   def to_svg(self)->str:
     """Assemble standalone UTF-8 LF-only SVG 1.1 with automatic quant fill neutralization."""
     if self._bot+26>self.height:self.height=math.ceil(self._bot+26)
@@ -935,7 +935,7 @@ class Canvas:
         f'<pattern id="pat-na-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="{na["bg"]}"/><line x1="0" y1="0" x2="0" y2="8" stroke="{na["stripe"]}" stroke-width="2.1" stroke-opacity="0.72"/></pattern>',
         *(_mk_xml(f"mk-{k}",f"mk-{k}",em.get(k,_DED)["color"]) for k in ("activation","inhibition","catalysis","conversion","binding","recruitment","translocation","cleavage")),
         *(_mk_xml(m,m,em.get("reversible",_DED)["color"]) for m in ("mk-rev-start","mk-rev-end")),_mk_xml("mk-cofactor","mk-cofactor","#475569"),*self._cmk.values(),*self._bp.values(),*self._ed]
-    ws,hs=f"{self.width:g}",f"{self.height:g}";bg=f'<rect id="canvas-bg" x="0" y="0" width="{ws}" height="{hs}" fill="{self.bg}"/>';el,cr,er=list(self._L["layer-edges"]),set(),list(self._erecs)
+    ws,hs=f"{self.width:g}",f"{self.height:g}";bg=f'<rect id="canvas-bg" x="0" y="0" width="{ws}" height="{hs}" fill="{self.bg}"/>';el,cr,er=list(self._L[_LE]),set(),list(self._erecs)
     if self._ew_rng and self._ew_rng[1]>1.0:
       wm=self._ew_rng[1]
       for i,(idx,ep,pts,bb,ds,sw,wv) in enumerate(er):
@@ -962,7 +962,6 @@ class Canvas:
     svg=f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="{SVG_NS}" xmlns:xlink="{XLINK_NS}" width="{ws}" height="{hs}" viewBox="0 0 {ws} {hs}" font-family="{self._fe}">\n<defs>\n'+"\n".join(df)+f'\n</defs>\n<metadata id="bio-meta">{md}</metadata>\n'+body+"\n</svg>\n"
     for tk,ch,nh in self._ct:svg=svg.replace(tk,nh if self._has_log2fc_context else ch)
     return svg.replace("\r\n","\n").replace("\r","\n")
-
   def to_manifest(self)->dict:
     nk=("id","label","sublabel","kind","shape","cx","cy","w","h","compartment","species","log2fc","is_na","lof","ptm","conflict","source_ref");dr=self.default_source_ref
     nl=[{**{k:n[k] for k in nk},"compartment":self._infer_comp(n),"source_ref":(n["source_ref"] if n["source_ref"] is not None else dr),**_exm(n)} for n in self._nodes.values()]
@@ -978,7 +977,6 @@ class Canvas:
     srf=[];[srf.append(s) for s in [*(str(x.get("source_ref") or "").strip() for x in nl+el)] if s and s not in srf]
     ef={"three_axis":True,"quant_rdbu_r":self._has_log2fc_context,"na_hatch":self._has_na,"lof_cross":self._has_lof,"conflict_disclosed":self._has_conflict,"edge_weight":self._ew_used,"significance":self._has_sig,"italic_gene_rule":True}
     return {"schema_version":"bio-canvas-manifest/v5.0","case_id":self.case_id,"title":self.title,"subtitle":self.subtitle,"lang":self.lang,"canvas":{"width":self.width,"height":self.height,"bg":self.bg},"quant":{"label":self.quant_label,"vlim":self.quant_vlim,"used":self._has_log2fc_context,"na_used":self._has_na},"source_refs":srf,"encoding_flags":ef,"legend_items":lgi,"panels":self._pn,"compartments":self._cp,"organelles":self._og,"membranes":self._mm,"entities":nl,"nodes":nl,"edges":el,"embedded_charts":self._ch,"decisions":list(self.decisions),"counts":{"nodes":len(nl),"entities":len(nl),"edges":len(el),"panels":len(self._pn),"compartments":len(self._cp),"organelles":len(self._og),"quant_nodes":sum(n["log2fc"] is not None for n in nl),"na_nodes":sum(n["is_na"] for n in nl),"lof_nodes":sum(n["lof"] for n in nl),"conflict_nodes":sum(n["conflict"] for n in nl)}}
-
   def save(self,svg_path,manifest_path=None):
     sp=Path(svg_path);sp.parent.mkdir(parents=True,exist_ok=True);sp.write_text(self.to_svg(),encoding="utf-8",newline="\n")
     if manifest_path is None:return str(sp),None
