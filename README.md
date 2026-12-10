@@ -1,12 +1,12 @@
-# Bio-Pathway Figure Skill (`v5.4.5`)
+# Bio-Pathway Figure Skill (`v5.4.6`)
 
 A clean-room, reusable agent skill for constructing and surgically editing publication-grade biological pathway diagrams, multi-panel quantitative composites, and editable vector/slide deliverables from primary research papers, multi-sheet experimental source tables, third-party SVGs, multi-page `.drawio` files, and editable `.pptx` decks.
 
-## What's New in `v5.4.5`
+## What's New in `v5.4.6`
 
-- **Calm, low-overhead execution core (`bio_canvas.py`, `audit_export.py`, `SKILL.md`):** Preserves the proven `v5.4.1` readable unminified 2D canvas, 4.75 pt print typography floor, 2× crisp inspection preview, and strict 2-attempt calm sealing rhythm while adding silent unique SVG ID deduplication, root `<svg font-family>` injection, inline `data-*` entity/edge provenance + `<metadata id="bio-meta">`, distinct `family` stacked-card motif, `mk-translocation` marker, `layer-legend` z-order layering, enclosing-panel Matplotlib clamping with Linux CJK fonts & deterministic `svg.hashsalt`, and fast `<1s` preview-verified sealing.
+- **Calm, low-overhead execution core (`bio_canvas.py`, `audit_export.py`, `SKILL.md`):** Preserves the proven `v5.4.1` readable unminified 2D canvas, 4.75 pt print typography floor, 2× crisp inspection preview, and calm 3-attempt sealing rhythm (`--max-attempts 3`, max 4) plus optional coordinate-free `stack_zones`/`place_zone` helpers for dense real papers while adding silent unique SVG ID deduplication, root `<svg font-family>` injection, inline `data-*` entity/edge provenance + `<metadata id="bio-meta">`, distinct `family` stacked-card motif, `mk-translocation` marker, `layer-legend` z-order layering, enclosing-panel Matplotlib clamping with Linux CJK fonts & deterministic `svg.hashsalt`, and fast `<1s` preview-verified sealing.
 - **Authentic multi-format real-paper intake & lossless editing (`intake.py`, `_svg_edit.py`, `_render_backends.py`):** Captions-first `paper_index.md` (`<= 6.6 KB`, `PAPER_INDEX_CAP=6800`), `openpyxl` merged-cell header propagation, wide table column profiling, explicit `domain_label_mismatch` reporting, lightweight `.pptx` shape/font/table profiling plus in-place `_svg_edit.edit_pptx(...)` patching, multi-page `.drawio` `<diagram>` targeting (`page=`) and stacked `page_index="all"` vector preview with perpendicular edge-label clearance, and automatic writable `/tmp` cache configuration for non-root Linux containers.
-- **Verifiable visual honesty & reusable ecosystem (`references/`, `examples/`):** Hash-bound `--preview-checked` verification, non-destructive `edit_probe` on Attempt 1, native `--edited-drawio`/`--edited-pptx` output syncing, reusable [references/failure_modes.md](references/failure_modes.md) and [references/bio_nomenclature_lexicon.json](references/bio_nomenclature_lexicon.json), and clean 6-topology runnable recipes.
+- **Verifiable visual honesty & reusable ecosystem (`references/`, `examples/`):** Hash-bound `--preview-checked` verification, non-destructive `edit_probe` on Attempt 1, native `--edited-drawio`/`--edited-pptx` output syncing, inline failure-mode recovery & 6-species nomenclature inside [references/bio_visual_grammar.md](references/bio_visual_grammar.md) and [references/palettes_and_motifs.json](references/palettes_and_motifs.json) (compact 13-file layout), and clean 6-topology runnable recipes.
 
 ## Purpose & Scope Boundary
 
@@ -21,7 +21,7 @@ A clean-room, reusable agent skill for constructing and surgically editing publi
 
 ```text
 bio-pathway-figure/
-├── SKILL.md                             # Agent workflow, budget/exception rules & inline v5.4.5 API quick-card
+├── SKILL.md                             # Agent workflow, budget/exception rules & inline v5.4.6 API quick-card
 ├── README.md                            # Overview, scope boundary, setup, CLI reference & self-check
 ├── GITHUB_URL.txt                       # Canonical public repository URL
 ├── scripts/
@@ -31,17 +31,15 @@ bio-pathway-figure/
 │   ├── _render_backends.py              # 5-tier SVG->PNG/PDF cascade, multi-page .drawio preview & Tier-6 partial
 │   └── audit_export.py                  # Build, audit, visual hash-lock, edit-probe & atomic seal CLI
 ├── references/
-│   ├── palettes_and_motifs.json         # Okabe-Ito tokens, 9-stop RdBu_r, distinct family/complex shapes, font stacks
-│   ├── bio_visual_grammar.md            # 3-axis visual grammar & species nomenclature
-│   ├── bio_nomenclature_lexicon.json    # Machine-readable species casing, entity class, PTM & cell-alias lexicon
-│   ├── failure_modes.md                 # Structured guide to all 7 exception & failure modes
+│   ├── palettes_and_motifs.json         # Okabe-Ito tokens, 9-stop RdBu_r, family/complex shapes & 6-species nomenclature
+│   ├── bio_visual_grammar.md            # 3-axis visual grammar, species rules & 7 failure-mode recoveries
 │   └── layout_recipes.md                # 6 runnable Python recipes across topologies
 └── examples/
     ├── create_and_quant_example.md      # Illustrative synthetic create + quantitative walkthrough
     └── edit_and_partial_example.md      # Illustrative synthetic edit, partial & blocked walkthrough
 ```
 
-Walkthroughs & references: see [examples/create_and_quant_example.md](examples/create_and_quant_example.md), [examples/edit_and_partial_example.md](examples/edit_and_partial_example.md), [references/bio_visual_grammar.md](references/bio_visual_grammar.md), [references/failure_modes.md](references/failure_modes.md), and [references/bio_nomenclature_lexicon.json](references/bio_nomenclature_lexicon.json).
+Walkthroughs & references: see [examples/create_and_quant_example.md](examples/create_and_quant_example.md), [examples/edit_and_partial_example.md](examples/edit_and_partial_example.md), [references/bio_visual_grammar.md](references/bio_visual_grammar.md) and [references/palettes_and_motifs.json](references/palettes_and_motifs.json).
 
 ## Installation & Dependencies
 
@@ -96,11 +94,11 @@ python -B /skills/weekly-skill/scripts/audit_export.py --mode blocked --intake w
 
 ## CLI Flags & Exit Codes
 
-- **`intake.py`:** `--input-dir PATH` (required), `--out PATH` (required), optional `--render-pages-dir PATH`, `--max-pages N` (default `8`), `--ocr PAGES` (comma-separated 1-based page list), `--time-budget SEC` (default `28`). Generates captions-first `paper_index.md` (`<= 6.6 KB`, `PAPER_INDEX_CAP=6800`) for multi-page PDFs and profiles table columns, merged headers, `.svg`, `.drawio`, and `.pptx` shapes/fonts/tables. Exit code `0` on completion.
+- **`intake.py`:** `--input-dir PATH` (required), `--out PATH` (required), optional `--render-pages-dir PATH`, `--max-pages N` (default `10`), `--ocr PAGES` (comma-separated 1-based page list), `--time-budget SEC` (default `28`). Generates captions-first `paper_index.md` (`<= 6.6 KB`, `PAPER_INDEX_CAP=6800`) for multi-page PDFs and profiles table columns, merged headers, `.svg`, `.drawio`, and `.pptx` shapes/fonts/tables. Exit code `0` on completion.
 - **`audit_export.py`:**
   - Core: `--mode {checkpoint,fast,final,blocked}` (required), `--svg PATH`, `--work PATH` (default `work`), `--out-dir PATH` (default `/app/output`), `--run-script PATH`, `--stem NAME`, `--manifest PATH`, `--intake PATH`, `--diff-source PATH`, `--edited-drawio PATH`, `--edited-pptx PATH`, `--edit-log PATH`.
   - Contract & provenance: `--case-json PATH`, `--case-id ID`, `--status {complete,partial,blocked}`, `--extra-json PATH_OR_JSON`, repeatable `--exception TEXT`, `--uncertainty TEXT`, `--confirm-item TEXT`, `--decision TEXT`.
-  - Iteration & preview: `--max-attempts N` (default `2`), `--preview`, `--preview-checked`.
+  - Iteration & preview: `--max-attempts N` (default `3`), `--preview`, `--preview-checked`.
   - Exit codes: `0` = completed/sealed (including clean `--mode blocked` emission); `2` = missing `--svg` or `--run-script` file; non-zero = propagated exit code when `--run-script` fails.
 
 ## Output Contract
@@ -137,7 +135,7 @@ See [references/layout_recipes.md](references/layout_recipes.md) for runnable Py
 
 ## Methodological Innovations & Boundaries vs. Baselines
 
-| Capability | Raw LLM Prompt / Direct SVG Baseline | Generic Diagramming (Mermaid / Graphviz / Raw Matplotlib) | `bio-pathway-figure` (`v5.4.5`) | Scope Boundary |
+| Capability | Raw LLM Prompt / Direct SVG Baseline | Generic Diagramming (Mermaid / Graphviz / Raw Matplotlib) | `bio-pathway-figure` (`v5.4.6`) | Scope Boundary |
 | --- | --- | --- | --- | --- |
 | **3-Axis Bio Visual Grammar** | Ad-hoc arrow colors & mixed meanings; enzymes drawn as substrate-to-product arrows | Fixed graph edges; no reaction-midpoint catalysis or coupled cofactor tangent arcs | Orthogonal *polarity* × *directness* × *PTM/LOF* tokens, distinct `family`/`complex`/`protein` motifs, `add_catalysis_to_edge`, and `add_cofactor_arc` | 2D mechanistic schematics only (not 3D atomic surfaces) |
 | **Quantitative 4-Channel Integrity** | Manual hex guessing; `NA` values dropped or plotted as `0` | Requires hand-coded colormaps and separate legends | Zero-centered `RdBu_r` (`log2fc`), `weight`, `significance`, and explicit `NA` hatch with merged-cell `.xlsx` parsing and table fidelity checks | Requires numeric/tabular inputs in `/input/` |
@@ -154,7 +152,7 @@ Every exported `result.json` and `edit_record.json` records machine-auditable ev
 
 ## Versioning & Maintenance
 
-- **Current version:** `v5.4.5` (synchronized across `README.md`, `SKILL.md`, `scripts/audit_export.py`, and `references/`).
+- **Current version:** `v5.4.6` (synchronized across `README.md`, `SKILL.md`, `scripts/audit_export.py`, and `references/`).
 - **Compatibility:** Python 3.10+, non-root Linux containers (auto `/tmp` cache fallback for Matplotlib/XDG/LibreOffice), Windows, and macOS.
-- **Limitations & honest failure modes:** See [references/failure_modes.md](references/failure_modes.md) for degraded scans, locked-down renderers, missing CJK fonts, overcrowding triage, and corrupt input handling.
+- **Limitations & honest failure modes:** See [references/bio_visual_grammar.md](references/bio_visual_grammar.md) for degraded scans, locked-down renderers, missing CJK fonts, overcrowding triage, and corrupt input handling.
 - **License:** MIT License — `https://github.com/yourhoneypomelo-cell/bio-pathway-figure-skill`.

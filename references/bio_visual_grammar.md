@@ -73,3 +73,13 @@ Preserve exact case across species orthologs. Merge protein synonyms into ONE ca
 
 - **60%** white background & light tinted compartments; **30%** muted structural strokes, membranes & resting nodes; **10%** high-contrast regulatory strokes, T-bars (`#B91C1C`), PTMs & quantitative fills.
 - Plan with `bc.layout_grid(...)`, `bc.distribute_row(...)`, `bc.distribute_col(...)`, `c.place_ring_enzymes(...)`, margins `>= 24 px`, and one bottom `add_auto_legend`. Align paired dual-state rows at matching `y` coordinates; `add_edge` auto-curves around intervening nodes, and `port_src`/`port_dst`, `curve`, or `via` waypoints handle tight custom routes.
+
+## Failure Modes & Deterministic Recovery
+
+1. **Missing or Corrupt Primary vs. Supplementary Inputs (`blocked` vs. `partial`):** Corrupt/missing primary sources -> emit zero fabricated figures and exit via `audit_export.py --mode blocked`. Missing auxiliary table/asset -> draw source-grounded entities only, mark unmeasured entries `is_na=True`, set `status="partial"`, and disclose in `exceptions` (`MISSING_SUPPLEMENTARY_INPUT`, `UNDETERMINED_EVIDENCE`, `EXPORT_OR_MOTIF_BOUNDARY`).
+2. **Unresolved Causal Direction (`unspecified`):** Render headless undirected edges (`polarity="unspecified"`, `directness="indirect"`/`"hypothetical"`); never fabricate activation/inhibition arrows. Record in `content_map.uncertainty` and `human_confirmation_items`.
+3. **Data-vs.-Diagram & Draft Conflicts:** Prefer primary quantitative tables over draft prose for color/significance and primary assays over draft schematics for polarity. Mark disputed nodes `conflict=True` paired with `add_conflict_callout`; never quote superseded erroneous draft wording on canvas.
+4. **Same-Name Gene vs. Protein & Cross-Species Homonyms:** Italicize genes (`kind="gene"`, `add_dna_tss`) per 6-species casing (`references/palettes_and_motifs.json` `nomenclature`); keep proteins/complexes/metabolites upright; separate `shape="complex"` vs `shape="family"`.
+5. **High-Density Overcrowding Triage (`<= 35` Core Nodes):** Group peripheral branches into modular summaries and disclose deferred items in `exceptions` (`OVERCROWDING_TRIAGE_DEFERRED`).
+6. **Source-Preserving Edits (`.svg`, Multi-Page `.drawio`, `.pptx`):** Preserve namespaces, comments, `<style>`, transforms, tables, and notes; override CSS classes via inline `style`; target `.drawio` pages via `page=`; patch `.pptx` in place via `_svg_edit.edit_pptx`.
+7. **Budget & Readability Guard (`64 reqs / 900s / 16,384 tokens`):** Use `stack_zones` + `place_zone` on dense papers to skip manual `(x,y)` arithmetic in thinking; split heavy Matplotlib charts into `work/panel_b.py`; keep canvas `<= 1440 px` (`>= 4.75 pt` floor); never print filenames/rubric jargon on canvas.

@@ -1,4 +1,4 @@
-# Layout Recipes (`v5.4.5`)
+# Layout Recipes (`v5.4.2`)
 Prepend `sys.path.insert(0, "/skills/weekly-skill/scripts")`. Compartments auto-infer; set `default_source_ref=`.
 
 ## 1. Multi-Compartment Cascade
@@ -86,11 +86,7 @@ rows = [dict(zip(tbl["headers"],r)) for r in tbl["rows"] if any(str(v).strip() f
 x,bw,pw,ph = np.arange(len(rows)),0.36,620,480; fig,ax = plt.subplots(figsize=((pw-32)/96,(ph-62)/96),dpi=150)
 ax.bar(x-bw/2,[float(r["ctrl_mean"]) for r in rows],bw,yerr=[float(r["ctrl_sem"]) for r in rows],capsize=3,color="#94A3B8",label="Ctrl")
 ax.bar(x+bw/2,[float(r["treat_mean"]) for r in rows],bw,yerr=[float(r["treat_sem"]) for r in rows],capsize=3,color="#2563EB",label="Treat")
-ax.set_xticks(x,[str(r["target"]) for r in rows]); ax.set_ylabel("Relative level (mean ± SEM, n=3)")
-ax.spines[["top","right"]].set_visible(False); ax.legend(frameon=False)
-for i,r in enumerate(rows):
-    if r.get("sig"): ax.text(i,max(float(r["ctrl_mean"])+float(r["ctrl_sem"]),float(r["treat_mean"])+float(r["treat_sem"]))*1.08,str(r["sig"]),ha="center",fontsize=9,fontweight="bold")
-fig.tight_layout()
+ax.set_xticks(x,[str(r["target"]) for r in rows]); ax.spines[["top","right"]].set_visible(False); ax.legend(frameon=False); fig.tight_layout()
 c = bc.Canvas(1320,620,"Assay",lang="zh",default_source_ref="data.xlsx")
 c.add_matplotlib_panel(fig,36,76,pw,ph,"pBar","A","Mean ± SEM"); plt.close(fig); c.save("work/fig.svg","work/manifest.json")
 ```

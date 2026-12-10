@@ -115,20 +115,3 @@ python -B /skills/weekly-skill/scripts/audit_export.py --mode blocked \
 ```
 
 Emits `"status": "blocked"` with exact file-level diagnostics in `result.json` `exceptions` and zero fabricated diagram artifacts.
-
-## D. Illustrative `edit_record.json` Snippet (`[ILLUSTRATIVE EXAMPLE]`)
-
-Abbreviated schema illustration for a source-preserving edit record (synthetic IDs only):
-
-```json
-{
-  "schema_version": "bio-edit-record/v5.0",
-  "case_id": "synthetic-edit-demo",
-  "mode": "edit_existing_svg",
-  "source_file": "/input/existing.svg",
-  "output_file": "edited.svg",
-  "operations": [{"op": "set_text", "id": "lbl-beta"}, {"op": "set_edge_marker", "id": "edge-k-s"}],
-  "diff_source_proof": {"conserved_elements": 42, "preservation_ratio": 0.95, "badge_border_passed": true},
-  "repair_delta": {"defects_before": 0, "defects_after": 0, "promoted": true}
-}
-```

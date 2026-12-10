@@ -48,6 +48,8 @@ s.querySelectorAll('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!vis(sh)|
 s.querySelectorAll('path,line,polyline').forEach(ed=>{if(!vis(ed)||bad(ed))return;
   const cs=getComputedStyle(ed),me=ed.getAttribute('marker-end')||cs.markerEnd||'',ms=ed.getAttribute('marker-start')||cs.markerStart||'';
   if(fld((cs.fill||'').toLowerCase())||(ed.tagName.toLowerCase()==='path'&&/[zZ]\s*$/.test((ed.getAttribute('d')||'').trim())))return;
+  const st_=(ed.getAttribute('stroke')||cs.stroke||'').trim().toLowerCase();
+  if(ed.classList.contains('edge-halo')||st_==='#fff'||st_==='#ffffff'||st_==='rgb(255, 255, 255)'||st_==='white')return;
   const eg=ed.closest('[data-edge-id]');
   if(!((me&&me!=='none')||(ms&&ms!=='none')||/edge|arrow|link/i.test(ed.id||'')||!!eg))return;
   try{const L=ed.getTotalLength(),m=ed.getScreenCTM();if(!m||L<12)return;

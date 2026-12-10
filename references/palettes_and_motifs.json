@@ -1,5 +1,5 @@
 {
-  "schema_version": "bio-canvas-palette/v5.4.4",
+  "schema_version": "bio-canvas-palette/v5.4.6",
   "font_stack": {
     "sans": "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Noto Sans CJK JP', 'Noto Sans SC', 'Droid Sans Fallback', 'Microsoft YaHei', sans-serif",
     "mono": "'DejaVu Sans Mono',Consolas,monospace"
@@ -466,6 +466,43 @@
       "mpl": "matplotlib",
       "charts": "matplotlib",
       "title": "chrome"
+    }
+  },
+  "nomenclature": {
+    "human": {
+      "gene": "ALL-CAPS italic (e.g., GENE1)",
+      "protein": "ALL-CAPS upright (e.g., GENE1)",
+      "italic_gene": true
+    },
+    "mouse": {
+      "gene": "Title-case italic (e.g., Gene1)",
+      "protein": "ALL-CAPS upright (e.g., GENE1)",
+      "italic_gene": true
+    },
+    "rat": {
+      "gene": "Title-case italic (e.g., Gene1)",
+      "protein": "ALL-CAPS upright (e.g., GENE1)",
+      "italic_gene": true
+    },
+    "zebrafish": {
+      "gene": "lowercase italic (e.g., gene1)",
+      "protein": "Title-case upright (e.g., Gene1)",
+      "italic_gene": true
+    },
+    "drosophila": {
+      "gene": "lowercase/mixed italic",
+      "protein": "Title-case upright",
+      "italic_gene": true
+    },
+    "yeast": {
+      "gene": "ALL-CAPS italic (e.g., GENE1)",
+      "protein": "Title-case + p upright (e.g., Gene1p)",
+      "italic_gene": true
+    },
+    "rules": {
+      "complex_vs_family": "Use shape='complex' (dashed inner frame) for multi-subunit complexes and shape='family' (stacked cards) for paralog families.",
+      "homonym_guard": "Distinguish same-name gene (italic, kind='gene') from protein (upright, kind='protein'); merge aliases into one canonical node.",
+      "non_gene_guard": "Never italicize generic process/pathway nouns (e.g., autophagy, apoptosis, target locus)."
     }
   }
 }

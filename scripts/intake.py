@@ -735,7 +735,7 @@ def _norm_w(p):
   if s=="work":return Path(".")
   if s.startswith("work/"):return Path(s[5:])
  return pp
-def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=8,explicit_ocr=None,time_budget_s=BUDGET_S):
+def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=10,explicit_ocr=None,time_budget_s=BUDGET_S):
  t0,inp,outp=_now(),Path(input_dir),_norm_w(out_path)
  wd,rdir=outp.parent,(_norm_w(render_pages_dir) if render_pages_dir else outp.parent/"pdf_pages")
  _mk(wd/"intake")
@@ -847,7 +847,7 @@ def format_stdout(s):
    sh_parts=[]
    for sn,sp in list(t["sheets"].items())[:12]:
     cols=sp.get("columns") or []
-    cs="|".join(str(x)[:18] for x in cols[:14])+(f"|+{len(cols)-14}" if len(cols)>14 else "")
+    cs="|".join(str(x)[:16] for x in cols[:8])+(f"|+{len(cols)-8}" if len(cols)>8 else "")
     cf=sp.get("conflict_count") or 0
     if cf:tconf.append(f"{t['file']}:{sn}({cf})")
     sh_parts.append(f"{sn}({sp['row_count']}r,NA={sp.get('total_na',0)}{f',conf={cf}' if cf else ''}:[{cs}])")
@@ -856,7 +856,7 @@ def format_stdout(s):
    tp.append(f"{t['file']}[{t['backend']}]:{shs}{uw}->{t.get('json_path','')}")
   else:
    cols=t.get("columns") or []
-   cs="|".join(str(x)[:18] for x in cols[:16])+(f"|+{len(cols)-16}" if len(cols)>16 else "")
+   cs="|".join(str(x)[:16] for x in cols[:8])+(f"|+{len(cols)-8}" if len(cols)>8 else "")
    cf=t.get("conflict_count") or 0
    if cf:tconf.append(f"{t['file']}({cf})")
    tp.append(f"{t['file']}({t['row_count']}r,NA={t['total_na']}{f',conf={cf}' if cf else ''}:[{cs}])-> {t.get('json_path','')}")
@@ -883,7 +883,7 @@ def format_stdout(s):
  return f"{body}\n{tail}"
 def main(argv=None):
  ap=argparse.ArgumentParser()
- for k,v in (("--input-dir",{"required":True,"type":Path}),("--out",{"required":True,"type":Path}),("--render-pages-dir",{"type":Path,"default":None}),("--max-pages",{"type":int,"default":8}),("--ocr",{"default":""}),("--time-budget",{"type":float,"default":BUDGET_S})):ap.add_argument(k,**v)
+ for k,v in (("--input-dir",{"required":True,"type":Path}),("--out",{"required":True,"type":Path}),("--render-pages-dir",{"type":Path,"default":None}),("--max-pages",{"type":int,"default":10}),("--ocr",{"default":""}),("--time-budget",{"type":float,"default":BUDGET_S})):ap.add_argument(k,**v)
  a=ap.parse_args(argv)
  print(format_stdout(run_intake(a.input_dir,a.out,a.render_pages_dir,max(1,a.max_pages),[int(x) for x in a.ocr.split(",") if x.strip().isdigit()],max(5.0,a.time_budget))))
  return 0

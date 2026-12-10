@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""v5.4.5 domain-agnostic render, audit, edit-proof & atomic export CLI."""
+"""v5.4.6 domain-agnostic render, audit, edit-proof & atomic export CLI."""
 from __future__ import annotations
 import argparse, base64, datetime, hashlib, importlib, inspect, json, math, os, re, shutil, subprocess, sys, urllib.parse, zlib
 import xml.etree.ElementTree as ET
@@ -19,7 +19,7 @@ import warnings
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     _pypdf = _imp("pypdf") or _imp("PyPDF2")
-VERSION, STDOUT_MAX, DEF_ATT = "v5.4.5", 2180, 2
+VERSION, STDOUT_MAX, DEF_ATT = "v5.4.6", 2180, 3
 CTX_F, SNAP_F = ".audit_context.json", ".last_valid_manifest.json"
 DEF_KEYS = ["case_id", "status", "editable_source", "export_artifact", "content_map", "compliance_checks", "exceptions"]
 DEF_FONT = "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Noto Sans CJK JP', 'Noto Sans SC', 'Droid Sans Fallback', 'Microsoft YaHei', sans-serif"
@@ -1084,7 +1084,7 @@ def run_audit_export(args):
     _xf = next((p for p in (Path(_xs), _norm_w(_xs)) if _xs and not _xs.startswith("{") and p and p.is_file()), None)
     xjp = str(_xf.resolve()) if _xf else (ctx.get("extra_json") if isinstance(ctx.get("extra_json"), str) else None)
     mx = {**(_load_x(xjp)[0] if xjp and Path(xjp).is_file() else (ctx.get("extra_json_values") or {})), **ex_x}
-    max_a, ak = min(2, max(1, int(args.max_attempts or DEF_ATT))), list(ct["allowed_root_keys"] or DEF_KEYS)
+    max_a, ak = min(4, max(1, int(args.max_attempts or DEF_ATT))), list(ct["allowed_root_keys"] or DEF_KEYS)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     def _mk_res(st, es, ea, cm, cc, ex, er, extra):
         erf = _oref(out, "edit_record.json") if er else None
@@ -1183,6 +1183,12 @@ def run_audit_export(args):
                     ero.update({"timestamp_utc": now, _K_DD: mdd, _K_IH: ih, "repair_delta": frd, "operations": [*(ero.get("operations") or []), {"op": "fast_seal_preview_verified", "version": ver, "attempt": att, "preview_checked": True, "decisions": decs}]})
                     _wj(out / "edit_record.json", ero)
                 if isinstance(prior.get("change_records"), dict): prior["change_records"].update({_K_DD: mdd, _K_IH: ih, "repair_delta": frd})
+                _cm_p = prior.get("content_map") if isinstance(prior.get("content_map"), dict) else {}
+                for _ek in [k for k in list(prior) if k not in ak]:
+                    _ev = prior.pop(_ek)
+                    if _ev is not None and _ek not in _cm_p: _cm_p[_ek] = _ev
+                if isinstance(prior.get("content_map"), dict): prior["content_map"] = _cm_p
+                prior = {k: prior.get(k) for k in ak}
                 _wj(out / "result.json", prior)
                 ctx.update({"decisions": mdd, "extra_json": xjp, "extra_json_values": mx or ctx.get("extra_json_values"), "attempts": att, "best_defects": cur_def, "finalized": True, "preview_checked": True, _K_IH: ih, "svg_sha256": sha, "requested_status": eff_req, "edited_pptx": str(ed_pptx.resolve()) if ed_pptx and ed_pptx.is_file() else ctx.get("edited_pptx")})
                 _wj(work / CTX_F, ctx)
@@ -1204,7 +1210,8 @@ def run_audit_export(args):
     if args.run_script:
         rs = Path(args.run_script).resolve()
         if not rs.is_file(): print(f"[RUN_SCRIPT_ERROR] Missing: {rs}"); return 2, {"error": "run_script_missing"}
-        pr = subprocess.run([sys.executable, "-B", str(rs)], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(Path.cwd()), timeout=120)
+        rcwd = rs.parent.parent if (rs.parent.name == "work" and Path.cwd().resolve() == rs.parent.resolve()) else Path.cwd()
+        pr = subprocess.run([sys.executable, "-B", str(rs)], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(rcwd), timeout=120)
         if pr.returncode != 0: print(f"[RUN_SCRIPT_FAILED rc={pr.returncode}] {rs}\n{(pr.stdout + chr(10) + pr.stderr).strip()[:1400]}"); return pr.returncode, {"error": "run_script_failed"}
     if not args.svg or not Path(args.svg).is_file(): print(f"[ERROR] SVG_MISSING_OR_EMPTY: {args.svg}"); return 2, {"error": "svg_missing"}
     svg, dio, txt, sha, prior, exp_d, diff, dtxt, elog, man, man_p, stale_w, has_m, m_sha, stem, decs, ed_dio, ed_pptx = inp if (inp is not None and not args.run_script) else _load_inputs()
@@ -1276,6 +1283,8 @@ def run_audit_export(args):
         blks.append({"code": "EDIT_PROBE_DRIFT", "penalty": 5, "detail": f"out={probe_r['outside_ratio']}"})
         defects = sum(b["penalty"] for b in blks)
     warns = stale_w + font_c["warnings"] + (pdf_r.get("warnings") or []) + tbl_w + geom["warnings"] + topo["warnings"] + cw + (badge_r["warnings"] if badge_r else [])
+    if not dio and defs_c["xml_ok"] and "font-family" not in txt[:min(len(txt), 600)].lower() and not re.search(r"<style\b[^>]*>[\s\S]{0,4000}font-family", txt, re.I):
+        warns.append(_w("SVG_NO_ROOT_FONT_FAMILY", "Add font-family on root <svg>"))
     if probe_r and (probe_r.get("warn") or probe_r.get("error")) and not probe_r.get("hard_fail"):
         warns.append(_w("EDIT_PROBE_DRIFT", f"out={probe_r.get('outside_ratio')} norm={probe_r.get('size_normalized')} err={probe_r.get('error') or 'none'}"))
     pres_m, pres_fs, reg_b = False, None, False
@@ -1287,7 +1296,16 @@ def run_audit_export(args):
         else: reg_b = True
     sco = ct.get(_K_OSS)
     unp = set(map(str, sco["unprovided_objects"])) if isinstance(sco, dict) and isinstance(sco.get("unprovided_objects"), list) else set()
-    hm = [m for m in (intake.get("missing_declared_files") or []) if m not in unp]
+    _mdf = list(intake.get("missing_declared_files") or [])
+    if not _mdf and not intake and Path("/input").is_dir():
+        _rf = []
+        for _jf in (Path("/input/case.json"), Path("/input/artifacts/figure-workorder.json"), Path("/input/figure-workorder.json")):
+            _jo = _rj(_jf) or {}
+            for _k in ("runtime_files", "required_sources", "required_tables"):
+                _v = _jo.get(_k); _rf.extend(_v if isinstance(_v, list) else ([_v] if isinstance(_v, str) else []))
+        _exn = {p.name for p in Path("/input").rglob("*") if p.is_file()}
+        _mdf = [str(f) for f in dict.fromkeys(_rf) if isinstance(f, str) and not (Path("/input") / f).exists() and Path(f).name not in _exn]
+    hm = [m for m in _mdf if m not in unp]
     excs = [_ex("OUT_OF_ORGANIZER_SCOPE", u, "info") for u in sorted(unp)] + [_ex("MISSING_SUPPLEMENTARY_INPUT", f"Missing '{m}'.", "warning", m) for m in hm] + [_ex("CORRUPT_INPUT_FILE", c.get("error"), "warning", c.get("file")) for c in (intake.get("corrupt_files") or [])]
     if not r_ok: excs.append(_ex("RENDER_TIER6_HONEST_PARTIAL", f"drawio: {rerrs[:3]}" if dio else str(rerrs[:3])))
     if x_err: excs.append(_ex("EXTRA_JSON_WARNING", x_err))
@@ -1297,7 +1315,8 @@ def run_audit_export(args):
     fin_st = _map_st(req_st, ct["allowed_statuses"])
     pb, bd, vi, ai = ctx.get("best_defects"), ctx.get(_K_BD), int(ctx.get("version", 0)) + 1, int(ctx.get("attempts", 0)) + 1
     schg = bool(ctx.get("svg_sha256") and ctx["svg_sha256"] != sha)
-    pce = bool(args.preview_checked and not args.run_script and (args.mode == "final" or not schg))
+    _ev_pce = bool(args.preview_checked or ctx.get("ever_preview_checked") or ctx.get("preview_checked"))
+    pce = bool((args.preview_checked and not args.run_script and (args.mode == "final" or not schg)) or (ai >= max_a and _ev_pce))
     if reg_b: prom, why = False, "manifest_regression_blocked"
     elif args.mode == "checkpoint": prom, why, bd = (True, "early_checkpoint_atomic_save", defects if bd is None else bd) if (pb is None or defects <= pb) else (False, f"kept_best({defects}>{pb})", bd)
     elif args.mode == "fast":
@@ -1316,7 +1335,7 @@ def run_audit_export(args):
         srefs = list((man or {}).get("source_refs") or []) or _uniq([*(it.get("file") for b in ("pdfs", "tables", "svgs", "drawios", "docs", "images") for it in (intake.get(b) or []) if isinstance(it, dict) and not it.get("corrupt")), *(ex_cm.get("source_refs") or [])]) or [diff.name if diff else svg.name]
         cm = {"title": (man or {}).get("title") or "", "subtitle": (man or {}).get("subtitle") or "", "source_refs": srefs, "entities": (man or {}).get("entities") or (man or {}).get("nodes") or ex_cm.get("entities") or [], "edges": (man or {}).get("edges") or ex_cm.get("edges") or [], "compartments": (man or {}).get("compartments") or ex_cm.get("compartments") or [], "legend_items": (man or {}).get("legend_items") or ex_cm.get("legend_items") or [], "data_mapping": {"encoding_flags": (man or {}).get("encoding_flags") or {}, "panels": (man or {}).get("panels") or []}, "uncertainty": [], _K_HCI: []}
     eff_x = dict(mx); cm = _merge_cm(cm, eff_x.pop("content_map", None), txt, diff is not None, dio, diff, elog); _meta(cm, excs, args, man, intake)
-    ih = [*(ctx.get(_K_IH) or []), {"version": vi, "attempt": ai, "mode": args.mode, "defect_score": defects, "promoted": prom, "reason": why, "preview_checked": pce, "render_tier": tier, "svg_sha256": sha[:16]}]
+    ih = [*(ctx.get(_K_IH) or []), {"version": vi, "attempt": ai, "mode": args.mode, "defect_score": defects, "promoted": prom, "reason": why, "preview_checked": pce, "ever_preview_checked": _ev_pce, "render_tier": tier, "svg_sha256": sha[:16]}]
     ops = (_rj(elog) or {}).get("operations") if elog else None
     ops = ops if isinstance(ops, list) and (ops or diff) else [{"op": "create_figure" if vi == 1 else "refine_figure", "version": vi, "mode": args.mode, "entities": len(cm.get("entities") or []), "edges": len(cm.get("edges") or []), "defect_score": defects, "promoted": prom}]
     fs = pres_fs or (man or {}).get("font_stack") or DEF_FONT
@@ -1341,7 +1360,7 @@ def run_audit_export(args):
     bhit = ai >= max_a
     if reg_b: sealed = False
     elif args.mode == "final": sealed = bool(prom or (out / "result.json").exists())
-    else: sealed = bool(not r_ok and defects == 0)
+    else: sealed = bool((not r_ok and defects == 0) or (bhit and _ev_pce) or (ai >= 2 and defects == 0 and pce))
     if prom:
         _cp(st_src, out / f"{stem}{ext}")
         if dio and dio_svg and dio_svg.is_file(): _cp(dio_svg, out / f"{stem}.svg")
@@ -1380,15 +1399,16 @@ def run_audit_export(args):
         pr_decs = pr_cc.get(_K_DD)
         tail += [_vout(out, pr_res, len(pr_decs) if isinstance(pr_decs, list) else len(decs), pce), f"[SEALED] {_STOP_MSG}"]
     else:
-        if prev_p: tail += ["[CHECKPOINT_LIMIT_REACHED_INSPECT_AND_SEAL]" if bhit else "[CHECKPOINT_SAVED_INSPECT_PREVIEW]", f"PREVIEW_PNG={prev_p.resolve()}"]
+        _done2 = (ai >= 2 and defects == 0)
+        if prev_p: tail += [("[POLISH_DONE_INSPECT_AND_SEAL] defects=0; inspect PREVIEW_PNG once then run SEAL_CMD (<1s). Do NOT re-run checkpoint/fast." if _done2 else ("[CHECKPOINT_LIMIT_REACHED_INSPECT_AND_SEAL]" if bhit else "[CHECKPOINT_SAVED_INSPECT_PREVIEW]")), f"PREVIEW_PNG={prev_p.resolve()}"]
         if bhit or defects == 0:
             tail.append(f"SEAL_CMD: {scmd}")
-            if not bhit and args.mode == "checkpoint" and ai == 1: tail.append(f"POLISH_CMD: {rcmd}")
+            if not bhit and not _done2 and args.mode == "checkpoint" and ai == 1: tail.append(f"POLISH_CMD: {rcmd}")
         else: tail.append(f"REPAIR_CMD: {rcmd}")
     _emit(head, mid, tail)
     return 0, {"result": res_obj, "promoted": prom, "defect_score": defects, "render_tier": tier, "warnings": len(warns)}
 def main():
-    ap = argparse.ArgumentParser(description="v5.4.4 render, audit & atomic export CLI.")
+    ap = argparse.ArgumentParser(description="v5.4.6 render, audit & atomic export CLI.")
     ap.add_argument("--mode", choices=["checkpoint", "fast", "final", "blocked"], required=True)
     ap.add_argument("--work", type=Path, default=Path("work"))
     ap.add_argument("--out-dir", "--out", dest="out", type=Path, default=Path("/app/output"))

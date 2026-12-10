@@ -333,7 +333,7 @@ def edit_pptx(src_path, out_path, edits, record_path=None):
   for i, ed in enumerate(edits or ()):
     act = {"set_font": "replace_font", "italicize_gene_runs": "italicize_text"}.get(str(ed.get("op", "")).lower().strip(), str(ed.get("op", "")).lower().strip()); sn = ed.get("slide")
     if act == "replace_text":
-      fnd, rep, ic = str(ed.get("find", "")), str(ed.get("replace", "")), bool(ed.get("ignore_case", False))
+      fnd, rep, ic = str(ed.get("find", ed.get("old", ""))), str(ed.get("replace", ed.get("new", ""))), bool(ed.get("ignore_case", False))
       if not fnd: skp.append({"i": i, "op": act, "reason": "empty find"}); continue
       pat = re.compile(re.escape(fnd), re.I if ic else 0); hits = 0
       for fn in _targets(sn, False) + (_targets(sn, True) if ed.get("include_notes") else []):
@@ -354,7 +354,7 @@ def edit_pptx(src_path, out_path, edits, record_path=None):
         if changed: mod_files.add(fn)
       (app.append({"op": act, "find": fnd[:60], "replace": rep[:60], "hits": hits}) if hits else skp.append({"i": i, "op": act, "find": fnd[:60]}))
     elif act == "replace_font":
-      fnd, rep = str(ed.get("find", "")).strip(), str(ed.get("replace", "Liberation Sans")).strip()
+      fnd, rep = str(ed.get("find", ed.get("old", "*"))).strip(), str(ed.get("replace", ed.get("font", ed.get("new", "Liberation Sans")))).strip()
       if not fnd: skp.append({"i": i, "op": act}); continue
       hits = 0; fl = fnd.lower()
       cands = _targets(sn, False) + ([k for k in sorted(xml_cache) if k.startswith("ppt/theme/")] if sn is None else [])
@@ -366,7 +366,7 @@ def edit_pptx(src_path, out_path, edits, record_path=None):
         if changed: mod_files.add(fn)
       (app.append({"op": act, "find": fnd, "replace": rep, "hits": hits}) if hits else skp.append({"i": i, "op": act, "find": fnd}))
     elif act == "set_table_cell":
-      r_idx, c_idx, txt = int(ed.get("row", -1)), int(ed.get("col", -1)), str(ed.get("text", ""))
+      r_idx, c_idx, txt = int(ed.get("row", ed.get("r", -1))), int(ed.get("col", ed.get("c", -1))), str(ed.get("text", ed.get("value", "")))
       done = False
       for fn in _targets(sn, False):
         rt = _rt(xml_cache[fn])
@@ -384,7 +384,7 @@ def edit_pptx(src_path, out_path, edits, record_path=None):
                 mod_files.add(fn); done = True; break
       (app.append({"op": act, "slide": sn, "row": r_idx, "col": c_idx}) if done else skp.append({"i": i, "op": act}))
     elif act == "set_connector":
-      shp = str(ed.get("shape") or ed.get("name") or ed.get("id") or "").strip()
+      shp = str(ed.get("shape") or ed.get("name") or ed.get("id") or ed.get("idx") or "").strip()
       A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
       done = False
       if shp:
@@ -407,7 +407,7 @@ def edit_pptx(src_path, out_path, edits, record_path=None):
               for ch in [c for c in ln if _ln(c.tag) == "prstDash"]: ln.remove(ch)
               dm = {"solid": "solid", "dash": "dash", "dashed": "dash", "sysdash": "sysDash", "dot": "sysDot", "dotted": "sysDot"}
               _ET.SubElement(ln, f"{{{A_NS}}}prstDash", val=dm.get(str(ed["dash"]).strip().lower(), str(ed["dash"]).strip()))
-            for k_arg, tag_n in (("arrow_start", "headEnd"), ("arrow_end", "tailEnd")):
+            for k_arg, tag_n in (("arrow_start", "headEnd"), ("start_arrow", "headEnd"), ("arrow_end", "tailEnd"), ("end_arrow", "tailEnd")):
               if k_arg not in ed: continue
               val = ed[k_arg]
               for ch in [c for c in ln if _ln(c.tag) == tag_n]: ln.remove(ch)
@@ -418,7 +418,7 @@ def edit_pptx(src_path, out_path, edits, record_path=None):
           if done: break
       (app.append({"op": act, "slide": sn, "shape": shp}) if done else skp.append({"i": i, "op": act, "shape": shp}))
     elif act == "italicize_text":
-      toks = [str(t).strip() for t in (ed.get("tokens") or ([ed["find"]] if ed.get("find") else [])) if str(t).strip()]
+      toks = [str(t).strip() for t in (ed.get("tokens") or ed.get("terms") or ([ed["find"]] if ed.get("find") else [])) if str(t).strip()]
       A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
       shp_f = str(ed.get("shape") or "").strip()
       hits = 0
