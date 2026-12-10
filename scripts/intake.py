@@ -735,7 +735,7 @@ def _norm_w(p):
   if s=="work":return Path(".")
   if s.startswith("work/"):return Path(s[5:])
  return pp
-def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=12,explicit_ocr=None,time_budget_s=BUDGET_S):
+def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=8,explicit_ocr=None,time_budget_s=BUDGET_S):
  t0,inp,outp=_now(),Path(input_dir),_norm_w(out_path)
  wd,rdir=outp.parent,(_norm_w(render_pages_dir) if render_pages_dir else outp.parent/"pdf_pages")
  _mk(wd/"intake")
@@ -839,7 +839,7 @@ def format_stdout(s):
   if ft:=(p.get("full_text_path") or (f"{p['text_dir']}/full_text.txt" if p.get("text_dir") else "")):ls.append(f"FULL_TEXT={ft}")
   if pi:=p.get("paper_index"):ls.append(f"PAPER_INDEX={pi}")
   if ks:=p.get("key_sections_path"):ls.append(f"KEY_SECTIONS={ks}")
-  if rp:=p.get("rendered_png_paths"):ls.append("PDF_PAGES="+",".join(rp[:12]))
+  if rp:=p.get("rendered_png_paths"):ls.append("PDF_PAGES="+",".join(rp[:8]))
  tp,tconf=[],[]
  for t in s["tables"]:
   if t.get("corrupt"):tp.append(f"{t['file']}:CORRUPT")
@@ -878,25 +878,12 @@ def format_stdout(s):
  env=s["environment"];ti=env["tools"]
  ls.append(f"ENV: rend={[k for k,v in env['renderers'].items() if v and k!='system_browser']} lat={len(env['latin_font_files'])} cjk={len(env['cjk_font_files'])} ppm={bool(ti['pdftoppm'])} pf={bool(ti['pdffonts'])} tess={ti['tesseract_default_lang'] or False}")
  if ry:=env.get("resources_yaml"):ls.append(f"ENV_RESOURCES={ry.get('summary','')[:220]}")
- _md=s.get("recommended_mode")
- _has_pptx=any(isinstance(d,dict) and d.get("type")=="pptx" for d in (s.get("docs") or []))
- _dense=any(isinstance(p,dict) and (p.get("pages") or 0)>=8 for p in (s.get("pdfs") or [])) or bool(s.get("tables"))
- _na=""
- if _md=="CREATE_FROM_SOURCE":
-  if _dense:_na="NEXT_ACTION=2-FILE SPLIT (anti-16K): TURN A -> write ONLY <=6KB work/pathway_data.py (<=32 nodes, <=35 edges, ROWS/RECEPTORS/EDGES/DEFERRED/DECISIONS; ZERO build_figure/pixel/font/char-width math in thinking — bio_canvas auto-enforces >=6.0pt). TURN B -> write <=65-LOC work/build_figure.py (Canvas(1200,840)+place_rows+place_receptors+add_edge(style='auto')) & run audit_export.py --mode checkpoint --out-dir /app/output FIRST before any standalone chart preview PNG."
-  else:_na="NEXT_ACTION=Build via bio_canvas.Canvas(1200,840)+place_rows/place_receptors -> run audit_export.py --mode checkpoint --out-dir /app/output FIRST."
-  if _has_pptx:_na+=" Also edit PPTX via _svg_edit.edit_pptx(set_connector,italicize_text) -> --edited-pptx work/edited.pptx (<=1 soffice check)."
- elif _md=="EDIT_EXISTING_DRAWIO":
-  _na="NEXT_ACTION=Edit native .drawio via _svg_edit.edit_drawio(page=...) -> work/edited.drawio, then audit_export.py --mode checkpoint --svg work/edited.drawio --diff-source <orig>.drawio --out-dir /app/output (auto-emits .drawio+.svg+.png+.pdf; NEVER rebuild via bio_canvas)."
- elif _md=="EDIT_EXISTING_SVG":
-  _na="NEXT_ACTION=Surgical _svg_edit on existing SVG -> work/edited.svg (PTM badges INSIDE node-* <g>, inline style=, sync legend), then audit_export.py --mode checkpoint --svg work/edited.svg --diff-source <orig>.svg --out-dir /app/output."
- tail=(f"{_na}\nSUMMARY_JSON={s['summary_path']}" if _na else f"SUMMARY_JSON={s['summary_path']}"),"\n".join(ls)
- tail,body=tail[0],tail[1]
+ tail,body=f"SUMMARY_JSON={s['summary_path']}","\n".join(ls)
  if len(body)+len(tail)+1>STDOUT_CAP:body=body[:max(0,STDOUT_CAP-len(tail)-20)]+f"\n...[TRUNC<={STDOUT_CAP}]"
  return f"{body}\n{tail}"
 def main(argv=None):
  ap=argparse.ArgumentParser()
- for k,v in (("--input-dir",{"required":True,"type":Path}),("--out",{"required":True,"type":Path}),("--render-pages-dir",{"type":Path,"default":None}),("--max-pages",{"type":int,"default":12}),("--ocr",{"default":""}),("--time-budget",{"type":float,"default":BUDGET_S})):ap.add_argument(k,**v)
+ for k,v in (("--input-dir",{"required":True,"type":Path}),("--out",{"required":True,"type":Path}),("--render-pages-dir",{"type":Path,"default":None}),("--max-pages",{"type":int,"default":8}),("--ocr",{"default":""}),("--time-budget",{"type":float,"default":BUDGET_S})):ap.add_argument(k,**v)
  a=ap.parse_args(argv)
  print(format_stdout(run_intake(a.input_dir,a.out,a.render_pages_dir,max(1,a.max_pages),[int(x) for x in a.ocr.split(",") if x.strip().isdigit()],max(5.0,a.time_budget))))
  return 0

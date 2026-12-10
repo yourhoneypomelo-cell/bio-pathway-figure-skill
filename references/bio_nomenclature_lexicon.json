@@ -1,5 +1,5 @@
 {
-  "schema_version": "bio-nomenclature-lexicon/v5.6",
+  "schema_version": "bio-nomenclature-lexicon/v5.4.4",
   "description": "Domain-agnostic biological nomenclature, typography, PTM notation, compartment taxonomy, and 3-axis interaction lexicon for reusable pathway synthesis and auditing.",
   "species_conventions": {
     "human": {

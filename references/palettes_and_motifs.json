@@ -1,5 +1,5 @@
 {
-"schema_version":"bio-canvas-palette/v5.6",
+"schema_version":"bio-canvas-palette/v5.4.4",
 "font_stack":{"sans":"Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Noto Sans CJK JP', 'Noto Sans SC', 'Droid Sans Fallback', 'Microsoft YaHei', sans-serif","mono":"'DejaVu Sans Mono',Consolas,monospace"},
 "compartments":{
 "extracellular":{"fill":"#F8FAFC","stroke":"#CBD5E1","title":"#475569"},

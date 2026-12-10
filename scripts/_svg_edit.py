@@ -221,8 +221,11 @@ def compute_svg_diff(orig_path, edited_path):
   return _diff_b(Path(orig_path).read_bytes(), Path(edited_path).read_bytes())
 def save_svg_and_diff(tree, orig_path, out_svg_path, edit_record_path=None, notes=None):
   op, ep = Path(orig_path), Path(out_svg_path); ob = op.read_bytes()
+  r_ = _rt(tree)
+  if not r_.get("font-family") and not any(k.lower() == "font-family" for k, _ in _ps(r_.get("style"))):
+    r_.set("font-family", _FONT)
   o_ids = {x.get("id") for x in _pb(ob)[1].iter() if _ln(x.tag) == "text" and x.get("id")}
-  for t in _rt(tree).iter():
+  for t in r_.iter():
     if _ln(t.tag) == "text" and (not t.get("id") or t.get("id") not in o_ids) and not t.get("class") and not t.get("font-family") and not any(k.lower() == "font-family" for k, _ in _ps(t.get("style"))):
       t.set("font-family", _FONT)
   data = _ser(tree, ob); ep.parent.mkdir(parents=True, exist_ok=True); ep.write_bytes(data)
@@ -328,7 +331,7 @@ def edit_pptx(src_path, out_path, edits, record_path=None):
         if slide_no is None or int(m[1]) == int(slide_no): out_.append(k)
     return out_
   for i, ed in enumerate(edits or ()):
-    act = str(ed.get("op", "")).lower().strip(); sn = ed.get("slide")
+    act = {"set_font": "replace_font", "italicize_gene_runs": "italicize_text"}.get(str(ed.get("op", "")).lower().strip(), str(ed.get("op", "")).lower().strip()); sn = ed.get("slide")
     if act == "replace_text":
       fnd, rep, ic = str(ed.get("find", "")), str(ed.get("replace", "")), bool(ed.get("ignore_case", False))
       if not fnd: skp.append({"i": i, "op": act, "reason": "empty find"}); continue

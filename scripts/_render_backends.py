@@ -44,14 +44,14 @@ s.querySelectorAll('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!vis(sh)|
   const fa=(fl.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/)||[])[1],op=parseFloat(cs.fillOpacity||'1')*parseFloat(cs.opacity||'1')*(fa!==undefined?parseFloat(fa):1);
   if(op<=0.15&&!fld(sk))return;
   shapeBoxes.push({tag:tg,id:sh.id||'',rect:ro(r),fill:fl,stroke:sk});
-  if(tg!=='path'&&fld(fl)&&r.width>=12&&r.height>=10&&r.width*r.height/vA<=.18)nodeBoxes.push({id:sh.id||'',tag:tg,x:r.left,y:r.top,w:r.width,h:r.height,domOrder:ord.get(sh)??0,anc:anc(sh),op:op,fill:fl,stroke:sk});});
+  if(tg!=='path'&&fld(fl)&&r.width>=12&&r.height>=12&&r.width*r.height/vA<=.18)nodeBoxes.push({id:sh.id||'',tag:tg,x:r.left,y:r.top,w:r.width,h:r.height,domOrder:ord.get(sh)??0,anc:anc(sh),op:op,fill:fl,stroke:sk});});
 s.querySelectorAll('path,line,polyline').forEach(ed=>{if(!vis(ed)||bad(ed))return;
   const cs=getComputedStyle(ed),me=ed.getAttribute('marker-end')||cs.markerEnd||'',ms=ed.getAttribute('marker-start')||cs.markerStart||'';
   if(fld((cs.fill||'').toLowerCase())||(ed.tagName.toLowerCase()==='path'&&/[zZ]\s*$/.test((ed.getAttribute('d')||'').trim())))return;
-  const eg=ed.closest('[id*="edge"]');
+  const eg=ed.closest('[data-edge-id]');
   if(!((me&&me!=='none')||(ms&&ms!=='none')||/edge|arrow|link/i.test(ed.id||'')||!!eg))return;
-  try{const L=ed.getTotalLength(),m=ed.getScreenCTM();if(!m||L<0.5||(L<12&&!((ed.id&&/edge|cat|arrow|link|-path$/i.test(ed.id))||ed.closest('[data-edge-id]')||eg)))return;
-    const N=Math.min(48,Math.max(16,Math.ceil(L/18))),pts=[];for(let i=0;i<=N;i++){const p=ed.getPointAtLength(L*i/N);pts.push([m.a*p.x+m.c*p.y+m.e,m.b*p.x+m.d*p.y+m.f]);}
+  try{const L=ed.getTotalLength(),m=ed.getScreenCTM();if(!m||L<12)return;
+    const N=Math.min(32,Math.max(10,Math.ceil(L/22))),pts=[];for(let i=0;i<=N;i++){const p=ed.getPointAtLength(L*i/N);pts.push([m.a*p.x+m.c*p.y+m.e,m.b*p.x+m.d*p.y+m.f]);}
     edges.push({id:ed.id||(eg&&eg.id)||'',samples:pts,rect:ro(ed.getBoundingClientRect())});}catch(e){}});
 s.querySelectorAll('[id]').forEach(e=>{if(!bad(e)){const r=e.getBoundingClientRect();if(r.width>0||r.height>0)idRects[e.id]={tag:e.tagName.toLowerCase(),x:r.left,y:r.top,w:r.width,h:r.height};}});
 return{available:true,viewport:{x:sr.left,y:sr.top,w:sr.width,h:sr.height},textBoxes,shapeBoxes,nodeBoxes,edges,idRects};}"""
@@ -480,7 +480,7 @@ def _render_mxgraph_svg(mr, id_pfx=""):
   vx = 0.0 if (xs and pw_>0 and min(xs)>=0) else (math.floor(min(xs)-pad) if xs else 0.0)
   vy = 0.0 if (ys and ph_>0 and min(ys)>=0) else (math.floor(min(ys)-pad) if ys else 0.0)
   vw, vh = max(200.0, math.ceil(max(pw_, (max(xs)-vx+pad) if xs else (pw_ or 960.0)))), max(120.0, math.ceil(max(ph_, (max(ys)-vy+pad) if ys else (ph_ or 640.0))))
-  fm_ = max(14.3, math.ceil(6.05 * (vw + 40.0) / 510.24 * 10) / 10.0)
+  fm_ = max(10.5, min(13.4, math.ceil(4.75 * (vw + 40.0) / 510.24 * 10) / 10.0))
   uids, ff, _ew, q = set(), _dq(_DIO_F), (lambda t, fs: sum(fs*(1.0 if ord(ch)>0x2E7F else 0.56) for ch in t)), '"'
   def _sid(cid):
     s = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{id_pfx}{cid or 'cell'}"); s = s if s and s[0].isalpha() else "c_"+s; o, n = s, 2
@@ -566,7 +566,7 @@ def _render_mxgraph_svg(mr, id_pfx=""):
       fs = max(fm_,_df(lkv.get("fontSize"),max(11.5,fm_))); lw, lh = max(_ew("".join(z[0] for z in ln),fs) for ln in lr)+10, len(lr)*fs*1.28+4
       nx, ny = -uy, ux
       if ny > 0 or (abs(ny) < 1e-3 and nx < 0): nx, ny = -nx, -ny
-      off_ = abs(nx)*(lw/2+4.0)+abs(ny)*(lh/2+4.0)
+      tot_l = sum(ls); off_ = min(abs(nx)*(lw/2+3.5)+abs(ny)*(lh/2+3.5), max(lh/2+3.0, tot_l*0.32))
       bx, by = mx+nx*off_-lw/2, my+ny*off_-lh/2
       els += [f'<path d="M{bx:.1f},{by:.1f}H{bx+lw:.1f}V{by+lh:.1f}H{bx:.1f}Z" fill="#fff" stroke="none"/>', *_dtxt(lr,bx,by,lw,lh,lkv,dc=sc,dfs=10.5)]
     ge_.append(f'<g id="{_sid(c["id"])}">{"".join(els)}</g>'); ecnt += 1
