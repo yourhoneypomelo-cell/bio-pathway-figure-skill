@@ -159,10 +159,16 @@ def set_edge_marker(root, edge_elem, marker_end=None, marker_start=None, stroke=
     ensure_marker(r, mid, k, col or ("#B91C1C" if k == "inhibition" else "#1E293B"))
     upd[at] = f"url(#{mid})"
   return set_attr(edge_elem, **upd)
-def add_ptm_badge(root, parent, bid, text, x, y, w=None, h=22.0, fill="#FEF3C7", stroke="#D97706", text_color="#92400E", avoid_borders=None, font_size=10.5):
+def add_ptm_badge(root, parent, bid, text, x, y, w=None, h=22.0, fill="#FEF3C7", stroke="#D97706", text_color="#92400E", avoid_borders=None, font_size=None):
   r = _rt(root); remove_by_id(r, bid)
+  if font_size is None:
+    pts_ = re.split(r"[\s,]+", (r.get("viewBox") or "").strip())
+    try: vw_ = float(pts_[2]) if len(pts_) == 4 and float(pts_[2]) > 0 else 1120.0
+    except ValueError: vw_ = 1120.0
+    font_size = max(12.0, round(5.4 * vw_ / 510.24, 1))
+  else: font_size = float(font_size)
   tw = sum(1.02 if ord(c) > 0x2E7F else (0.72 if c.isupper() else (0.36 if c in "ilI1.,:;|! " else 0.58)) for c in text) * font_size
-  bw, bh, cx, cy = (max(28.0, round(tw + 16.0, 1)) if w is None else float(w)), float(h), float(x), float(y)
+  bw, bh, cx, cy = (max(28.0, round(tw + 16.0, 1)) if w is None else float(w)), max(float(h), round(font_size * 1.75, 1)), float(x), float(y)
   ys = [float(b["y"] if isinstance(b, dict) else (b[0] if isinstance(b, (tuple, list)) else b)) for b in (avoid_borders or ())]
   req = bh / 2 + 16.0
   if ys and not all(abs(cy - by) >= req - 1e-6 for by in ys):

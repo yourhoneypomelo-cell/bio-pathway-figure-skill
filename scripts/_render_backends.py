@@ -48,10 +48,11 @@ s.querySelectorAll('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!vis(sh)|
 s.querySelectorAll('path,line,polyline').forEach(ed=>{if(!vis(ed)||bad(ed))return;
   const cs=getComputedStyle(ed),me=ed.getAttribute('marker-end')||cs.markerEnd||'',ms=ed.getAttribute('marker-start')||cs.markerStart||'';
   if(fld((cs.fill||'').toLowerCase())||(ed.tagName.toLowerCase()==='path'&&/[zZ]\s*$/.test((ed.getAttribute('d')||'').trim())))return;
-  if(!((me&&me!=='none')||(ms&&ms!=='none')||/edge|arrow|link/i.test(ed.id||'')))return;
-  try{const L=ed.getTotalLength(),m=ed.getScreenCTM();if(!m||L<0.5||(L<12&&!((ed.id&&/edge|cat|arrow|link|-path$/i.test(ed.id))||ed.closest('[data-edge-id]'))))return;
+  const eg=ed.closest('[id*="edge"]');
+  if(!((me&&me!=='none')||(ms&&ms!=='none')||/edge|arrow|link/i.test(ed.id||'')||!!eg))return;
+  try{const L=ed.getTotalLength(),m=ed.getScreenCTM();if(!m||L<0.5||(L<12&&!((ed.id&&/edge|cat|arrow|link|-path$/i.test(ed.id))||ed.closest('[data-edge-id]')||eg)))return;
     const N=Math.min(48,Math.max(16,Math.ceil(L/18))),pts=[];for(let i=0;i<=N;i++){const p=ed.getPointAtLength(L*i/N);pts.push([m.a*p.x+m.c*p.y+m.e,m.b*p.x+m.d*p.y+m.f]);}
-    edges.push({id:ed.id||'',samples:pts,rect:ro(ed.getBoundingClientRect())});}catch(e){}});
+    edges.push({id:ed.id||(eg&&eg.id)||'',samples:pts,rect:ro(ed.getBoundingClientRect())});}catch(e){}});
 s.querySelectorAll('[id]').forEach(e=>{if(!bad(e)){const r=e.getBoundingClientRect();if(r.width>0||r.height>0)idRects[e.id]={tag:e.tagName.toLowerCase(),x:r.left,y:r.top,w:r.width,h:r.height};}});
 return{available:true,viewport:{x:sr.left,y:sr.top,w:sr.width,h:sr.height},textBoxes,shapeBoxes,nodeBoxes,edges,idRects};}"""
 
@@ -479,7 +480,7 @@ def _render_mxgraph_svg(mr, id_pfx=""):
   vx = 0.0 if (xs and pw_>0 and min(xs)>=0) else (math.floor(min(xs)-pad) if xs else 0.0)
   vy = 0.0 if (ys and ph_>0 and min(ys)>=0) else (math.floor(min(ys)-pad) if ys else 0.0)
   vw, vh = max(200.0, math.ceil(max(pw_, (max(xs)-vx+pad) if xs else (pw_ or 960.0)))), max(120.0, math.ceil(max(ph_, (max(ys)-vy+pad) if ys else (ph_ or 640.0))))
-  fm_ = max(12.2, math.ceil(5.1 * (vw + 40.0) / 510.24 * 10) / 10.0)
+  fm_ = max(14.3, math.ceil(6.05 * (vw + 40.0) / 510.24 * 10) / 10.0)
   uids, ff, _ew, q = set(), _dq(_DIO_F), (lambda t, fs: sum(fs*(1.0 if ord(ch)>0x2E7F else 0.56) for ch in t)), '"'
   def _sid(cid):
     s = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{id_pfx}{cid or 'cell'}"); s = s if s and s[0].isalpha() else "c_"+s; o, n = s, 2
@@ -504,16 +505,13 @@ def _render_mxgraph_svg(mr, id_pfx=""):
       rl = wl
     tx, anc = (x+sl_,"start") if al=="left" else ((x+w-sr_,"end") if al=="right" else (x+w/2,"middle"))
     n = len(rl); y0 = (y+st_+fs*.95) if va=="top" else ((y+h-sb_-(n-1)*lh-fs*.2) if va=="bottom" else (y+h/2-(n-1)*lh/2+fs*.35))
-    ot = []
+    ts_ = []
     for li, runs in enumerate(rl):
       yi = y0+li*lh
-      if len(runs) == 1:
-        t_, rb, ri = runs[0]
-        ot.append(f'<text x="{tx:.1f}" y="{yi:.1f}" text-anchor="{anc}" font-family="{ff}" font-size="{fs:.1f}" fill="{fc}"{f" font-weight={q}700{q}" if (bw or rb) else ""}{f" font-style={q}italic{q}" if (bi or ri) else ""}>{html.escape(t_)}</text>')
-      else:
-        sp_ = "".join(f'<tspan{f" font-weight={q}700{q}" if (bw or rb) else ""}{f" font-style={q}italic{q}" if (bi or ri) else ""}>{html.escape(t_)}</tspan>' for t_, rb, ri in runs)
-        ot.append(f'<text x="{tx:.1f}" y="{yi:.1f}" text-anchor="{anc}" font-family="{ff}" font-size="{fs:.1f}" fill="{fc}">{sp_}</text>')
-    return ot
+      for ri_, (t_, rb, ri) in enumerate(runs):
+        pos_ = f' x="{tx:.1f}" y="{yi:.1f}"' if ri_ == 0 else ""
+        ts_.append(f'<tspan{pos_}{f" font-weight={q}700{q}" if (bw or rb) else ""}{f" font-style={q}italic{q}" if (bi or ri) else ""}>{html.escape(t_)}</tspan>')
+    return [f'<text x="{tx:.1f}" y="{y0:.1f}" text-anchor="{anc}" font-family="{ff}" font-size="{fs:.1f}" fill="{fc}">{"".join(ts_)}</text>']
   conts, nodes = sorted([v for v in vs if v[6]], key=lambda v:(-(v[3]*v[4]), v[0]["i"])), [v for v in vs if not v[6]]
   defs, gc, gn, ge_ = {}, [], [], []
   for bk, tgt in ((conts, gc), (nodes, gn)):
@@ -559,11 +557,17 @@ def _render_mxgraph_svg(mr, id_pfx=""):
     if not lr and c["id"] in elbs: lc = elbs[c["id"]][0]; lr, lkv = _druns(lc["v"]), {**kv,**lc["kv"]}
     if lr:
       ls = [math.hypot(pts[i+1][0]-pts[i][0],pts[i+1][1]-pts[i][1]) for i in range(len(pts)-1)]
-      hf, ac, mx, my = sum(ls)/2, 0.0, (pts[0][0]+pts[-1][0])/2, (pts[0][1]+pts[-1][1])/2
+      hf, ac, mx, my, ux, uy = sum(ls)/2, 0.0, (pts[0][0]+pts[-1][0])/2, (pts[0][1]+pts[-1][1])/2, 1.0, 0.0
       for i, l in enumerate(ls):
-        if ac+l >= hf and l > 1e-6: f = (hf-ac)/l; mx, my = pts[i][0]+(pts[i+1][0]-pts[i][0])*f, pts[i][1]+(pts[i+1][1]-pts[i][1])*f; break
+        if ac+l >= hf and l > 1e-6:
+          f = (hf-ac)/l; mx, my = pts[i][0]+(pts[i+1][0]-pts[i][0])*f, pts[i][1]+(pts[i+1][1]-pts[i][1])*f
+          ux, uy = (pts[i+1][0]-pts[i][0])/l, (pts[i+1][1]-pts[i][1])/l; break
         ac += l
-      fs = max(fm_,_df(lkv.get("fontSize"),max(11.5,fm_))); lw, lh = max(_ew("".join(z[0] for z in ln),fs) for ln in lr)+10, len(lr)*fs*1.28+4; bx, by = mx-lw/2, my-lh/2
+      fs = max(fm_,_df(lkv.get("fontSize"),max(11.5,fm_))); lw, lh = max(_ew("".join(z[0] for z in ln),fs) for ln in lr)+10, len(lr)*fs*1.28+4
+      nx, ny = -uy, ux
+      if ny > 0 or (abs(ny) < 1e-3 and nx < 0): nx, ny = -nx, -ny
+      off_ = abs(nx)*(lw/2+4.0)+abs(ny)*(lh/2+4.0)
+      bx, by = mx+nx*off_-lw/2, my+ny*off_-lh/2
       els += [f'<path d="M{bx:.1f},{by:.1f}H{bx+lw:.1f}V{by+lh:.1f}H{bx:.1f}Z" fill="#fff" stroke="none"/>', *_dtxt(lr,bx,by,lw,lh,lkv,dc=sc,dfs=10.5)]
     ge_.append(f'<g id="{_sid(c["id"])}">{"".join(els)}</g>'); ecnt += 1
   return vx, vy, vw, vh, defs, gc, gn, ge_, len(conts)+len(nodes), ecnt

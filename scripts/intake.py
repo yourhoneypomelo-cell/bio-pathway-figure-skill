@@ -883,8 +883,8 @@ def format_stdout(s):
  _dense=any(isinstance(p,dict) and (p.get("pages") or 0)>=8 for p in (s.get("pdfs") or [])) or bool(s.get("tables"))
  _na=""
  if _md=="CREATE_FROM_SOURCE":
-  if _dense:_na="NEXT_ACTION=2-FILE SPLIT (anti-16K): (1) Write <=6KB work/pathway_data.py (ROWS/RECEPTORS/EDGES/DEFERRED/DECISIONS; ZERO x/y coords in thinking); (2) Write <=65-LOC work/build_figure.py with Canvas(width=1200,height=840)+place_rows+place_receptors+add_edge(style='auto') -> audit_export.py --mode checkpoint --out-dir /app/output."
-  else:_na="NEXT_ACTION=Build via bio_canvas.Canvas(width=1200,height=840)+place_rows/place_receptors -> audit_export.py --mode checkpoint --out-dir /app/output."
+  if _dense:_na="NEXT_ACTION=2-FILE SPLIT (anti-16K): TURN A -> write ONLY <=6KB work/pathway_data.py (<=32 nodes, <=35 edges, ROWS/RECEPTORS/EDGES/DEFERRED/DECISIONS; ZERO build_figure/pixel/font/char-width math in thinking — bio_canvas auto-enforces >=6.0pt). TURN B -> write <=65-LOC work/build_figure.py (Canvas(1200,840)+place_rows+place_receptors+add_edge(style='auto')) & run audit_export.py --mode checkpoint --out-dir /app/output FIRST before any standalone chart preview PNG."
+  else:_na="NEXT_ACTION=Build via bio_canvas.Canvas(1200,840)+place_rows/place_receptors -> run audit_export.py --mode checkpoint --out-dir /app/output FIRST."
   if _has_pptx:_na+=" Also edit PPTX via _svg_edit.edit_pptx(set_connector,italicize_text) -> --edited-pptx work/edited.pptx (<=1 soffice check)."
  elif _md=="EDIT_EXISTING_DRAWIO":
   _na="NEXT_ACTION=Edit native .drawio via _svg_edit.edit_drawio(page=...) -> work/edited.drawio, then audit_export.py --mode checkpoint --svg work/edited.drawio --diff-source <orig>.drawio --out-dir /app/output (auto-emits .drawio+.svg+.png+.pdf; NEVER rebuild via bio_canvas)."

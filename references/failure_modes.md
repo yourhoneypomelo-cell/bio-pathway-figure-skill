@@ -1,4 +1,4 @@
-# Biological Pathway Failure Modes & Exception Handling Guide (`v5.6.5`)
+# Biological Pathway Failure Modes & Exception Handling Guide (`v5.6.6`)
 
 Structured guide for diagnosing and transparently resolving the 7 core failure and exception modes encountered in real-world biological pathway creation and surgical editing tasks.
 

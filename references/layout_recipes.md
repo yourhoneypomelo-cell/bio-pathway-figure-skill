@@ -1,4 +1,4 @@
-# Layout Recipes (`v5.6.5`)
+# Layout Recipes (`v5.6.6`)
 Prepend `sys.path.insert(0, "/skills/weekly-skill/scripts")`. Compartments auto-infer; set `default_source_ref=`.
 
 ## 1. Multi-Compartment Cascade

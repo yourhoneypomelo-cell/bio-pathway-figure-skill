@@ -28,7 +28,7 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     _pypdf = _imp("pypdf") or _imp("PyPDF2")
 
-VERSION, STDOUT_MAX, DEF_ATT = "v5.6.5", 2180, 2
+VERSION, STDOUT_MAX, DEF_ATT = "v5.6.6", 2180, 2
 CTX_F, SNAP_F = ".audit_context.json", ".last_valid_manifest.json"
 _GEOM_W = frozenset({"EDGE_CROSSES_NODE", "EDGE_CROSSES_TEXT", "NODE_NODE_OVERLAP", "EDGE_TOO_SHORT", "TEXT_OVERLAP", "NODE_OCCLUDES_TEXT", "NODE_STRADDLES_COMP"})
 DEF_KEYS = ["case_id", "status", "editable_source", "export_artifact", "content_map", "compliance_checks", "exceptions"]
@@ -417,15 +417,24 @@ def _render(jobs):
 
 def check_svg_xml_and_defs(txt, orig=None):
     s = (txt or "").lstrip("\ufeff").strip()
-    if not s: return {"passed": False, "xml_ok": False, "error_code": "SVG_MISSING_OR_EMPTY", "error": "empty", "dangling_refs": []}
+    if not s: return {"passed": False, "xml_ok": False, "error_code": "SVG_MISSING_OR_EMPTY", "error": "empty", "dangling_refs": [], "duplicate_ids": [], "has_root_font_family": False}
     try: rt = ET.fromstring(s.encode())
-    except Exception as e: return {"passed": False, "xml_ok": False, "error_code": "XML_PARSE_ERROR", "error": str(e)[:120], "dangling_refs": []}
+    except Exception as e: return {"passed": False, "xml_ok": False, "error_code": "XML_PARSE_ERROR", "error": str(e)[:120], "dangling_refs": [], "duplicate_ids": [], "has_root_font_family": False}
     dg = lambda r: ({m.group(1) for e in r.iter() for v in e.attrib.values() if v for m in _URL.finditer(v)} | {v[1:].strip() for e in r.iter() if _ln(e.tag) in ("use", "linearGradient", "radialGradient", "pattern", "textPath") for k, v in e.attrib.items() if k.endswith("href") and v.startswith("#") and len(v) > 1}) - {e.get("id", "").strip() for e in r.iter() if (e.get("id") or "").strip()}
     d = dg(rt)
+    ic = {}
+    for e in rt.iter():
+        if eid := (e.get("id") or "").strip(): ic[eid] = ic.get(eid, 0) + 1
+    dups = sorted(k for k, n in ic.items() if n > 1)
     if orig:
-        try: d -= dg(_xml(orig))
+        try:
+            ort = _xml(orig); d -= dg(ort); oc = {}
+            for e in ort.iter():
+                if eid := (e.get("id") or "").strip(): oc[eid] = oc.get(eid, 0) + 1
+            dups = [k for k in dups if oc.get(k, 0) <= 1]
         except Exception: pass
-    return {"passed": not d, "xml_ok": True, "dangling_refs": sorted(d)[:20]}
+    has_rf = bool((rt.get("font-family") or "").strip()) or any(_ln(e.tag).lower() == "style" and "font-family" in "".join(e.itertext()).lower() for e in rt.iter())
+    return {"passed": not d and not dups and has_rf, "xml_ok": True, "dangling_refs": sorted(d)[:20], "duplicate_ids": dups[:20], "has_root_font_family": has_rf}
 
 def check_ondisk_font_glyphs(txt, lat, cjk, orig=None, chromium_ok=False):
     cs = {c for c in _stxt(txt) if not c.isspace() and ord(c) >= 32 and c != "\u200b"}
@@ -503,7 +512,7 @@ def audit_dom_geometry(dom, sw, sh, man=None, txt=None):
         for gb, _, tb, bx, by, bw, bh, _, _, _, _ in its[i + 1:]:
             if ga == gb: continue
             iw, ih = min(ax + aw, bx + bw) - max(ax, bx), min(ay + ah, by + bh) - max(ay, by)
-            if iw > 0 and ih > 0 and (ar := iw * ih) >= 28 and (cv := min(ar / max(1, aw * ah), ar / max(1, bw * bh))) >= 0.18:
+            if iw > 0 and ih > 0 and (ar := iw * ih) >= 12 and (cv := min(ar / max(1, aw * ah), ar / max(1, bw * bh))) >= 0.08:
                 pk = tuple(sorted((str(ga), str(gb))))
                 if pk not in seen and not seen.add(pk):
                     ovs.append({"a": ta, "b": tb, "area_px2": round(ar, 1), "min_cov": round(cv, 3)})
@@ -639,9 +648,13 @@ def audit_dom_geometry(dom, sw, sh, man=None, txt=None):
                     if len(fx) < 8: fx.append(f"FIX NODE_OVERLAP {na} x {nb_} ({iw:.0f}x{ih:.0f}px)")
                     if len(nno) >= 4: break
     fps = [x[7] for x in its if x[7] and x[7] > 0]
-    mfp, mfpt = (round(min(fps), 1), round(min(fps) * 510.24 / max(1.0, float(sw or vw)), 2)) if fps else (None, None)
-    ws = ecn + not_ + nno + ect + ets_s + ([_w("MIN_FONT_PT", f"min_font={mfp}px ({mfpt:.1f}pt at 180mm < 4.5pt)")] if mfpt is not None and mfpt < 4.5 else []) + mws[:4]
-    return {"available": True, "passed": not (clip or ovs), "clipped_count": len(clip), "overlap_count": len(ovs), "clipped": clip[:12], "overlaps": ovs[:12], "warnings": ws[:14], "fixes": fx, "min_font_px": mfp, "min_font_pt": mfpt, "edge_node_crossings": len(ecn), "node_text_occlusions": len(not_), "node_node_overlaps": len(nno), "edge_text_crossings": len(ect)}
+    spts = sorted(f * 510.24 / max(1.0, float(sw or vw)) for f in fps) if fps else []
+    mfp, mfpt = (round(min(fps), 1), round(spts[0], 2)) if fps else (None, None)
+    p10pt = round(spts[int(len(spts) * 0.1)], 2) if spts else None
+    req_px = round(math.ceil(6.05 * max(1.0, float(sw or vw)) / 510.24 * 10) / 10.0, 1)
+    f_ws = [_w("MIN_FONT_PT", f"min={mfp}px({mfpt:.1f}pt), p10={p10pt:.1f}pt at 180mm (need min>=5.0pt & p10>=6.0pt; use >={req_px}px)")] if mfpt is not None and (mfpt < 5.0 or (p10pt is not None and p10pt < 6.0)) else []
+    ws = ecn + not_ + nno + ect + ets_s + f_ws + mws[:4]
+    return {"available": True, "passed": not (clip or ovs), "clipped_count": len(clip), "overlap_count": len(ovs), "clipped": clip[:12], "overlaps": ovs[:12], "warnings": ws[:14], "fixes": fx, "min_font_px": mfp, "min_font_pt": mfpt, "p10_font_pt": p10pt, "edge_node_crossings": len(ecn), "node_text_occlusions": len(not_), "node_node_overlaps": len(nno), "edge_text_crossings": len(ect)}
 
 def audit_edit_badge_border_collisions(otxt, etxt, odm=None, edm=None):
     try: ort, ert = _xml(otxt), _xml(etxt)
@@ -1029,7 +1042,7 @@ def audit_soft_topo(man, txt):
     if qf and not _CONF.search(plain): ws.append(_w("QUANT_POLARITY_DISCORDANCE", ", ".join(qf[:3])))
     return {"checked": True, "passed": True, "hard_defects": 0, "defect_count": 0, "warnings": list({(w["code"], w["detail"]): w for w in ws}.values())[:25]}, cw
 
-_STOP_MSG = "[FINAL_LOCKED_STOP_NOW] [DONE_STOP_EDITING] DO NOT read/edit output/result.json (adding root keys like sources/uncertainty/edit_record/change_records FAILS the 7-key hard gate; they already live inside content_map & edit_record.json), re-run audit_export, ls, or read_image; return your concise final response now."
+_STOP_MSG = "[FINAL_LOCKED_STOP_NOW] [DONE_STOP_EDITING] DO NOT read/edit output/result.json OR output/edit_record.json (adding root keys FAILS the 7-key hard gate; provenance already lives inside content_map & edit_record.json), re-run audit_export, ls, or read_image; return your concise final response now."
 
 def _allow_ov(k, v, cur):
     if k == "status": return isinstance(v, str) and _st_down(cur, v)
@@ -1238,9 +1251,11 @@ def run_audit_export(args):
     mx = {**(_load_x(xjp)[0] if xjp and Path(xjp).is_file() else (ctx.get("extra_json_values") or {})), **ex_x}
     _prior_rj = _rj(out / "result.json") or {}
     _p_cc = _prior_rj.get("compliance_checks") if isinstance(_prior_rj.get("compliance_checks"), dict) else {}
+    _p_def = int(_p_cc.get("defect_score", 0))
     _p_gw = any(str(w.get("code") or "") in _GEOM_W for w in (_p_cc.get("warnings") or []) if isinstance(w, dict))
-    _allow_a3 = bool(args.mode in ("fast", "checkpoint") and eff_att == DEF_ATT and int(_p_cc.get("defect_score", 1)) == 0 and (_p_gw or ctx.get("has_geom_warn")))
-    max_a, ak = (DEF_ATT + 1 if _allow_a3 else min(DEF_ATT, max(1, int(args.max_attempts or DEF_ATT)))), list(ct["allowed_root_keys"] or DEF_KEYS)
+    _allow_a4 = bool(args.mode in ("fast", "checkpoint") and eff_att in (DEF_ATT, DEF_ATT + 1) and _p_def > 0)
+    _allow_a3 = bool(args.mode in ("fast", "checkpoint") and eff_att == DEF_ATT and (_p_def > 0 or _p_gw or ctx.get("has_geom_warn")))
+    max_a, ak = ((DEF_ATT + 2) if _allow_a4 else ((DEF_ATT + 1) if _allow_a3 else min(DEF_ATT, max(1, int(args.max_attempts or DEF_ATT))))), list(ct["allowed_root_keys"] or DEF_KEYS)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     def _save_state(nc_obj):
         nc_obj["out_resolved"] = out_key
@@ -1350,7 +1365,7 @@ def run_audit_export(args):
                 frd = {"version": ver, "mode": "final", "baseline_defects": rp.get("baseline_defects", cur_def), "previous_best_defects": cur_def, "current_defects": cur_def, "defects_before": int(rp.get("defects_before", ctx.get("baseline_defects", rp.get("baseline_defects", cur_def)))), "defects_after": cur_def, "warnings_before": int(rp.get("warnings_before", ctx.get("baseline_warnings", cur_w))), "warnings_after": cur_w, "crossings_before": int(rp.get("crossings_before", ctx.get("baseline_crossings", cur_c))), "crossings_after": cur_c, "promoted": True, "reason": "fast_seal_metadata_only"}
                 cc.update({"audit_mode": "final", "version": VERSION, "multimodal_preview_checked": True, "pixel_inspection_performed": True, "design_decisions": mdd, "repair_delta": frd})
                 if eff_req and _st_down(prior.get("status"), eff_req): prior["status"] = _map_st(eff_req, ct["allowed_statuses"])
-                for k, v in ex_x.items():
+                for k, v in (ex_x or mx).items():
                     if k in prior and _allow_ov(k, v, prior.get(k)):
                         prior[k] = _merge_cm(prior.get("content_map"), v, txt, diff is not None, dio, diff, elog) if k == "content_map" else (_merge_ex(prior.get("exceptions"), v) if k == "exceptions" else (_map_st(v, ct["allowed_statuses"]) if k == "status" else v))
                 if "additional_figures" in ex_x and "additional_figures" not in prior: cc["additional_figures"] = ex_x["additional_figures"]
@@ -1387,7 +1402,7 @@ def run_audit_export(args):
             _restored_msg = "[RESTORED_PROMOTED_SOURCE_FOR_SEAL] Reverted post-lock in-place overwrite of output SVG/PNG/PDF atomically so SEAL_CMD seals cleanly in <1s."
         l_scmd = " ".join(l_bc + [f"--svg {_q(l_src)}"] + l_cf + ["--mode final --preview-checked"])
         l_prev = work / "preview_inspect.png"
-        l_tail = [f"[CHECKPOINT_LIMIT_REACHED_INSPECT_AND_SEAL] max_attempts={max_a}; inspect preview then run SEAL_CMD (<1s)."]
+        l_tail = [f"[CHECKPOINT_LIMIT_REACHED_INSPECT_AND_SEAL] max_attempts={max_a}; DO NOT edit work/*.svg or re-run checkpoint/fast — copy-paste SEAL_CMD verbatim right now (<1s)."]
         if _restored_msg: l_tail.append(_restored_msg)
         if l_prev.is_file(): l_tail.append(f"PREVIEW_PNG={l_prev.resolve()}")
         l_tail.append(f"SEAL_CMD: {l_scmd}")
@@ -1460,7 +1475,14 @@ def run_audit_export(args):
 
     blks = []
     if not defs_c["xml_ok"]: blks.append({"code": defs_c.get("error_code", "XML_PARSE_ERROR"), "penalty": 20, "detail": defs_c.get("error", "invalid")})
-    elif not dio and defs_c["dangling_refs"]: blks.append({"code": "DANGLING_DEF_REF", "penalty": min(20, len(defs_c["dangling_refs"]) * 4), "detail": defs_c["dangling_refs"][:10]})
+    elif not dio:
+        if defs_c["dangling_refs"]: blks.append({"code": "DANGLING_DEF_REF", "penalty": min(20, len(defs_c["dangling_refs"]) * 4), "detail": defs_c["dangling_refs"][:10]})
+        if defs_c.get("duplicate_ids"):
+            blks.append({"code": "DUPLICATE_SVG_IDS", "penalty": min(16, len(defs_c["duplicate_ids"]) * 4), "detail": defs_c["duplicate_ids"][:10]})
+            geom["fixes"].append(f"FIX DUPLICATE_SVG_IDS: ensure unique SVG element ids (duplicates: {defs_c['duplicate_ids'][:5]})")
+        if defs_c.get("has_root_font_family") is False:
+            blks.append({"code": "SVG_NO_ROOT_FONT_FAMILY", "penalty": 8, "detail": "root <svg> lacks font-family attribute and no <style> font-family rule"})
+            geom["fixes"].append("FIX ROOT_FONT_FAMILY: set font-family=\"Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', sans-serif\" on root <svg>")
     if geom["clipped"]: blks.append({"code": "TEXT_CLIPPED_OUTSIDE_VIEWBOX", "penalty": min(15, len(geom["clipped"]) * 3), "detail": len(geom["clipped"])})
     if geom["overlaps"]: blks.append({"code": "TEXT_TEXT_OVERLAP", "penalty": min(15, len(geom["overlaps"]) * 3), "detail": len(geom["overlaps"])})
     if font_c["missing_chars"]: blks.append({"code": "FONT_MISSING_GLYPHS", "penalty": min(15, len(font_c["missing_chars"]) * 3), "detail": font_c["missing_chars"][:12]})
@@ -1573,12 +1595,12 @@ def run_audit_export(args):
     _sa_ents = cm.get("entities") if isinstance(cm, dict) and isinstance(cm.get("entities"), list) else []
     _sa_edges = cm.get("edges") if isinstance(cm, dict) and isinstance(cm.get("edges"), list) else []
     _sci_audit = {"core_node_count": len(_sa_ents), "overcrowding_triage_ok": len(_sa_ents) <= 35, "unspecified_edges_count": sum(1 for e in _sa_edges if isinstance(e, dict) and str(e.get("polarity") or "").lower() == "unspecified"), "table_fidelity_warnings": len(tbl_w), "organelles_merged": True}
-    cc_b = {"audit_mode": args.mode, "version": VERSION, "render_tier": tier, "png_size_px": pix.get("png_size_px"), "font_stack": fs, "pixel_inspection_performed": bool(pce), "multimodal_preview_checked": pce, "defect_score": defects, "hard_blockers": blks, "warnings": warns[:30], "topology": topo, "scientific_audit": _sci_audit, "dom_geometry": {"available": geom["available"], "clipped": geom.get("clipped_count", 0), "overlaps": geom.get("overlap_count", 0), "min_font_px": geom.get("min_font_px"), "min_font_pt": geom.get("min_font_pt"), "edge_node_crossings": geom.get("edge_node_crossings", 0), "node_text_occlusions": geom.get("node_text_occlusions", 0), "edge_text_crossings": geom.get("edge_text_crossings", 0)}, "defs_hygiene": defs_c, "ondisk_font_glyphs": font_c, "pixel_audit": pix, "pdf_roundtrip": pdf_r, "diff_source_proof": diff_p, "edit_badge_collisions": badge_r, "edit_probe": eff_probe, "design_decisions": decs, "repair_delta": rd}
+    cc_b = {"audit_mode": args.mode, "version": VERSION, "render_tier": tier, "png_size_px": pix.get("png_size_px"), "font_stack": fs, "pixel_inspection_performed": bool(pce), "multimodal_preview_checked": pce, "defect_score": defects, "hard_blockers": blks, "warnings": warns[:30], "topology": topo, "scientific_audit": _sci_audit, "dom_geometry": {"available": geom["available"], "clipped": geom.get("clipped_count", 0), "overlaps": geom.get("overlap_count", 0), "min_font_px": geom.get("min_font_px"), "min_font_pt": geom.get("min_font_pt"), "p10_font_pt": geom.get("p10_font_pt"), "edge_node_crossings": geom.get("edge_node_crossings", 0), "node_text_occlusions": geom.get("node_text_occlusions", 0), "edge_text_crossings": geom.get("edge_text_crossings", 0)}, "defs_hygiene": defs_c, "ondisk_font_glyphs": font_c, "pixel_audit": pix, "pdf_roundtrip": pdf_r, "diff_source_proof": diff_p, "edit_badge_collisions": badge_r, "edit_probe": eff_probe, "design_decisions": decs, "repair_delta": rd}
     res_obj = _mk_res(fin_st, es_b, ea_b, cm, cc_b, excs, er, eff_x)
     eff_st = res_obj.get("status", fin_st)
 
     _has_gw = any(str(w.get("code") or "") in _GEOM_W for w in warns if isinstance(w, dict))
-    eff_cap = (DEF_ATT + 1) if (ai == DEF_ATT and defects == 0 and _has_gw) else max_a
+    eff_cap = (DEF_ATT + 2) if (defects > 0) else ((DEF_ATT + 1) if (ai == DEF_ATT and _has_gw) else max_a)
     bhit = ai >= eff_cap
     if reg_b or recheck_req: sealed = False
     elif args.mode == "final": sealed = bool(prom or (out / "result.json").exists())
