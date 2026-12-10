@@ -4,14 +4,21 @@ import argparse,base64 as _b64,csv,hashlib,html,importlib,io,json,os,re,shutil,s
 import xml.etree.ElementTree as ET
 from pathlib import Path
 sys.dont_write_bytecode=True
+try:_hm=os.environ.get("HOME") or str(Path.home())
+except Exception:_hm=""
+if not (_hm and os.path.isdir(_hm) and os.access(_hm,os.W_OK)):
+ _tp=Path(tempfile.gettempdir())
+ for _k,_sub in (("MPLCONFIGDIR","mplconfig"),("XDG_CACHE_HOME","xdg_cache"),("XDG_CONFIG_HOME","xdg_config")):
+  _d=_tp/_sub;_d.mkdir(parents=True,exist_ok=True);os.environ.setdefault(_k,str(_d))
 for _s in (sys.stdout,sys.stderr):
  if hasattr(_s,"reconfigure"):_s.reconfigure(encoding="utf-8",errors="replace")
 def _opt(m):
  try:return importlib.import_module(m)
  except Exception:return None
-fitz,openpyxl,_YAML,_LXML,_PIL=map(_opt,("fitz","openpyxl","yaml","lxml.etree","PIL.Image"))
+fitz=_opt("pymupdf") or _opt("fitz")
+openpyxl,_YAML,_LXML,_PIL=map(_opt,("openpyxl","yaml","lxml.etree","PIL.Image"))
 SKILL_DIR=Path(__file__).resolve().parent.parent
-STDOUT_CAP,BUDGET_S,PDF_BUDGET_S,KEY_CAP,PAPER_INDEX_CAP,XLSX_MAX_ROWS,MAX_FONTS=3200,28.0,22.0,30_000,6800,10_000,8
+STDOUT_CAP,BUDGET_S,PDF_BUDGET_S,KEY_CAP,PAPER_INDEX_CAP,XLSX_MAX_ROWS,MAX_FONTS=3400,28.0,22.0,30_000,6800,10_000,8
 SCAFFOLD_FILES=frozenset(("example-input.json","output-contract.md"))
 NA_SET=frozenset(" na n/a nan null none missing - #n/a nd n.d.".split(" "))
 SCI_RE=re.compile(r"\b(protein|gene|pathway|kinase|receptor|membrane|cytosol|nucleus|organelle|enzyme|ligand|substrate|metabolite|transcription|signaling|phospho|expression|regulation|inhibits?|activates?|translocat|promoter|cataly[sz]|cell|tissue|assay|cohort|mechanism|cascade|complex|domain|residue|binding|transport|flux)\b",re.I)
@@ -168,9 +175,42 @@ def _split_hdr(rw,ridxs=None):
     comb.append(f"{cur}:{sub}" if cur and sub and cur.lower()!=sub.lower() else (cur or sub))
    hdr=comb
  return hdr,rw[bi+1:bi+1+XLSX_MAX_ROWS],(ridxs[bi] if ridxs else bi),pre
+def _xlsx_merges(path):
+ ns,ra={"s":"http://schemas.openxmlformats.org/spreadsheetml/2006/main"},"{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+ out={}
+ try:
+  with zipfile.ZipFile(path) as zf:
+   zn=set(zf.namelist())
+   rm={r.get("Id",""):os.path.normpath(t if (t:=(r.get("Target") or "").lstrip("/")).startswith("xl/") else f"xl/{t}").replace("\\","/") for r in (ET.fromstring(zf.read("xl/_rels/workbook.xml.rels")) if "xl/_rels/workbook.xml.rels" in zn else ()) if _lt(r.tag)=="Relationship" and r.get("Id")}
+   ws=ET.fromstring(zf.read("xl/workbook.xml")).findall(".//s:sheet",ns) if "xl/workbook.xml" in zn else []
+   ord_s=[(s.get("name") or f"Sheet{i+1}",tgt) for i,s in enumerate(ws) if (tgt:=rm.get(s.get(ra) or s.get("id") or "","")) in zn]
+   for sn,sf in ord_s:
+    raw=zf.read(sf)
+    if b"mergeCell" not in raw:continue
+    ms=[]
+    for m in re.finditer(rb'mergeCell[^>]*ref="([A-Za-z]+)(\d+):([A-Za-z]+)(\d+)"',raw):
+     c0,r0,c1,r1=_col_idx(m[1].decode()),int(m[2])-1,_col_idx(m[3].decode()),int(m[4])-1
+     if c0 is not None and c1 is not None and r0<=12:ms.append((r0,c0,min(r1,16),c1))
+    if ms:out[sn]=ms
+ except Exception:pass
+ return out
+def _apply_merges(dense,ridxs,merges):
+ if not merges or not dense:return dense
+ rmap={ri:i for i,ri in enumerate(ridxs)}
+ for r0,c0,r1,c1 in merges:
+  if (i0:=rmap.get(r0)) is None or c0>=len(dense[i0]):continue
+  val=_st(dense[i0][c0])
+  if not val:continue
+  for rr in range(r0,r1+1):
+   if (ii:=rmap.get(rr)) is None:continue
+   row=dense[ii]
+   if c1>=len(row):row.extend([""]*(c1+1-len(row)))
+   for cc in range(c0,c1+1):
+    if not _st(row[cc]):row[cc]=val
+ return dense
 def _parse_xlsx_stdlib(path):
  ns,ra={"s":"http://schemas.openxmlformats.org/spreadsheetml/2006/main"},"{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
- out,unc={},{}
+ out,unc,merges={},{},_xlsx_merges(path)
  with zipfile.ZipFile(path) as zf:
   zn=set(zf.namelist())
   sh=["".join(t.text or "" for t in si.findall(".//s:t",ns)) for si in ET.fromstring(zf.read("xl/sharedStrings.xml")).findall(".//s:si",ns)] if "xl/sharedStrings.xml" in zn else []
@@ -195,6 +235,7 @@ def _parse_xlsx_stdlib(path):
      if str(val)!="":row[ci]=val;mc=max(mc,ci)
     if any(_st(v) for v in row.values()):srows.append(row);ridxs.append(int(ra_)-1 if (ra_:=re_.get("r")) and ra_.isdigit() else r_i)
    dense=[[r.get(i,"") for i in range(mc+1)] for r in srows] if srows and mc>=0 else []
+   dense=_apply_merges(dense,ridxs,merges.get(sn))
    out[sn]=_split_hdr(dense,ridxs)
    if uc:unc[sn]=uc
  return out,unc
@@ -235,7 +276,7 @@ def _parse_table(p,wd,rel,force_stdlib=False):
  if ext in (".xlsx",".xlsm") and openpyxl and not force_stdlib:
   wb=wbf=None
   try:
-   wb,rv=openpyxl.load_workbook(str(p),data_only=True,read_only=True),{}
+   wb,rv,merges=openpyxl.load_workbook(str(p),data_only=True,read_only=True),{},_xlsx_merges(p)
    for sn in wb.sheetnames:
     ra=[]
     for ri,r in enumerate(wb[sn].iter_rows(values_only=True)):
@@ -243,7 +284,8 @@ def _parse_table(p,wd,rel,force_stdlib=False):
      ra.append(r)
     rv[sn]=ra
     nr=[(ri,[_nc(x) for x in r]) for ri,r in enumerate(ra) if any(x is not None and _st(x) for x in r)]
-    data[sn]=_split_hdr([x[1] for x in nr],[x[0] for x in nr])
+    rows_m=_apply_merges([x[1] for x in nr],[x[0] for x in nr],merges.get(sn))
+    data[sn]=_split_hdr(rows_m,[x[0] for x in nr])
    wb.close();wb=None;be="openpyxl"
    try:
     wbf=openpyxl.load_workbook(str(p),data_only=False,read_only=True)
@@ -516,13 +558,21 @@ def _parse_docx(p,wd,rel):
  txt="\n\n".join(secs);op=_uniq(wd/"intake/docs",f"{p.stem}.txt",p);_wt(op,txt)
  return {"file":rel,"type":"docx","corrupt":False,"chars":len(txt),"tables_count":tc,"headers_count":hc,"footers_count":fc,"footnotes_count":fnc,"media_inventory":media,"text_path":str(op),"preview":txt[:300]}
 def _parse_pptx(p,wd,max_p,t0,bud,rel):
- stxt,media,spngs,scnt=[],[],[],0
+ stxt,media,spngs,scnt,sprof,all_f=[],[],[],0,[],set()
  try:
   with zipfile.ZipFile(p) as zf:
    ns=zf.namelist();se=sorted((int(m[1]),n) for n in ns if (m:=re.match(r"ppt/slides/slide(\d+)\.xml$",n)));scnt=len(se)
    for sn,sname in se:
-    ls=_ooxml_lines(ET.fromstring(zf.read(sname)),True)
-    if (nn:=f"ppt/notesSlides/notesSlide{sn}.xml") in ns and (nl:=_ooxml_lines(ET.fromstring(zf.read(nn)),True)):ls.append("[Notes] "+" ".join(nl))
+    sr=ET.fromstring(zf.read(sname))
+    ls=_ooxml_lines(sr,True)
+    sh_n=sum(1 for e in sr.iter() if _lt(e.tag)=="sp")
+    cn_n=sum(1 for e in sr.iter() if _lt(e.tag)=="cxnSp")
+    tb_l=[(sum(1 for r in tb if _lt(r.tag)=="tr"),max((sum(1 for c in r if _lt(c.tag)=="tc") for r in tb if _lt(r.tag)=="tr"),default=0)) for tb in sr.iter() if _lt(tb.tag)=="tbl"]
+    fnts=sorted({e.get("typeface") for e in sr.iter() if e.get("typeface") and not e.get("typeface").startswith("+")})
+    all_f.update(fnts)
+    has_n=False
+    if (nn:=f"ppt/notesSlides/notesSlide{sn}.xml") in ns and (nl:=_ooxml_lines(ET.fromstring(zf.read(nn)),True)):ls.append("[Notes] "+" ".join(nl));has_n=True
+    sprof.append({"slide":sn,"shapes":sh_n,"connectors":cn_n,"tables":[f"{r}x{c}" for r,c in tb_l],"fonts":fnts[:10],"has_notes":has_n})
     stxt.append(f"=== Slide {sn} ===\n"+("\n".join(ls) or "(no text)"))
    media=[{"name":mn,"ext":Path(mn).suffix.lower(),"bytes":zf.getinfo(mn).file_size} for mn in sorted(ns) if mn.startswith("ppt/media/") and not mn.endswith("/")]
  except Exception as e:return _ce(rel,e,"pptx")
@@ -542,7 +592,7 @@ def _parse_pptx(p,wd,max_p,t0,bud,rel):
   except Exception:pass
   finally:shutil.rmtree(str(lo_p),ignore_errors=True)
  txt="\n\n".join(stxt);op=_uniq(wd/"intake/docs",f"{p.stem}.txt",p);_wt(op,txt)
- return {"file":rel,"type":"pptx","corrupt":False,"chars":len(txt),"slides_count":scnt,"media_inventory":media,"slide_pngs":spngs,"text_path":str(op),"preview":txt[:300]}
+ return {"file":rel,"type":"pptx","corrupt":False,"chars":len(txt),"slides_count":scnt,"shapes_total":sum(x["shapes"] for x in sprof),"connectors_total":sum(x["connectors"] for x in sprof),"fonts":sorted(all_f)[:16],"slides_profile":sprof,"media_inventory":media,"slide_pngs":spngs,"text_path":str(op),"preview":txt[:300]}
 def _parse_drawio(p,wd,rel,pre=None):
  labels,nodes,edges,pinfo=[],[],[],[]
  try:
@@ -678,9 +728,16 @@ def _fvals(x,inp=None):
 def _strip_excl(obj):
  if _is(obj,dict):return {k:_strip_excl(v) for k,v in obj.items() if not re.match(r"^(?:exclude|excluded|ignore|ignored|omit|skip)",str(k),re.I)}
  return [_strip_excl(v) for v in obj] if _is(obj,list) else obj
-def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=8,explicit_ocr=None,time_budget_s=BUDGET_S):
- t0,inp,outp=_now(),Path(input_dir),Path(out_path)
- wd,rdir=outp.parent,(Path(render_pages_dir) if render_pages_dir else outp.parent/"pdf_pages")
+def _norm_w(p):
+ pp=Path(p)
+ if not pp.is_absolute() and Path.cwd().name=="work":
+  s=str(p).replace("\\","/")
+  if s=="work":return Path(".")
+  if s.startswith("work/"):return Path(s[5:])
+ return pp
+def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=12,explicit_ocr=None,time_budget_s=BUDGET_S):
+ t0,inp,outp=_now(),Path(input_dir),_norm_w(out_path)
+ wd,rdir=outp.parent,(_norm_w(render_pages_dir) if render_pages_dir else outp.parent/"pdf_pages")
  _mk(wd/"intake")
  files,corrupt,case=_walk(inp),[],{}
  cjp=inp/"case.json"
@@ -768,6 +825,7 @@ def format_stdout(s):
  if wo:
   wb=[f"{k}={_jd(wo[k])[:100 if k in ('outputs','figures') else 75]}" for k in "title mode action figure_type language source_svg source_drawio outputs figures panels".split() if wo.get(k) not in (None,"",[])] or [f"{k}={_jd(wo[k])[:65]}" for k in list(wo)[:5]]
   ls.append("WORKORDER: "+" | ".join(wb)[:340])
+ if s.get("domain_label_mismatch"):ls.append(f"DOMAIN_MISMATCH=True (declared={c.get('declared_domain')!r}; biological sources detected — ignore wrong domain tag)")
  if s["missing_declared_files"]:ls.append(f"MISSING={s['missing_declared_files']}")
  if s["corrupt_files"]:ls.append(f"CORRUPT={s['corrupt_files'][:4]}")
  if s["recommended_mode"]=="BLOCKED_MISSING_INPUT":
@@ -781,33 +839,64 @@ def format_stdout(s):
   if ft:=(p.get("full_text_path") or (f"{p['text_dir']}/full_text.txt" if p.get("text_dir") else "")):ls.append(f"FULL_TEXT={ft}")
   if pi:=p.get("paper_index"):ls.append(f"PAPER_INDEX={pi}")
   if ks:=p.get("key_sections_path"):ls.append(f"KEY_SECTIONS={ks}")
-  if rp:=p.get("rendered_png_paths"):ls.append("PDF_PAGES="+",".join(rp[:8]))
- tp=[]
+  if rp:=p.get("rendered_png_paths"):ls.append("PDF_PAGES="+",".join(rp[:12]))
+ tp,tconf=[],[]
  for t in s["tables"]:
   if t.get("corrupt"):tp.append(f"{t['file']}:CORRUPT")
   elif "sheets" in t:
-   shs=",".join(f"{sn}({sp['row_count']}r:[{'|'.join(str(x)[:16] for x in (sp.get('columns') or [])[:5])}])" for sn,sp in list(t["sheets"].items())[:12])
+   sh_parts=[]
+   for sn,sp in list(t["sheets"].items())[:12]:
+    cols=sp.get("columns") or []
+    cs="|".join(str(x)[:18] for x in cols[:14])+(f"|+{len(cols)-14}" if len(cols)>14 else "")
+    cf=sp.get("conflict_count") or 0
+    if cf:tconf.append(f"{t['file']}:{sn}({cf})")
+    sh_parts.append(f"{sn}({sp['row_count']}r,NA={sp.get('total_na',0)}{f',conf={cf}' if cf else ''}:[{cs}])")
+   shs=",".join(sh_parts)
    uw=f"!uncached={t['uncached_formulas']}" if t.get("uncached_formulas") else ""
    tp.append(f"{t['file']}[{t['backend']}]:{shs}{uw}->{t.get('json_path','')}")
   else:
-   cs="|".join(str(x)[:16] for x in (t.get("columns") or [])[:5])
-   tp.append(f"{t['file']}({t['row_count']}r,NA={t['total_na']}:[{cs}])-> {t.get('json_path','')}")
+   cols=t.get("columns") or []
+   cs="|".join(str(x)[:18] for x in cols[:16])+(f"|+{len(cols)-16}" if len(cols)>16 else "")
+   cf=t.get("conflict_count") or 0
+   if cf:tconf.append(f"{t['file']}({cf})")
+   tp.append(f"{t['file']}({t['row_count']}r,NA={t['total_na']}{f',conf={cf}' if cf else ''}:[{cs}])-> {t.get('json_path','')}")
  if tp:ls.append("TABLES="+" ; ".join(tp))
+ if tconf:ls.append("TABLE_CONFLICTS="+", ".join(tconf[:8]))
  for x in s["svgs"]:ls.append(f"SVG {x['file']}: vb={x.get('viewBox')} el={x.get('element_count')} broken={len(x.get('broken_url_refs') or [])}")
  for d in s["drawios"]:
-  ls.append(f"DRAWIO {d['file']}: n={d.get('nodes_count')} e={d.get('edges_count')} -> {d.get('json_path','')}")
+  ls.append(f"DRAWIO {d['file']}: pages={len(d.get('pages') or [])} n={d.get('nodes_count')} e={d.get('edges_count')} -> {d.get('json_path','')}")
   if cp:=d.get("cells_preview"):ls.append("DRAWIO_CELLS="+", ".join(cp[:14]))
- if s["docs"]:ls.append("DOCS="+",".join(f"{d['file']}({d.get('chars',d.get('bytes',0))})"+(f"->{d['text_path']}" if d.get("text_path") else "") for d in s["docs"][:6]))
+ if s["docs"]:
+  dp=[]
+  for d in s["docs"][:6]:
+   if d.get("type")=="pptx":
+    tbs=[tb for sp in (d.get("slides_profile") or []) for tb in (sp.get("tables") or [])]
+    dp.append(f"{d['file']}(pptx,{d.get('slides_count',0)}s,sh={d.get('shapes_total',0)},cn={d.get('connectors_total',0)},tbl={tbs[:3]},fonts={d.get('fonts',[])[:4]})->{d.get('text_path','')}")
+   else:dp.append(f"{d['file']}({d.get('chars',d.get('bytes',0))})"+(f"->{d['text_path']}" if d.get("text_path") else ""))
+  ls.append("DOCS="+" ; ".join(dp))
  if s["images"]:ls.append("IMAGES="+",".join(f"{i['file']}({i.get('width')}x{i.get('height')})" for i in s["images"][:8]))
  env=s["environment"];ti=env["tools"]
  ls.append(f"ENV: rend={[k for k,v in env['renderers'].items() if v and k!='system_browser']} lat={len(env['latin_font_files'])} cjk={len(env['cjk_font_files'])} ppm={bool(ti['pdftoppm'])} pf={bool(ti['pdffonts'])} tess={ti['tesseract_default_lang'] or False}")
  if ry:=env.get("resources_yaml"):ls.append(f"ENV_RESOURCES={ry.get('summary','')[:220]}")
- tail,body=f"SUMMARY_JSON={s['summary_path']}","\n".join(ls)
+ _md=s.get("recommended_mode")
+ _has_pptx=any(isinstance(d,dict) and d.get("type")=="pptx" for d in (s.get("docs") or []))
+ _dense=any(isinstance(p,dict) and (p.get("pages") or 0)>=8 for p in (s.get("pdfs") or [])) or bool(s.get("tables"))
+ _na=""
+ if _md=="CREATE_FROM_SOURCE":
+  if _dense:_na="NEXT_ACTION=2-FILE SPLIT (anti-16K): (1) Write <=6KB work/pathway_data.py (ROWS/RECEPTORS/EDGES/DEFERRED/DECISIONS; ZERO x/y coords in thinking); (2) Write <=65-LOC work/build_figure.py with Canvas(width=1200,height=840)+place_rows+place_receptors+add_edge(style='auto') -> audit_export.py --mode checkpoint --out-dir /app/output."
+  else:_na="NEXT_ACTION=Build via bio_canvas.Canvas(width=1200,height=840)+place_rows/place_receptors -> audit_export.py --mode checkpoint --out-dir /app/output."
+  if _has_pptx:_na+=" Also edit PPTX via _svg_edit.edit_pptx(set_connector,italicize_text) -> --edited-pptx work/edited.pptx (<=1 soffice check)."
+ elif _md=="EDIT_EXISTING_DRAWIO":
+  _na="NEXT_ACTION=Edit native .drawio via _svg_edit.edit_drawio(page=...) -> work/edited.drawio, then audit_export.py --mode checkpoint --svg work/edited.drawio --diff-source <orig>.drawio --out-dir /app/output (auto-emits .drawio+.svg+.png+.pdf; NEVER rebuild via bio_canvas)."
+ elif _md=="EDIT_EXISTING_SVG":
+  _na="NEXT_ACTION=Surgical _svg_edit on existing SVG -> work/edited.svg (PTM badges INSIDE node-* <g>, inline style=, sync legend), then audit_export.py --mode checkpoint --svg work/edited.svg --diff-source <orig>.svg --out-dir /app/output."
+ tail=(f"{_na}\nSUMMARY_JSON={s['summary_path']}" if _na else f"SUMMARY_JSON={s['summary_path']}"),"\n".join(ls)
+ tail,body=tail[0],tail[1]
  if len(body)+len(tail)+1>STDOUT_CAP:body=body[:max(0,STDOUT_CAP-len(tail)-20)]+f"\n...[TRUNC<={STDOUT_CAP}]"
  return f"{body}\n{tail}"
 def main(argv=None):
  ap=argparse.ArgumentParser()
- for k,v in (("--input-dir",{"required":True,"type":Path}),("--out",{"required":True,"type":Path}),("--render-pages-dir",{"type":Path,"default":None}),("--max-pages",{"type":int,"default":8}),("--ocr",{"default":""}),("--time-budget",{"type":float,"default":BUDGET_S})):ap.add_argument(k,**v)
+ for k,v in (("--input-dir",{"required":True,"type":Path}),("--out",{"required":True,"type":Path}),("--render-pages-dir",{"type":Path,"default":None}),("--max-pages",{"type":int,"default":12}),("--ocr",{"default":""}),("--time-budget",{"type":float,"default":BUDGET_S})):ap.add_argument(k,**v)
  a=ap.parse_args(argv)
  print(format_stdout(run_intake(a.input_dir,a.out,a.render_pages_dir,max(1,a.max_pages),[int(x) for x in a.ocr.split(",") if x.strip().isdigit()],max(5.0,a.time_budget))))
  return 0

@@ -15,7 +15,7 @@ Separate **polarity**, **directness**, and **PTM/LOF** onto independent visual a
 | `reversible` | Double-headed arrow | Bidirectional equilibrium or exchange |
 | `binding` | Filled circle / dot contact | Non-covalent assembly or receptor engagement |
 | `recruitment` | Open chevron | Relocation of a partner to a motif/scaffold |
-| `translocation` | Solid transport arrow | Movement of an unchanged entity across boundaries |
+| `translocation` | Chevron-bar transport arrow (`mk-translocation`) | Movement of an unchanged entity across boundaries |
 | `cleavage` | Split break | Proteolytic or nucleolytic processing |
 | `unspecified` | Headless line | Associated pair with unresolved causal direction |
 

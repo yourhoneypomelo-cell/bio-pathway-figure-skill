@@ -1,5 +1,5 @@
 {
-"schema_version":"bio-canvas-palette/v5.0",
+"schema_version":"bio-canvas-palette/v5.6",
 "font_stack":{"sans":"Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Noto Sans CJK JP', 'Noto Sans SC', 'Droid Sans Fallback', 'Microsoft YaHei', sans-serif","mono":"'DejaVu Sans Mono',Consolas,monospace"},
 "compartments":{
 "extracellular":{"fill":"#F8FAFC","stroke":"#CBD5E1","title":"#475569"},
@@ -28,7 +28,7 @@
 "tf":{"fill":"#EAE2FA","stroke":"#6D28D9","shape":"rect","en":"TF","zh":"转录因子"},
 "gene":{"fill":"#FEF5D4","stroke":"#B45309","shape":"rect","en":"Gene","zh":"基因"},
 "complex":{"fill":"#D4F1E8","stroke":"#047857","shape":"complex","en":"Complex","zh":"复合物"},
-"family":{"fill":"#E0F2FE","stroke":"#0284C7","shape":"rect","en":"Family","zh":"蛋白家族"},
+"family":{"fill":"#E0F2FE","stroke":"#0284C7","shape":"family","en":"Family","zh":"蛋白家族"},
 "metabolite":{"fill":"#FDE8D0","stroke":"#C2410C","shape":"pill","en":"Metabolite","zh":"代谢物"},
 "drug":{"fill":"#FCDADA","stroke":"#B91C1C","shape":"hex","en":"Drug","zh":"药物"},
 "cytokine":{"fill":"#E8F5E9","stroke":"#2E7D32","shape":"pill","en":"Signal","zh":"分泌信号"},
@@ -59,5 +59,18 @@
 "OH":{"fill":"#CCFBF1","stroke":"#0F766E","text":"#134E4A"},
 "Gly":{"fill":"#FFEDD5","stroke":"#C2410C","text":"#7C2D12"}
 },
-"domain_colors":["#93C5FD","#6EE7B7","#FCD34D","#C4B5FD","#FCA5A5","#67E8F9","#FDBA74","#F9A8D4"]
+"domain_colors":["#93C5FD","#6EE7B7","#FCD34D","#C4B5FD","#FCA5A5","#67E8F9","#FDBA74","#F9A8D4"],
+"markers":{
+"mk-activation":["14 11 10.5 5.5","<path d=\"M 1.2 1.2 L 13 5.5 L 1.2 9.8 L 3.8 5.5 Z\" fill=\"{c}\"/>"],
+"mk-translocation":["15 12 12 6","<path d=\"M 1.2 1.8 L 10.4 6 L 1.2 10.2 M 12 1.6 L 12 10.4\" fill=\"none\" stroke=\"{c}\" stroke-width=\"2.1\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"],
+"mk-conversion":["14 11 10.5 5.5","<path d=\"M 1 1.4 L 12.8 5.5 L 1 9.6 L 4.5 5.5 Z\" fill=\"{c}\"/>"],
+"mk-inhibition":["10 18 5.5 9","<path d=\"M 5.5 1.4 L 5.5 16.6\" fill=\"none\" stroke=\"{c}\" stroke-width=\"3\" stroke-linecap=\"round\"/>"],
+"mk-catalysis":["13 13 6.5 6.5","<circle cx=\"6.5\" cy=\"6.5\" r=\"4.8\" fill=\"#FFFFFF\" stroke=\"{c}\" stroke-width=\"2.2\"/>"],
+"mk-rev-end":["13 10 10 5","<path d=\"M 1 1.2 L 12 5 L 1 8.8 L 3.6 5 Z\" fill=\"{c}\"/>"],
+"mk-rev-start":["13 10 3 5","<path d=\"M 12 1.2 L 1 5 L 12 8.8 L 9.4 5 Z\" fill=\"{c}\"/>"],
+"mk-binding":["11 11 5.5 5.5","<circle cx=\"5.5\" cy=\"5.5\" r=\"4\" fill=\"{c}\" stroke=\"#FFFFFF\" stroke-width=\"1\"/>"],
+"mk-recruitment":["16 12 12.5 6","<path d=\"M 1.4 1.6 L 6.6 6 L 1.4 10.4 M 7.2 1.6 L 12.4 6 L 7.2 10.4\" fill=\"none\" stroke=\"{c}\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"],
+"mk-cleavage":["15 15 7.5 7.5","<circle cx=\"7.5\" cy=\"7.5\" r=\"5.5\" fill=\"#FFFFFF\" stroke=\"{c}\" stroke-width=\"2\"/><path d=\"M 3.7 11.3 L 11.3 3.7\" stroke=\"{c}\" stroke-width=\"2\" stroke-linecap=\"round\"/>"],
+"mk-cofactor":["9 8 7.2 4","<path d=\"M 1 1 L 8.2 4 L 1 7 L 2.8 4 Z\" fill=\"{c}\"/>"]
+}
 }

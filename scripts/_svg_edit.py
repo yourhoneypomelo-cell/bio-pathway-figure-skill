@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Lossless lxml SVG & .drawio surgical editor with diff tracking."""
-import base64 as _b64, hashlib, json, re, sys, urllib.parse as _up, zlib
+"""Lossless lxml SVG, multi-page .drawio & .pptx surgical editor with diff tracking."""
+import base64 as _b64, copy as _copy, hashlib, json, re, sys, urllib.parse as _up, zipfile, zlib
 from collections import Counter
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -42,6 +42,7 @@ def _ser(tree, orig):
   md = re.match(rb"\s*(<\?xml[^?]*\?>\s*)", orig.lstrip(b"\xef\xbb\xbf"))
   et = tree if hasattr(tree, "getroot") else _ET.ElementTree(tree)
   b = _ET.tostring(et, encoding="utf-8", xml_declaration=False) if USING_LXML else _ET.tostring(_rt(tree), encoding="utf-8")
+  if re.search(rb"-->\r?\n\s*<svg\b", orig[:4096]): b = re.sub(rb"-->[ \t]*(<svg\b)", b"-->\n\\1", b, count=1)
   d = ((md[1] + b) if md else b).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
   return d if d.endswith(b"\n") else d + b"\n"
 def _wj(p, o):
@@ -79,11 +80,13 @@ def set_attr(elem, **attrs):
   for rk, val in attrs.items():
     k = f"{{{XLINK_NS}}}{rk[6:]}" if rk.startswith("xlink_") else (_CAM.get(rk.lower(), rk) if "_" not in rk else rk.replace("_", "-"))
     kl, sv = k.lower(), (None if val is None else str(val))
-    elem.attrib.pop(k, None) if sv is None else elem.set(k, sv)
-    if kl in _CSS:
+    use_st = kl in _CSS and (any(pk.lower() == kl for pk, _ in _ps(elem.get("style"))) or elem.get("class") or (sv is None and kl in ("stroke-dasharray", "marker-end", "marker-start")))
+    if use_st:
       ov = "none" if sv is None and kl in ("stroke-dasharray", "marker-end", "marker-start") else sv
-      if any(pk.lower() == kl for pk, _ in _ps(elem.get("style"))) or elem.get("class") or (sv is None and ov == "none"):
-        set_style_prop(elem, k, ov)
+      set_style_prop(elem, k, ov)
+      if kl in ("marker-end", "marker-start", "stroke-dasharray"): elem.attrib.pop(k, None)
+    else:
+      elem.attrib.pop(k, None) if sv is None else elem.set(k, sv)
   return elem
 def _fit(node, txt, toks):
   pat = re.compile(rf"(?<!\w)({'|'.join(re.escape(t) for t in sorted(set(toks), key=len, reverse=True))})(?!\w)")
@@ -173,10 +176,14 @@ def add_ptm_badge(root, parent, bid, text, x, y, w=None, h=22.0, fill="#FEF3C7",
   _ET.SubElement(g, _st("rect"), id=f"{bid}-bg", x=f"{cx-bw/2:.1f}", y=f"{cy-bh/2:.1f}", width=f"{bw:.1f}", height=f"{bh:.1f}", rx=f"{bh/2:.1f}", ry=f"{bh/2:.1f}", fill=fill, stroke=stroke, **{"stroke-width": "1.3"})
   _ET.SubElement(g, _st("text"), id=f"{bid}-txt", x=f"{cx:.1f}", y=f"{cy+font_size*.35:.1f}", **{"text-anchor": "middle", "font-family": _FONT, "font-size": f"{font_size:.1f}", "font-weight": "700", "fill": text_color}).text = text
   return g
+def _ensure_sans(el):
+  for t in el.iter():
+    if _ln(t.tag) == "text" and not t.get("class") and not t.get("font-family") and not any(k.lower() == "font-family" for k, _ in _ps(t.get("style"))):
+      t.set("font-family", _FONT)
 def add_element(parent, xml_str):
   kids = list(_pb(f'<svg xmlns="{SVG_NS}" xmlns:xlink="{XLINK_NS}">{xml_str.strip()}</svg>'.encode())[1])
   if not kids: raise ValueError("Empty XML fragment")
-  for c in kids: parent.append(c)
+  for c in kids: _ensure_sans(c); parent.append(c)
   return kids[0] if len(kids) == 1 else kids[-1]
 def remove_by_id(root, eid):
   r = _rt(root); el = find_by_id(r, eid)
@@ -207,13 +214,11 @@ def _diff_b(ob, eb):
 def compute_svg_diff(orig_path, edited_path):
   return _diff_b(Path(orig_path).read_bytes(), Path(edited_path).read_bytes())
 def save_svg_and_diff(tree, orig_path, out_svg_path, edit_record_path=None, notes=None):
-  op, ep = Path(orig_path), Path(out_svg_path); ob = op.read_bytes(); r = _rt(tree)
-  if not r.get("data-source-ref"): r.set("data-source-ref", op.name)
-  if find_by_id(r, "bio-meta") is None:
-    nt = ("; ".join(str(x).strip() for x in notes if str(x).strip()) if isinstance(notes, (list, tuple)) else str(notes or "")).strip()[:220]
-    md = _ET.Element(_st("metadata"), id="bio-meta", type="application/json")
-    md.text = json.dumps({"schema": "bio-meta/v5.5", "mode": "edit_existing_svg", "source": op.name, **({"notes": nt} if nt else {})}, ensure_ascii=False, separators=(",", ":"))
-    r.insert(next((i + 1 for i, c in enumerate(r) if _ln(c.tag) == "defs"), 0), md)
+  op, ep = Path(orig_path), Path(out_svg_path); ob = op.read_bytes()
+  o_ids = {x.get("id") for x in _pb(ob)[1].iter() if _ln(x.tag) == "text" and x.get("id")}
+  for t in _rt(tree).iter():
+    if _ln(t.tag) == "text" and (not t.get("id") or t.get("id") not in o_ids) and not t.get("class") and not t.get("font-family") and not any(k.lower() == "font-family" for k, _ in _ps(t.get("style"))):
+      t.set("font-family", _FONT)
   data = _ser(tree, ob); ep.parent.mkdir(parents=True, exist_ok=True); ep.write_bytes(data)
   rec = {"mode": "EDIT_EXISTING_SVG", "source_svg": str(op), "edited_svg": str(ep), "lxml_used": USING_LXML, "notes": notes, **_diff_b(ob, data)}
   if edit_record_path is not None: _wj(edit_record_path, rec)
@@ -231,13 +236,24 @@ def edit_drawio(src_path, out_path, edits, record_path=None):
       c = ch.find("mxCell") if _ln(ch.tag) in ("object", "UserObject") else (ch if _ln(ch.tag) == "mxCell" else None)
       if c is not None and cid in (ch.get("id"), c.get("id")): return ch, c
     return None, None
-  pgs = [(None, "Page-1", root, False)] if _ln(root.tag) == "mxGraphModel" else [(d, d.get("name") or f"P{i+1}", *_dec(d)) for i, d in enumerate(root.findall(".//diagram"))]
+  pgs = [(None, "Page-1", "page-1", root, False)] if _ln(root.tag) == "mxGraphModel" else [(d, d.get("name") or f"P{i+1}", d.get("id") or f"page-{i+1}", *_dec(d)) for i, d in enumerate(root.findall(".//diagram"))]
   if not pgs: raise ValueError(f"No diagram in {sp}")
-  ocnt = sum(sum(1 for c in (m if m.find("root") is None else m.find("root")) if _ln(c.tag) in ("mxCell", "object", "UserObject")) for _, _, m, _ in pgs)
+  ocnt = sum(sum(1 for c in (m if m.find("root") is None else m.find("root")) if _ln(c.tag) in ("mxCell", "object", "UserObject")) for _, _, _, m, _ in pgs)
   app, skp, add, rem, mods, seq = [], [], [], [], set(), 1
+  def _pick_page(ps, cid_):
+    if isinstance(ps, int) and 0 <= ps < len(pgs): return pgs[ps]
+    if ps is not None:
+      s_ = str(ps).strip(); sl_ = s_.lower()
+      for p in pgs:
+        if s_ in (p[1], p[2]) or sl_ in (p[1].lower(), p[2].lower()): return p
+    if cid_:
+      for p in pgs:
+        g_ = p[3] if (r_ := p[3].find("root")) is None else r_
+        if _df(g_, cid_)[0] is not None: return p
+    return pgs[0]
   for i, ed in enumerate(edits):
     act, ps, cid = str(ed.get("op", "")).lower(), ed.get("page"), str(ed.get("id", ""))
-    m_ = (pgs[ps] if isinstance(ps, int) and 0 <= ps < len(pgs) else next((p for p in pgs if ps is not None and p[1] == str(ps)), pgs[0]))[2]
+    m_ = _pick_page(ps, cid)[3]
     gr = m_ if (r_ := m_.find("root")) is None else r_
     lbl = str(ed.get("label", ed.get("value", "")))
     if act in ("add_cell", "add_edge"):
@@ -276,7 +292,7 @@ def edit_drawio(src_path, out_path, edits, record_path=None):
     else:
       gr.remove(w); rem.append(cid)
     app.append({"op": act, "id": cid})
-  for d, _, m_, comp in pgs:
+  for d, _, _, m_, comp in pgs:
     if d is None: continue
     if comp:
       for ch in list(d): d.remove(ch)
@@ -286,5 +302,156 @@ def edit_drawio(src_path, out_path, edits, record_path=None):
   data = _ser(tree, ob); op.parent.mkdir(parents=True, exist_ok=True); op.write_bytes(data)
   pres = max(0, ocnt - len(mods) - len(rem))
   rec = {"mode": "EDIT_EXISTING_DRAWIO", "source_drawio": str(sp), "edited_drawio": str(op), "sha256_before": _sha(ob), "sha256_after": _sha(data), "orig_cell_count": ocnt, "preserved_count": pres, "preservation_ratio": round(pres / ocnt, 4) if ocnt else 1.0, "applied_count": len(app), "skipped_count": len(skp), "modified_ids": sorted(mods), "added_ids": add, "removed_ids": rem, "applied": app, "skipped": skp}
+  if record_path is not None: _wj(record_path, rec)
+  return rec
+def edit_pptx(src_path, out_path, edits, record_path=None):
+  """Lossless in-place .pptx text/font/table/note patcher preserving slides, tables & notes."""
+  sp, op = Path(src_path), Path(out_path); ob = sp.read_bytes()
+  app, skp, mod_files = [], [], set()
+  with zipfile.ZipFile(sp, "r") as zin:
+    items = [(info, zin.read(info.filename)) for info in zin.infolist()]
+  xml_cache = {}
+  for info, raw in items:
+    if re.match(r"ppt/(slides/slide|notesSlides/notesSlide|theme/theme)\d+\.xml$", info.filename):
+      xml_cache[info.filename] = _pb(raw)[0]
+  def _targets(slide_no, notes=False):
+    pat = r"ppt/notesSlides/notesSlide(\d+)\.xml$" if notes else r"ppt/slides/slide(\d+)\.xml$"
+    out_ = []
+    for k in sorted(xml_cache):
+      if m := re.match(pat, k):
+        if slide_no is None or int(m[1]) == int(slide_no): out_.append(k)
+    return out_
+  for i, ed in enumerate(edits or ()):
+    act = str(ed.get("op", "")).lower().strip(); sn = ed.get("slide")
+    if act == "replace_text":
+      fnd, rep, ic = str(ed.get("find", "")), str(ed.get("replace", "")), bool(ed.get("ignore_case", False))
+      if not fnd: skp.append({"i": i, "op": act, "reason": "empty find"}); continue
+      pat = re.compile(re.escape(fnd), re.I if ic else 0); hits = 0
+      for fn in _targets(sn, False) + (_targets(sn, True) if ed.get("include_notes") else []):
+        rt = _rt(xml_cache[fn]); changed = False
+        for pe in (e for e in rt.iter() if _ln(e.tag) == "p"):
+          ts = [e for e in pe.iter() if _ln(e.tag) == "t" and e.text]
+          if not ts: continue
+          joined = "".join(e.text for e in ts)
+          if not pat.search(joined): continue
+          sub_hit = False
+          for te in ts:
+            if pat.search(te.text):
+              te.text = pat.sub(lambda _: rep, te.text); sub_hit = True; hits += 1; changed = True
+          if not sub_hit:
+            ts[0].text = pat.sub(lambda _: rep, joined)
+            for te in ts[1:]: te.text = ""
+            hits += 1; changed = True
+        if changed: mod_files.add(fn)
+      (app.append({"op": act, "find": fnd[:60], "replace": rep[:60], "hits": hits}) if hits else skp.append({"i": i, "op": act, "find": fnd[:60]}))
+    elif act == "replace_font":
+      fnd, rep = str(ed.get("find", "")).strip(), str(ed.get("replace", "Liberation Sans")).strip()
+      if not fnd: skp.append({"i": i, "op": act}); continue
+      hits = 0; fl = fnd.lower()
+      cands = _targets(sn, False) + ([k for k in sorted(xml_cache) if k.startswith("ppt/theme/")] if sn is None else [])
+      for fn in cands:
+        rt = _rt(xml_cache[fn]); changed = False
+        for e in rt.iter():
+          if (tf := e.get("typeface")) and (tf.strip().lower() == fl or fl == "*"):
+            e.set("typeface", rep); hits += 1; changed = True
+        if changed: mod_files.add(fn)
+      (app.append({"op": act, "find": fnd, "replace": rep, "hits": hits}) if hits else skp.append({"i": i, "op": act, "find": fnd}))
+    elif act == "set_table_cell":
+      r_idx, c_idx, txt = int(ed.get("row", -1)), int(ed.get("col", -1)), str(ed.get("text", ""))
+      done = False
+      for fn in _targets(sn, False):
+        rt = _rt(xml_cache[fn])
+        tbls = [e for e in rt.iter() if _ln(e.tag) == "tbl"]
+        ti = int(ed.get("table", 0))
+        if 0 <= ti < len(tbls):
+          trs = [c for c in tbls[ti] if _ln(c.tag) == "tr"]
+          if 0 <= r_idx < len(trs):
+            tcs = [c for c in trs[r_idx] if _ln(c.tag) == "tc"]
+            if 0 <= c_idx < len(tcs):
+              ts = [e for e in tcs[c_idx].iter() if _ln(e.tag) == "t"]
+              if ts:
+                ts[0].text = txt
+                for te in ts[1:]: te.text = ""
+                mod_files.add(fn); done = True; break
+      (app.append({"op": act, "slide": sn, "row": r_idx, "col": c_idx}) if done else skp.append({"i": i, "op": act}))
+    elif act == "set_connector":
+      shp = str(ed.get("shape") or ed.get("name") or ed.get("id") or "").strip()
+      A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+      done = False
+      if shp:
+        for fn in _targets(sn, False):
+          rt = _rt(xml_cache[fn])
+          for cxn in (e for e in rt.iter() if _ln(e.tag) in ("cxnSp", "sp")):
+            cnv = next((e for e in cxn.iter() if _ln(e.tag) == "cNvPr"), None)
+            if cnv is None or (cnv.get("name") != shp and cnv.get("id") != shp): continue
+            sp_pr = next((e for e in cxn if _ln(e.tag) == "spPr"), None)
+            if sp_pr is None: continue
+            ln = next((e for e in sp_pr if _ln(e.tag) == "ln"), None)
+            if ln is None: ln = _ET.SubElement(sp_pr, f"{{{A_NS}}}ln")
+            if ed.get("width_pt") is not None: ln.set("w", str(int(round(float(ed["width_pt"]) * 12700))))
+            if ed.get("color"):
+              hx = str(ed["color"]).strip().lstrip("#").upper()
+              if len(hx) == 6:
+                for ch in [c for c in ln if _ln(c.tag) in ("solidFill", "noFill")]: ln.remove(ch)
+                sf = _ET.Element(f"{{{A_NS}}}solidFill"); _ET.SubElement(sf, f"{{{A_NS}}}srgbClr", val=hx); ln.insert(0, sf)
+            if ed.get("dash") is not None:
+              for ch in [c for c in ln if _ln(c.tag) == "prstDash"]: ln.remove(ch)
+              dm = {"solid": "solid", "dash": "dash", "dashed": "dash", "sysdash": "sysDash", "dot": "sysDot", "dotted": "sysDot"}
+              _ET.SubElement(ln, f"{{{A_NS}}}prstDash", val=dm.get(str(ed["dash"]).strip().lower(), str(ed["dash"]).strip()))
+            for k_arg, tag_n in (("arrow_start", "headEnd"), ("arrow_end", "tailEnd")):
+              if k_arg not in ed: continue
+              val = ed[k_arg]
+              for ch in [c for c in ln if _ln(c.tag) == tag_n]: ln.remove(ch)
+              sv = str(val or "").strip().lower()
+              if sv and sv not in ("none", "headless", "unspecified", "plain"):
+                _ET.SubElement(ln, f"{{{A_NS}}}{tag_n}", type=sv, w="med", len="med")
+            mod_files.add(fn); done = True; break
+          if done: break
+      (app.append({"op": act, "slide": sn, "shape": shp}) if done else skp.append({"i": i, "op": act, "shape": shp}))
+    elif act == "italicize_text":
+      toks = [str(t).strip() for t in (ed.get("tokens") or ([ed["find"]] if ed.get("find") else [])) if str(t).strip()]
+      A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+      shp_f = str(ed.get("shape") or "").strip()
+      hits = 0
+      if toks:
+        pat = re.compile(rf"(?<!\w)({'|'.join(re.escape(t) for t in sorted(set(toks), key=len, reverse=True))})(?!\w)")
+        for fn in _targets(sn, False):
+          rt = _rt(xml_cache[fn]); changed = False
+          for sp_ in (e for e in rt.iter() if _ln(e.tag) in ("sp", "tc")):
+            if shp_f:
+              cnv = next((e for e in sp_.iter() if _ln(e.tag) == "cNvPr"), None)
+              if cnv is None or (cnv.get("name") != shp_f and cnv.get("id") != shp_f): continue
+            for pe in [e for e in sp_.iter() if _ln(e.tag) == "p"]:
+              for r_ in [c for c in list(pe) if _ln(c.tag) == "r"]:
+                te = next((c for c in r_ if _ln(c.tag) == "t"), None)
+                if te is None or not te.text or not pat.search(te.text): continue
+                rpr = next((c for c in r_ if _ln(c.tag) == "rPr"), None)
+                parts, idx = pat.split(te.text), list(pe).index(r_)
+                new_rs = []
+                for pi, seg in enumerate(parts):
+                  if not seg: continue
+                  nr = _ET.Element(f"{{{A_NS}}}r")
+                  nrp = _copy.deepcopy(rpr) if rpr is not None else _ET.Element(f"{{{A_NS}}}rPr", lang="en-US")
+                  if pi % 2 == 1: nrp.set("i", "1"); hits += 1
+                  nr.append(nrp)
+                  nt = _ET.SubElement(nr, f"{{{A_NS}}}t"); nt.text = seg
+                  if seg[0].isspace() or seg[-1].isspace(): nt.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                  new_rs.append(nr)
+                pe.remove(r_)
+                for off, nr in enumerate(new_rs): pe.insert(idx + off, nr)
+                changed = True
+          if changed: mod_files.add(fn)
+      (app.append({"op": act, "slide": sn, "tokens": toks[:8], "hits": hits}) if hits else skp.append({"i": i, "op": act, "tokens": toks[:8]}))
+    else:
+      skp.append({"i": i, "op": act})
+  op.parent.mkdir(parents=True, exist_ok=True)
+  with zipfile.ZipFile(op, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+    for info, raw in items:
+      if info.filename in mod_files:
+        zout.writestr(info, _ser(xml_cache[info.filename], raw))
+      else:
+        zout.writestr(info, raw)
+  data = op.read_bytes()
+  rec = {"mode": "EDIT_EXISTING_PPTX", "source_pptx": str(sp), "edited_pptx": str(op), "sha256_before": _sha(ob), "sha256_after": _sha(data), "modified_parts": sorted(mod_files), "applied_count": len(app), "skipped_count": len(skp), "applied": app, "skipped": skp}
   if record_path is not None: _wj(record_path, rec)
   return rec
