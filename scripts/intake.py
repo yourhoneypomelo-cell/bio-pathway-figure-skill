@@ -833,7 +833,7 @@ def format_stdout(s):
  env=s["environment"];ti=env["tools"]
  ls.append(f"ENV: rend={[k for k,v in env['renderers'].items() if v and k!='system_browser']} lat={len(env['latin_font_files'])} cjk={len(env['cjk_font_files'])} ppm={bool(ti['pdftoppm'])} pf={bool(ti['pdffonts'])} tess={ti['tesseract_default_lang'] or False}")
  if ry:=env.get("resources_yaml"):ls.append(f"ENV_RESOURCES={ry.get('summary','')[:220]}")
- tail,body=f"SUMMARY_JSON={s['summary_path']}","\n".join(ls)
+ tail,body=f"SUMMARY_JSON={Path(s['summary_path']).resolve()}","\n".join(ls)
  if len(body)+len(tail)+1>STDOUT_CAP:body=body[:max(0,STDOUT_CAP-len(tail)-20)]+f"\n...[TRUNC<={STDOUT_CAP}]"
  return f"{body}\n{tail}"
 def main(argv=None):

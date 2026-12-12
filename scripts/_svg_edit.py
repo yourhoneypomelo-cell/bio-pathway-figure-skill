@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Lossless lxml SVG & .drawio surgical editor with diff tracking."""
-import base64 as _b64, hashlib, json, re, sys, urllib.parse as _up, zipfile, zlib
+import base64 as _b64, copy, hashlib, json, re, sys, urllib.parse as _up, zipfile, zlib
 from collections import Counter
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -318,17 +318,31 @@ def edit_pptx(src_path, out_path, edits, record_path=None):
           if _ln(t.tag) == "t" and t.text and old in t.text: t.text = t.text.replace(old, new); hits += 1; chg = True
         if hits: app.append({"op": act, "slide": sn, "old": old[:60], "new": new[:60], "hits": hits})
       elif act == "italicize_genes":
-        gs = [str(g).strip() for g in (ed.get("genes") or ()) if str(g).strip()]
+        gs = [str(g).strip() for g in (ed.get("genes") or ed.get("tokens") or ()) if str(g).strip()]
         if not gs: continue
         pat = re.compile(rf"(?<!\w)({'|'.join(re.escape(g) for g in sorted(set(gs), key=len, reverse=True))})(?!\w)")
         hits = 0
-        for r in list(rt.iter()):
-          if _ln(r.tag) != "r": continue
-          t = next((c for c in r if _ln(c.tag) == "t"), None)
-          if t is None or not t.text or not pat.search(t.text): continue
-          rpr = next((c for c in r if _ln(c.tag) == "rPr"), None)
-          if rpr is None: rpr = _ET.Element(f"{{{A}}}rPr"); r.insert(0, rpr)
-          rpr.set("i", "1"); hits += 1; chg = True
+        for p_el in list(rt.iter()):
+          if _ln(p_el.tag) != "p": continue
+          for r in list(p_el):
+            if _ln(r.tag) != "r": continue
+            t = next((c for c in r if _ln(c.tag) == "t"), None)
+            if t is None or not t.text or not pat.search(t.text): continue
+            parts = pat.split(t.text)
+            if len(parts) <= 1: continue
+            rpr = next((c for c in r if _ln(c.tag) == "rPr"), None)
+            if len(parts) == 3 and not parts[0] and not parts[2]:
+              if rpr is None: rpr = _ET.Element(f"{{{A}}}rPr"); r.insert(0, rpr)
+              rpr.set("i", "1"); hits += 1; chg = True; continue
+            idx = list(p_el).index(r); p_el.remove(r); ins = 0
+            for pi, seg in enumerate(parts):
+              if not seg: continue
+              nr = _ET.Element(r.tag, r.attrib)
+              nrpr = copy.deepcopy(rpr) if rpr is not None else _ET.Element(f"{{{A}}}rPr")
+              if pi % 2 == 1: nrpr.set("i", "1"); hits += 1
+              nr.append(nrpr)
+              nt = _ET.Element(t.tag, t.attrib); nt.text = seg; nr.append(nt)
+              p_el.insert(idx + ins, nr); ins += 1; chg = True
         if hits: app.append({"op": act, "slide": sn, "genes": gs[:12], "hits": hits})
       else: skp.append({"i": i, "op": act, "slide": sn})
     out_items.append((zi, _ser(tree, raw) if chg else raw))

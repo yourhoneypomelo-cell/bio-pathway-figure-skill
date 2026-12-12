@@ -51,7 +51,7 @@ def load_palette():
   if _PAL is None:
     d={}
     try:
-      if PALETTE_PATH.exists():d=json.loads(PALETTE_PATH.read_text(encoding="utf-8"))
+      if PALETTE_PATH.exists():d=json.loads(PALETTE_PATH.read_text("utf-8"))
     except Exception:pass
     for k,v in (("font_stack",{"sans":FONT_STACK}),("compartments",{"generic":_DCP,"t_cell":{**_DCP,"ring":"#DBE7F5"}}),("nodes",{"protein":_DND}),("edges",{"activation":_DED}),("directness",{"direct":{"dasharray":None,"en":"","zh":""},"indirect":{"dasharray":"9,6","en":"indirect","zh":"间接"},"hypothetical":{"dasharray":"2,5.5","en":"hypothetical","zh":"推测"}}),("ptm_badges",{"P":_DPTM}),("na_style",{"bg":"#E2E8F0","stripe":"#64748B","stroke":"#475569","dasharray":"4,2"}),("domain_colors","#93C5FD #6EE7B7 #FCD34D #C4B5FD #FCA5A5 #67E8F9 #FDBA74 #F9A8D4".split())):d.setdefault(k,v)
     _PAL=d
@@ -414,7 +414,6 @@ class Canvas:
     tx0,ty0=(x+(w-tw)/2 if center else max(x+6.0,min(x+w-tw-8.0,x+tx_off))),y-2.0
     self._L["layer-annotations"].append(f'<g class="container-tab">{_rc(tx0,ty0,tw,th,th/2,"#FFFFFF",st,1.3,fo=0.96)}{self._tx(tx0+tw/2,ty0+th/2+f*0.35,_rich(s,f),f,"700",fg,"middle",tid=tid)}</g>')
     self._lboxes.append((tx0,ty0,tw,th));return th
-  # --- Containers ---
   def add_panel(self,pid,title,x,y,w,h,letter=None,fill="#FFFFFF",stroke="#CBD5E1",**_extra):
     pf,lf=round(max(13.0,self._fmin+1.0),1),round(max(12.2,self._fmin),1);sid,hdr=self._uid(pid,"panel"),(round(max(30.0,pf*2.25),1) if title or letter else 0.0)
     if letter and title:title=re.sub(rf"^(?:panel\s+)?{re.escape(str(letter).strip())}\s*[:.\-\u2013\u2014]?\s+","",str(title).strip(),flags=re.I) or title
@@ -625,7 +624,7 @@ class Canvas:
       if isinstance(item,(tuple,list)) and len(item)==2 and isinstance(item[1],dict):ref,sp=item;eid=eids[ref] if isinstance(ref,int) and 0<=ref<len(eids) else str(ref)
       elif isinstance(item,dict) and idx<len(eids):eid,sp=eids[idx],item
       else:continue
-      if eid not in self._edges:raise KeyError(f"Unknown edge id {eid!r}")
+      if eid not in self._edges:raise KeyError(eid)
       ed=self._edges[eid];mx,my=ed["mx"],ed["my"];ox,oy,dist=_nv(mx-rcx,my-rcy)
       if dist<1e-3:ox,oy=-ed["ty"],ed["tx"]
       g=sp.get;off=float(g("offset",offset));nid=str(g("id") or f"enz_{eid}")
@@ -639,7 +638,7 @@ class Canvas:
     if k in self._edges:return None,self._edges[k]["mx"],self._edges[k]["my"]
     for cid,x,y,w,h in [(c[0],c[2],c[3],c[4],c[5]) for c in self._cboxes]+[(q.get("id"),q["x"],q["y"],q["w"],q["h"]) for q in self._pn]:
       if str(cid)==k:cx,cy=x+w/2,y+h/2;return {"id":k,"cx":cx,"cy":cy,"w":w,"h":h,"shape":"rect"},cx,cy
-    raise KeyError(f"Unknown endpoint {r!r}")
+    raise KeyError(r)
   def _auto_curve(self,ns,sx,sy,nd,dx,dy,ps="auto",pd="auto",exc=()):
     p0,p1=(_bpt(ns,dx,dy,ps) if ns else (sx,sy)),(_bpt(nd,sx,sy,pd) if nd else (dx,dy))
     nobs=[(x0,y0,x1,y1) for nid,n in self._nodes.items() if nid not in exc for x0,y0,x1,y1 in ((n["cx"]-n["w"]/2,n["cy"]-n["h"]/2,n["cx"]+n["w"]/2,n["cy"]+n["h"]/2),) if not ((ns is None and x0<=p0[0]<=x1 and y0<=p0[1]<=y1) or (nd is None and x0<=p1[0]<=x1 and y0<=p1[1]<=y1))]
@@ -738,7 +737,8 @@ class Canvas:
     self._edges[edge_id]={"id":edge_id,"svg_id":sid,"src":src if isinstance(src,str) else list(src),"dst":dst if isinstance(dst,str) else list(dst),"polarity":pol,"directness":dk,"label":label,"ptm":ptm,"mx":mx,"my":my,"tx":tx,"ty":ty,"len":elen,"curve":cv,"cat":[],"source_ref":(source_ref if source_ref is not None else self.default_source_ref),**_exm({**_extra,"weight":weight,"confidence":confidence})}
     return edge_id,(mx,my)
   def add_catalysis_to_edge(self,enzyme_id,target_edge_id,label=None,polarity="catalysis",style="curve",curve=0.0,source_ref=None,**_extra):
-    if target_edge_id not in self._edges:raise KeyError(f"Unknown target_edge_id {target_edge_id!r}")
+    if isinstance(target_edge_id,(tuple,list)):target_edge_id=target_edge_id[0]
+    if target_edge_id not in self._edges:raise KeyError(target_edge_id)
     ted,(nz,ex,ey)=self._edges[target_edge_id],self._ep(enzyme_id);mx,my,tx,ty=ted["mx"],ted["my"],ted["tx"],ted["ty"]
     pr=str(polarity or "catalysis").lower();pol=_PALIAS.get(pr,pr);pol=pol if pol in self.palette["edges"] else "catalysis"
     ec=self.palette["edges"][pol];col=_safe_hex(_extra.get("color"),ec["color"]) if _extra.get("color") else ec["color"];me=self._mkc(ec.get("marker_end"),col,ec["color"])
@@ -759,7 +759,8 @@ class Canvas:
     if (pol,"direct") not in self._ue:self._ue.append((pol,"direct"))
     self._edges[eid]={"id":eid,"svg_id":sid,"src":enzyme_id,"dst":target_edge_id,"polarity":pol,"directness":"direct","label":label,"ptm":None,"mx":lx,"my":ly,"tx":u1x,"ty":u1y,"len":elen,"curve":cv,"cat":[],"source_ref":(source_ref if source_ref is not None else self.default_source_ref),**_exm(_extra)};return eid
   def add_cofactor_arc(self,target_edge_id,substrate,product,side="auto",radius=26.0,font_size=None,**_extra):
-    if target_edge_id not in self._edges:raise KeyError(f"Unknown target_edge_id {target_edge_id!r}")
+    if isinstance(target_edge_id,(tuple,list)):target_edge_id=target_edge_id[0]
+    if target_edge_id not in self._edges:raise KeyError(target_edge_id)
     sub_s,prod_s=str(substrate or "").strip(),str(product or "").strip()
     if not sub_s and not prod_s:return
     t=self._edges[target_edge_id];mx,my,tx,ty,sk=t["mx"],t["my"],t["tx"],t["ty"],str(side or "auto").lower();nx0,ny0=-ty,tx
@@ -981,6 +982,6 @@ class Canvas:
     return {"schema_version":"bio-canvas-manifest/v5.0","case_id":self.case_id,"title":self.title,"subtitle":self.subtitle,"lang":self.lang,"canvas":{"width":self.width,"height":self.height,"bg":self.bg},"quant":{"label":self.quant_label,"vlim":self.quant_vlim,"used":self._has_log2fc_context,"na_used":self._has_na},"source_refs":srf,"encoding_flags":ef,"legend_items":lgi,"panels":self._pn,"compartments":self._cp,"organelles":self._og,"membranes":self._mm,"entities":nl,"nodes":nl,"edges":el,"embedded_charts":self._ch,"decisions":list(self.decisions),"counts":cnt}
   def save(self,svg_path,manifest_path=None):
     nw=lambda p:Path(str(p)[5:]) if Path.cwd().name=="work" and str(p).replace("\\","/").startswith("work/") else Path(p)
-    sp=nw(svg_path);sp.parent.mkdir(parents=True,exist_ok=True);sp.write_text(self.to_svg(),encoding="utf-8",newline="\n")
+    sp=nw(svg_path);sp.parent.mkdir(parents=True,exist_ok=True);sp.write_text(self.to_svg(),"utf-8",newline="\n")
     if not manifest_path:return str(sp),None
     mp=nw(manifest_path);mp.parent.mkdir(parents=True,exist_ok=True);mp.write_text(json.dumps(self.to_manifest(),ensure_ascii=False,indent=2)+"\n",encoding="utf-8",newline="\n");return str(sp),str(mp)
