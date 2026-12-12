@@ -9,13 +9,9 @@ for _s in (sys.stdout,sys.stderr):
 def _opt(m):
  try:return importlib.import_module(m)
  except Exception:return None
-openpyxl,_YAML,_LXML,_PIL=map(_opt,("openpyxl","yaml","lxml.etree","PIL.Image"))
-fitz=_opt("pymupdf") or _opt("fitz")
-if fitz and hasattr(fitz,"TOOLS") and hasattr(fitz.TOOLS,"mupdf_display_errors"):
- try:fitz.TOOLS.mupdf_display_errors(False)
- except Exception:pass
+fitz,openpyxl,_YAML,_LXML,_PIL=map(_opt,("fitz","openpyxl","yaml","lxml.etree","PIL.Image"))
 SKILL_DIR=Path(__file__).resolve().parent.parent
-STDOUT_CAP,BUDGET_S,PDF_BUDGET_S,KEY_CAP,PAPER_INDEX_CAP,XLSX_MAX_ROWS,MAX_FONTS=3800,28.0,22.0,30_000,6800,10_000,8
+STDOUT_CAP,BUDGET_S,PDF_BUDGET_S,KEY_CAP,PAPER_INDEX_CAP,XLSX_MAX_ROWS,MAX_FONTS=3200,28.0,22.0,30_000,6800,10_000,8
 SCAFFOLD_FILES=frozenset(("example-input.json","output-contract.md"))
 NA_SET=frozenset(" na n/a nan null none missing - #n/a nd n.d.".split(" "))
 SCI_RE=re.compile(r"\b(protein|gene|pathway|kinase|receptor|membrane|cytosol|nucleus|organelle|enzyme|ligand|substrate|metabolite|transcription|signaling|phospho|expression|regulation|inhibits?|activates?|translocat|promoter|cataly[sz]|cell|tissue|assay|cohort|mechanism|cascade|complex|domain|residue|binding|transport|flux)\b",re.I)
@@ -155,7 +151,6 @@ def _split_hdr(rw,ridxs=None):
  mc,bi=max((len(_vs(r)) for r in rw[:5]),default=0),0
  for i in range(min(4,len(rw)-1)):
   vs,nv=_vs(rw[i]),_vs(rw[i+1]);ts,nt=_ts(vs),_ts(nv)
-  if len(nv)>=2 and len(nt)<max(1,len(nv)//2) and len(vs)>=2 and len(ts)>=max(1,len(vs)//2):break
   grp=2<=len(vs)<len(nv) and len(nv)>len({x.lower() for x in nv}) and len(nt)>=2 and all(len(x)<=48 and not _is_num(x) for x in vs) and (len(vs)<0.5*mc or any(not _st(rw[i][c]) for c in range(min(len(rw[i]),len(rw[i+1])-1))))
   if grp or (len(vs)<=1 and mc>=2) or (len(vs)<0.5*mc and any(len(set(_ts(_vs(r))))>=len(set(ts))+2 for r in rw[i+1:min(len(rw),i+4)])):bi=i+1
   else:break
@@ -233,10 +228,9 @@ def _parse_table(p,wd,rel,force_stdlib=False):
   try:rows=[r for r in csv.reader(io.StringIO(_rtxt(p),newline=""),delimiter="\t" if ext==".tsv" else ",") if any(c.strip() for c in r)]
   except Exception as e:return _ce(rel,e)
   if not rows:return _ce(rel,"Empty table")
-  h,b,hi,ph=_split_hdr(rows)
-  op=_uniq(wd/"intake/tables",f"{p.stem}.json",p)
-  _wj(op,{"file":rel,"source_path":_ab(p),"header_row_idx":hi,**({"pre_header_rows":ph} if ph else {}),"headers":h,"rows":b})
-  return {"file":rel,"corrupt":False,"backend":"stdlib_csv","json_path":str(op),"header_row_idx":hi,**({"pre_header_rows":ph} if ph else {}),**_prof(h,b)}
+  h,b,op=[c.strip() for c in rows[0]],rows[1:],_uniq(wd/"intake/tables",f"{p.stem}.json",p)
+  _wj(op,{"file":rel,"source_path":_ab(p),"headers":h,"rows":b})
+  return {"file":rel,"corrupt":False,"backend":"stdlib_csv","json_path":str(op),**_prof(h,b)}
  data,unc,be,errs={},{},"",[]
  if ext in (".xlsx",".xlsm") and openpyxl and not force_stdlib:
   wb=wbf=None
@@ -528,16 +522,7 @@ def _parse_pptx(p,wd,max_p,t0,bud,rel):
    ns=zf.namelist();se=sorted((int(m[1]),n) for n in ns if (m:=re.match(r"ppt/slides/slide(\d+)\.xml$",n)));scnt=len(se)
    for sn,sname in se:
     ls=_ooxml_lines(ET.fromstring(zf.read(sname)),True)
-    nn=None
-    if (rp:=f"ppt/slides/_rels/slide{sn}.xml.rels") in ns:
-     try:
-      for re_ in ET.fromstring(zf.read(rp)):
-       if _lt(re_.tag)=="Relationship" and "notesslide" in (re_.get("Type") or "").lower() and (tg:=re_.get("Target")):
-        cand=os.path.normpath(f"ppt/slides/{tg}").replace("\\","/")
-        if cand in ns:nn=cand;break
-     except Exception:pass
-    nn=nn or (f"ppt/notesSlides/notesSlide{sn}.xml" if f"ppt/notesSlides/notesSlide{sn}.xml" in ns else None)
-    if nn and (nl:=_ooxml_lines(ET.fromstring(zf.read(nn)),True)):ls.append("[Notes] "+" ".join(nl))
+    if (nn:=f"ppt/notesSlides/notesSlide{sn}.xml") in ns and (nl:=_ooxml_lines(ET.fromstring(zf.read(nn)),True)):ls.append("[Notes] "+" ".join(nl))
     stxt.append(f"=== Slide {sn} ===\n"+("\n".join(ls) or "(no text)"))
    media=[{"name":mn,"ext":Path(mn).suffix.lower(),"bytes":zf.getinfo(mn).file_size} for mn in sorted(ns) if mn.startswith("ppt/media/") and not mn.endswith("/")]
  except Exception as e:return _ce(rel,e,"pptx")
@@ -693,14 +678,9 @@ def _fvals(x,inp=None):
 def _strip_excl(obj):
  if _is(obj,dict):return {k:_strip_excl(v) for k,v in obj.items() if not re.match(r"^(?:exclude|excluded|ignore|ignored|omit|skip)",str(k),re.I)}
  return [_strip_excl(v) for v in obj] if _is(obj,list) else obj
-def _nw(p):
- pp=Path(p)
- if Path.cwd().name.lower()=="work" and not pp.is_absolute() and pp.parts and pp.parts[0].lower()=="work":
-  return Path(*pp.parts[1:]) if len(pp.parts)>1 else Path(".")
- return pp
 def run_intake(input_dir,out_path,render_pages_dir=None,max_pages=10,explicit_ocr=None,time_budget_s=BUDGET_S):
- t0,inp,outp=_now(),Path(input_dir),_nw(out_path)
- wd,rdir=outp.parent,(_nw(render_pages_dir) if render_pages_dir else outp.parent/"pdf_pages")
+ t0,inp,outp=_now(),Path(input_dir),Path(out_path)
+ wd,rdir=outp.parent,(Path(render_pages_dir) if render_pages_dir else outp.parent/"pdf_pages")
  _mk(wd/"intake")
  files,corrupt,case=_walk(inp),[],{}
  cjp=inp/"case.json"
@@ -802,38 +782,27 @@ def format_stdout(s):
   if pi:=p.get("paper_index"):ls.append(f"PAPER_INDEX={pi}")
   if ks:=p.get("key_sections_path"):ls.append(f"KEY_SECTIONS={ks}")
   if rp:=p.get("rendered_png_paths"):ls.append("PDF_PAGES="+",".join(rp[:8]))
- tp,ht=[],(s.get("figure_hints") or {}).get("fig_tokens") or []
+ tp=[]
  for t in s["tables"]:
   if t.get("corrupt"):tp.append(f"{t['file']}:CORRUPT")
   elif "sheets" in t:
-   sit=list(t["sheets"].items())
-   if ht:sit=[x[1] for x in sorted(enumerate(sit),key=lambda x:(0 if _match_fig(x[1][0],ht) else 1,x[0]))]
-   shs=",".join(f"{sn}({sp['row_count']}r:[{'|'.join(str(x)[:16] for x in (sp.get('columns') or [])[:8])}])" for sn,sp in sit[:16])
+   shs=",".join(f"{sn}({sp['row_count']}r:[{'|'.join(str(x)[:16] for x in (sp.get('columns') or [])[:5])}])" for sn,sp in list(t["sheets"].items())[:12])
    uw=f"!uncached={t['uncached_formulas']}" if t.get("uncached_formulas") else ""
    tp.append(f"{t['file']}[{t['backend']}]:{shs}{uw}->{t.get('json_path','')}")
   else:
-   cs="|".join(str(x)[:16] for x in (t.get("columns") or [])[:8])
+   cs="|".join(str(x)[:16] for x in (t.get("columns") or [])[:5])
    tp.append(f"{t['file']}({t['row_count']}r,NA={t['total_na']}:[{cs}])-> {t.get('json_path','')}")
  if tp:ls.append("TABLES="+" ; ".join(tp))
  for x in s["svgs"]:ls.append(f"SVG {x['file']}: vb={x.get('viewBox')} el={x.get('element_count')} broken={len(x.get('broken_url_refs') or [])}")
  for d in s["drawios"]:
   ls.append(f"DRAWIO {d['file']}: n={d.get('nodes_count')} e={d.get('edges_count')} -> {d.get('json_path','')}")
   if cp:=d.get("cells_preview"):ls.append("DRAWIO_CELLS="+", ".join(cp[:14]))
- if s["recommended_mode"] in ("EDIT_EXISTING_SVG","EDIT_EXISTING_DRAWIO"):
-  q=lambda x:f'"{x}"' if " " in str(x) else str(x)
-  sd,idir=str(s.get("skill_dir") or SKILL_DIR).rstrip("/\\"),str(s.get("input_dir") or "/input").rstrip("/\\")
-  src_l=s["drawios"] if s["recommended_mode"]=="EDIT_EXISTING_DRAWIO" else s["svgs"]
-  src_f=next((x["file"] for x in src_l if not x.get("corrupt")),None)
-  od="/app/output" if idir.replace("\\","/").startswith("/input") or (os.name!="nt" and Path("/app/output").parent.is_dir()) else "output"
-  tgt_f="work/edited.drawio" if s["recommended_mode"]=="EDIT_EXISTING_DRAWIO" else "work/edited.svg"
-  if src_f:ls.append(f"NEXT_AUDIT: python -B {q(sd+'/scripts/audit_export.py')} --work work --out {od} --svg {tgt_f} --diff-source {q(idir+'/'+src_f)} --intake {q(s['summary_path'])} --mode checkpoint")
  if s["docs"]:ls.append("DOCS="+",".join(f"{d['file']}({d.get('chars',d.get('bytes',0))})"+(f"->{d['text_path']}" if d.get("text_path") else "") for d in s["docs"][:6]))
- if spngs:=[x for d in s["docs"] if d.get("type")=="pptx" for x in (d.get("slide_pngs") or ())]:ls.append("PPTX_SLIDES="+",".join(spngs[:8]))
  if s["images"]:ls.append("IMAGES="+",".join(f"{i['file']}({i.get('width')}x{i.get('height')})" for i in s["images"][:8]))
  env=s["environment"];ti=env["tools"]
  ls.append(f"ENV: rend={[k for k,v in env['renderers'].items() if v and k!='system_browser']} lat={len(env['latin_font_files'])} cjk={len(env['cjk_font_files'])} ppm={bool(ti['pdftoppm'])} pf={bool(ti['pdffonts'])} tess={ti['tesseract_default_lang'] or False}")
  if ry:=env.get("resources_yaml"):ls.append(f"ENV_RESOURCES={ry.get('summary','')[:220]}")
- tail,body=f"SUMMARY_JSON={Path(s['summary_path']).resolve()}","\n".join(ls)
+ tail,body=f"SUMMARY_JSON={s['summary_path']}","\n".join(ls)
  if len(body)+len(tail)+1>STDOUT_CAP:body=body[:max(0,STDOUT_CAP-len(tail)-20)]+f"\n...[TRUNC<={STDOUT_CAP}]"
  return f"{body}\n{tail}"
 def main(argv=None):

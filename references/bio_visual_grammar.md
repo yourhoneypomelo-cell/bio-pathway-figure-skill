@@ -73,17 +73,3 @@ Preserve exact case across species orthologs. Merge protein synonyms into ONE ca
 
 - **60%** white background & light tinted compartments; **30%** muted structural strokes, membranes & resting nodes; **10%** high-contrast regulatory strokes, T-bars (`#B91C1C`), PTMs & quantitative fills.
 - Plan with `bc.layout_grid(...)`, `bc.distribute_row(...)`, `bc.distribute_col(...)`, `c.place_ring_enzymes(...)`, margins `>= 24 px`, and one bottom `add_auto_legend`. Align paired dual-state rows at matching `y` coordinates; `add_edge` auto-curves around intervening nodes, and `port_src`/`port_dst`, `curve`, or `via` waypoints handle tight custom routes.
-
-## 9. Failure Modes and Recovery Guide
-
-Handle all 7 scientific, structural, and export exceptions cleanly without fabricating biological facts or breaking editable sources:
-
-| Failure / Exception Mode | Detection Signal | Required Recovery Action | Output `status` |
-| :--- | :--- | :--- | :--- |
-| **1. Missing or corrupt primary inputs** | `intake_summary.json` `corrupt_files` / `missing_primary` | Stop immediately via `audit_export.py --mode blocked`; zero fabricated figures. | `blocked` |
-| **2. Missing auxiliary table or supplement** | Workorder references absent `.xlsx`/`.csv` | Draw verified primary mechanism, mark unmeasured nodes `is_na=True`, and record missing file in `exceptions`. | `partial` |
-| **3. Undetermined causal direction** | Source states association/crosstalk without activation/inhibition polarity | Draw `polarity="unspecified"` (headless line) and disclose in `uncertainty` / `exceptions`; never guess an arrow. | `complete` or `partial` |
-| **4. Gene/protein homonym & species ambiguity** | Identical symbols across species or DNA vs. protein | Italicize genes per species table (Sec. 4), keep proteins upright, merge synonyms into one canonical node (`Canonical (Alias)`). | `complete` |
-| **5. Data-vs-diagram or prose conflict** | Primary table sign/value disagrees with draft prose or legacy SVG | Map primary quantitative table values, set `conflict=True`, add `add_conflict_callout(...)`, and log both claims in `exceptions`. | `complete` or `partial` |
-| **6. Overcrowding / unreadability (>25–60 entities)** | Dense review paper with >40 regulators | Perform modular triage: draw the readable core backbone cleanly, group minor parallel branches into concise summary nodes or split into Panel A/B, and disclose deferred branches in `uncertainty`. | `complete` or `partial` |
-| **7. Missing renderer, CJK font, or non-native edit target** | Tier 1–5 rasterizer unavailable or missing CJK glyph | Fall back gracefully across Playwright -> Inkscape -> `rsvg-convert` -> CairoSVG -> honest `partial` with font/renderer diagnostics; never fake PNG/PDF parity. | `partial` |

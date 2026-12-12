@@ -8,10 +8,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 try: from PIL import Image
 except ImportError: Image = None  # type: ignore
-try: import pymupdf as fitz
-except ImportError:
-    try: import fitz
-    except ImportError: fitz = None  # type: ignore
+try: import fitz
+except ImportError: fitz = None  # type: ignore
 
 DEFAULT_TIMEOUT_S, MAX_VP, MAX_PNG, MAX_PX, MAX_FB = 45.0, 8192, 6400, 36_000_000, 4800
 _AL = {"pw": "playwright", "playwright_chromium": "playwright", "browser": "browser_cli", "chrome": "browser_cli", "chromium": "browser_cli", "edge": "browser_cli", "msedge": "browser_cli", "rsvg-convert": "rsvg", "rsvg_convert": "rsvg", "inkscape_cli": "inkscape"}
@@ -37,9 +35,7 @@ s.querySelectorAll('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!vis(sh)|
   shapeBoxes.push({tag:tg,id:sh.id||'',rect:ro(r),fill:fl,stroke:sk});
   if(tg!=='path'&&fld(fl)&&r.width>=12&&r.height>=12&&r.width*r.height/vA<=.18)nodeBoxes.push({id:sh.id||'',tag:tg,x:r.left,y:r.top,w:r.width,h:r.height});});
 s.querySelectorAll('path,line,polyline').forEach(ed=>{if(!vis(ed)||bad(ed))return;
-  if(ed.classList&&ed.classList.contains('edge-halo'))return;
-  const cs=getComputedStyle(ed),sk=(cs.stroke||'').toLowerCase(),me=ed.getAttribute('marker-end')||cs.markerEnd||'',ms=ed.getAttribute('marker-start')||cs.markerStart||'';
-  if(sk==='rgb(255, 255, 255)'||sk==='#ffffff'||sk==='#fff')return;
+  const cs=getComputedStyle(ed),me=ed.getAttribute('marker-end')||cs.markerEnd||'',ms=ed.getAttribute('marker-start')||cs.markerStart||'';
   if(fld((cs.fill||'').toLowerCase())||(ed.tagName.toLowerCase()==='path'&&/[zZ]\s*$/.test((ed.getAttribute('d')||'').trim())))return;
   if(!((me&&me!=='none')||(ms&&ms!=='none')||/edge|arrow|link/i.test(ed.id||'')))return;
   try{const L=ed.getTotalLength(),m=ed.getScreenCTM();if(L<12||!m)return;
@@ -382,7 +378,7 @@ def _dborder(inf, tx, ty, rxy=None):
 def _dmark(defs, kind, col, fl, st):
   k = (kind or "").strip().lower()
   if not k or k == "none": return None
-  nk = "bar" if k in ("dash","bar","erone","ermandone","tee") else ("oval" if k.startswith(("oval","circle","dot")) else next((x for x in ("diamond","block","open") if k.startswith(x)), "classic"))
+  nk = "bar" if k in ("dash","bar","erone","ermandone","tee") else next((x for x in ("diamond","block","open","oval") if k.startswith(x)), "classic")
   mid = f"dm_{nk}_{'s' if st else 'e'}_{'f' if fl else 'h'}_{re.sub(r'[^0-9A-Za-z]+','',col)[:8] or 'c'}"
   if mid not in defs:
     c, f = _dq(col), (_dq(col) if fl else "#fff")
@@ -409,7 +405,7 @@ def _druns(val):
       rs[0], rs[-1] = (rs[0][0].lstrip(), *rs[0][1:]), (rs[-1][0].rstrip(), *rs[-1][1:])
       if rs := [r for r in rs if r[0]]: out.append(rs)
   return out
-def render_drawio_to_svg(drawio_path, out_svg_path, page_index=0, id_prefix=""):
+def render_drawio_to_svg(drawio_path, out_svg_path, page_index=0):
   """Render .drawio (compressed/uncompressed mxGraphModel) to editable SVG."""
   src_p, out_p = Path(drawio_path), Path(out_svg_path)
   if not src_p.is_file(): return None
@@ -422,7 +418,6 @@ def render_drawio_to_svg(drawio_path, out_svg_path, page_index=0, id_prefix=""):
         if _run(([xv,"-a",cli] if xv else [cli])+["-x","-f","svg","-o",str(ts),str(src_p)], 15.0)[0] == 0 and ts.is_file() and ts.stat().st_size > 120:
           st = ts.read_text("utf-8", "replace")
           if "<svg" in st and "<text" in st and not re.search(r"<foreignObject|<filter|paint-order|&#8203;|\u200b", st, re.I):
-            if not re.search(r"<svg[^>]*font-family=", st, re.I): st = re.sub(r"(<svg\b)", lambda m: m.group(1) + f' font-family="{_dq(_DIO_F)}"', st, count=1)
             out_p.write_text(st, encoding="utf-8", newline="\n"); w, h = parse_svg_dimensions(st)
             return {"ok":True,"svg_path":str(out_p),"backend":"drawio_cli","width":w,"height":h}
   try:
@@ -504,7 +499,7 @@ def render_drawio_to_svg(drawio_path, out_svg_path, page_index=0, id_prefix=""):
   vw, vh = max(200.0, math.ceil(max(pw_, (max(xs)-vx+pad) if xs else (pw_ or 960.0)))), max(120.0, math.ceil(max(ph_, (max(ys)-vy+pad) if ys else (ph_ or 640.0))))
   uids, ff, _ew, q = set(), _dq(_DIO_F), (lambda t, fs: sum(fs*(1.0 if ord(ch)>0x2E7F else 0.56) for ch in t)), '"'
   def _sid(cid):
-    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(cid or "cell")); s = (f"{id_prefix}{s}" if id_prefix else s); s = s if s and s[0].isalpha() else "c_"+s; o, n = s, 2
+    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(cid or "cell")); s = s if s and s[0].isalpha() else "c_"+s; o, n = s, 2
     while o in uids: o = f"{s}_{n}"; n += 1
     uids.add(o); return o
   def _dtxt(rl, x, y, w, h, kv, dc="#0F172A", dfs=12.0):
@@ -588,65 +583,6 @@ def render_drawio_to_svg(drawio_path, out_svg_path, page_index=0, id_prefix=""):
       fs = max(8.5,_df(lkv.get("fontSize"),10.5)); lw, lh = max(_ew("".join(z[0] for z in ln),fs) for ln in lr)+10, len(lr)*fs*1.28+4; bx, by = mx-lw/2, my-lh/2
       els += [f'<path d="M{bx:.1f},{by:.1f}H{bx+lw:.1f}V{by+lh:.1f}H{bx:.1f}Z" fill="#fff" stroke="none"/>', *_dtxt(lr,bx,by,lw,lh,lkv,dc=sc,dfs=10.5)]
     ge_.append(f'<g id="{_sid(c["id"])}">{"".join(els)}</g>'); ecnt += 1
-  _px = id_prefix or (f"p{int(page_index)+1}_" if int(page_index) > 0 else "")
-  ps = ['<?xml version="1.0" encoding="UTF-8"?>', f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(round(vw))}" height="{int(round(vh))}" viewBox="{vx:.0f} {vy:.0f} {vw:.0f} {vh:.0f}" font-family="{ff}">', (f'<defs>{"".join(defs.values())}</defs>' if defs else ""), f'<rect id="{_px}drawio-bg" x="{vx:.0f}" y="{vy:.0f}" width="{vw:.0f}" height="{vh:.0f}" fill="#FFFFFF"/>', (f'<g id="{_px}layer-compartments">{"".join(gc)}</g>' if gc else ""), (f'<g id="{_px}layer-nodes">{"".join(gn)}</g>' if gn else ""), (f'<g id="{_px}layer-edges">{"".join(ge_)}</g>' if ge_ else ""), "</svg>"]
+  ps = ['<?xml version="1.0" encoding="UTF-8"?>', f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(round(vw))}" height="{int(round(vh))}" viewBox="{vx:.0f} {vy:.0f} {vw:.0f} {vh:.0f}">', (f'<defs>{"".join(defs.values())}</defs>' if defs else ""), f'<rect id="drawio-bg" x="{vx:.0f}" y="{vy:.0f}" width="{vw:.0f}" height="{vh:.0f}" fill="#FFFFFF"/>', (f'<g id="layer-compartments">{"".join(gc)}</g>' if gc else ""), (f'<g id="layer-nodes">{"".join(gn)}</g>' if gn else ""), (f'<g id="layer-edges">{"".join(ge_)}</g>' if ge_ else ""), "</svg>"]
   out_p.write_text("\n".join(p for p in ps if p)+"\n", encoding="utf-8", newline="\n")
   return {"ok":True,"svg_path":str(out_p),"backend":"stdlib_mxgraph","width":vw,"height":vh,"nodes":len(conts)+len(nodes),"edges":ecnt}
-
-def render_drawio_all_pages(drawio_path, out_dir):
-  """Render every page of a .drawio file to per-page SVGs cleanly."""
-  src_p, od = Path(drawio_path), Path(out_dir); od.mkdir(parents=True, exist_ok=True)
-  if not src_p.is_file(): return []
-  try:
-    rt = ET.fromstring(src_p.read_text("utf-8-sig", "replace").lstrip("\ufeff").encode("utf-8"))
-    n_p = max(1, sum(1 for d in rt.iter() if _dlt(d.tag) == "diagram"))
-  except Exception: n_p = 1
-  return [r for pi in range(n_p) if (r := render_drawio_to_svg(src_p, od / f"{src_p.stem}_p{pi+1}.svg", page_index=pi, id_prefix=f"p{pi+1}_"))]
-
-def render_pptx_previews(pptx_path, out_dir, dpi=150):
-  """Render .pptx slides to PNG previews via soffice + fitz/pdftoppm."""
-  sp, od = Path(pptx_path), Path(out_dir); od.mkdir(parents=True, exist_ok=True)
-  so = shutil.which("soffice") or shutil.which("libreoffice")
-  if not (sp.is_file() and so): return []
-  pngs = []
-  with _tmp("bpptx_") as td:
-    lo_u = (td / "prof").resolve().as_uri()
-    if _run([so, f"-env:UserInstallation={lo_u}", "--headless", "--norestore", "--nolockcheck", "--convert-to", "pdf", "--outdir", str(td), str(sp)], 30.0)[0] != 0: return []
-    pdf = td / f"{sp.stem}.pdf"
-    if not pdf.is_file(): return []
-    if fitz is not None:
-      with fitz.open(str(pdf)) as doc:
-        for i in range(len(doc)):
-          op = od / f"slide_{i+1}.png"; doc[i].get_pixmap(dpi=dpi, alpha=False).save(str(op))
-          if _ok(op, "png"): pngs.append(str(op))
-    elif pm := shutil.which("pdftoppm"):
-      if _run([pm, "-png", "-r", str(dpi), str(pdf), str(od / "slide")], 25.0)[0] == 0:
-        pngs = sorted(str(p) for p in od.glob("slide*.png") if _ok(p, "png"))
-  return pngs
-
-def sanitize_svg_hygiene(svg_path, default_font=_DIO_F):
-  """Ensure root <svg> has font-family and deduplicate 2nd+ duplicate id attributes."""
-  p = Path(svg_path)
-  if not p.is_file(): return False
-  txt = p.read_text("utf-8", "replace")
-  if "<svg" not in txt: return False
-  ids = re.findall(r'\bid="([^"]+)"', txt)
-  has_ff = bool(re.search(r"<svg\b[^>]*\bfont-family=", txt, re.I))
-  if has_ff and len(ids) == len(set(ids)): return False
-  out = txt
-  if not has_ff:
-    out = re.sub(r"(<svg\b)", lambda m: m.group(1) + f' font-family="{_dq(default_font)}"', out, count=1)
-  if len(ids) != len(set(ids)):
-    seen = set()
-    def _dedup(m):
-      val = m.group(1)
-      if val not in seen:
-        seen.add(val); return m.group(0)
-      n = 2
-      while f"{val}_{n}" in seen: n += 1
-      nv = f"{val}_{n}"; seen.add(nv)
-      return f'id="{nv}"'
-    out = re.sub(r'\bid="([^"]+)"', _dedup, out)
-  if out == txt: return False
-  p.write_text(out, encoding="utf-8", newline="\n")
-  return True

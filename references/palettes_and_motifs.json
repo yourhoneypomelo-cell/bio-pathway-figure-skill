@@ -28,7 +28,7 @@
 "tf":{"fill":"#EAE2FA","stroke":"#6D28D9","shape":"rect","en":"TF","zh":"转录因子"},
 "gene":{"fill":"#FEF5D4","stroke":"#B45309","shape":"rect","en":"Gene","zh":"基因"},
 "complex":{"fill":"#D4F1E8","stroke":"#047857","shape":"complex","en":"Complex","zh":"复合物"},
-"family":{"fill":"#E0F2FE","stroke":"#0284C7","shape":"stacked_rect","en":"Family","zh":"蛋白家族"},
+"family":{"fill":"#E0F2FE","stroke":"#0284C7","shape":"rect","en":"Family","zh":"蛋白家族"},
 "metabolite":{"fill":"#FDE8D0","stroke":"#C2410C","shape":"pill","en":"Metabolite","zh":"代谢物"},
 "drug":{"fill":"#FCDADA","stroke":"#B91C1C","shape":"hex","en":"Drug","zh":"药物"},
 "cytokine":{"fill":"#E8F5E9","stroke":"#2E7D32","shape":"pill","en":"Signal","zh":"分泌信号"},
@@ -59,13 +59,5 @@
 "OH":{"fill":"#CCFBF1","stroke":"#0F766E","text":"#134E4A"},
 "Gly":{"fill":"#FFEDD5","stroke":"#C2410C","text":"#7C2D12"}
 },
-"domain_colors":["#93C5FD","#6EE7B7","#FCD34D","#C4B5FD","#FCA5A5","#67E8F9","#FDBA74","#F9A8D4"],
-"nomenclature":{
-"human":{"gene":"ITALIC_UPPER (e.g. TP53, CDKN1A)","protein":"UPRIGHT_UPPER (e.g. TP53, p21)"},
-"mouse":{"gene":"Italic_Title (e.g. Trp53, Cdkn1a)","protein":"UPRIGHT_UPPER (e.g. TRP53, P21)"},
-"yeast":{"gene":"ITALIC_UPPER (e.g. RAD51, TOR1)","protein":"Upright_Title (e.g. Rad51p, Tor1p)"},
-"bacteria":{"gene":"italic_lower (e.g. lacI, tetR, gfp)","protein":"Upright_Title (e.g. LacI, TetR, GFP)"},
-"gene_rule":"Always italicize genes/mRNA/promoters (kind='gene' or add_dna_tss); never mix ortholog species casing.",
-"protein_rule":"Always render proteins, complexes, families, metabolites, drugs, and processes upright."
-}
+"domain_colors":["#93C5FD","#6EE7B7","#FCD34D","#C4B5FD","#FCA5A5","#67E8F9","#FDBA74","#F9A8D4"]
 }
