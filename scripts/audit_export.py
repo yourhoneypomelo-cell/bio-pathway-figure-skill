@@ -22,7 +22,7 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     _pypdf = _imp("pypdf") or _imp("PyPDF2")
 
-VERSION, STDOUT_MAX, DEF_ATT = "v5.4.2", 2180, 3
+VERSION, STDOUT_MAX, DEF_ATT = "v5.4.2", 2180, 4
 CTX_F, SNAP_F = ".audit_context.json", ".last_valid_manifest.json"
 DEF_KEYS = ["case_id", "status", "editable_source", "export_artifact", "content_map", "compliance_checks", "exceptions"]
 DEF_FONT = "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Noto Sans CJK JP', 'Noto Sans SC', 'Droid Sans Fallback', 'Microsoft YaHei', sans-serif"
@@ -978,8 +978,8 @@ def audit_soft_topo(man, txt):
       if (ks in _ENZ and kd_ in (_MET | {"process"})) or (ks in _MET and kd_ in _ENZ): ws.append(_w("ENZYME_CONVERSION_MISUSE", f"{s}->{d}: use add_catalysis_to_edge"))
     blk = any(ed.get(k) for k in ("blocked", "dashed", "dasharray", "stroke_dasharray")) or str(ed.get("style") or "").lower() in ("dashed", "dotted", "blocked")
     if de and pol == "activation" and not blk and (lv := lfc(de)) is not None and lv <= -1.5: qf.append(f"act->{d}({lv:+.2f})")
-  if re.search(r"\b(?:was label(?:l?ed)?|draft error|corrected from|previously label)\b", plain, re.I): ws.append(_w("DRAFT_META_ECHO", "Remove draft-error quote from figure; put in --decision/edit_record"))
-  if (fn_m := re.findall(r"\b[A-Za-z0-9_.-]+\.(?:csv|xlsx|tsv|md|drawio|pptx|json)\b", plain, re.I)): ws.append(_w("META_FILENAME_LEAK", ", ".join(sorted(set(fn_m))[:3])))
+  if re.search(r"\b(?:was label(?:l?ed)?|draft(?:'s|\s+\w+)?\s+(?:error|green|label)|corrected from|previously label)\b", plain, re.I): ws.append(_w("DRAFT_META_ECHO", "Remove draft-error quote from figure; put in --decision/edit_record"))
+  if (fn_m := re.findall(r"\b[A-Za-z0-9_.-]+\.(?:csv|xlsx|tsv|md|drawio|pptx|json|emf)\b", plain, re.I)): ws.append(_w("META_FILENAME_LEAK", ", ".join(sorted(set(fn_m))[:3])))
   _qv = _num((man.get("quant") or {}).get("vlim")) if isinstance(man.get("quant"), dict) else None
   for _ch in (man.get("embedded_charts") or []) if _qv and isinstance(man.get("embedded_charts"), list) else ():
     if isinstance(_ch, dict) and (_al := _num(_ch.get("axis_lim"))) and abs(_al - _qv) > 0.5: ws.append(_w("QUANT_AXIS_LEGEND_MISMATCH", f"vlim={_qv:g} vs bar={_al:g}"))

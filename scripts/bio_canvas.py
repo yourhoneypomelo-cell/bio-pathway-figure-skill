@@ -4,23 +4,16 @@ from __future__ import annotations
 import io,json,math,os,re,sys,tempfile
 from pathlib import Path
 from xml.sax.saxutils import escape as _xesc
-
 os.environ.setdefault("MPLBACKEND","Agg")
 sys.dont_write_bytecode=True
 _HERE=Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:sys.path.insert(0,str(_HERE))
-def _ensure_mpl_dir():
-  try:_hm=os.environ.get("HOME") or str(Path.home())
-  except Exception:_hm=""
-  if not (_hm and os.path.isdir(_hm) and os.access(_hm,os.W_OK)):
-    os.environ.setdefault("MPLCONFIGDIR",str(Path(tempfile.gettempdir())/"mplconfig"))
-_ensure_mpl_dir()
+try:_hm=os.environ.get("HOME") or str(Path.home())
+except Exception:_hm=""
+if not (_hm and os.path.isdir(_hm) and os.access(_hm,os.W_OK)):os.environ.setdefault("MPLCONFIGDIR",str(Path(tempfile.gettempdir())/"mplconfig"))
 try:
-  from _svg_edit import (  # noqa: F401
-    add_element,add_ptm_badge,compute_svg_diff,edit_drawio,edit_pptx,ensure_marker,find_by_id,
-    find_text,load_svg,remove_by_id,save_svg_and_diff,set_attr,set_edge_marker,set_style_prop,set_text)
+  from _svg_edit import (add_element,add_ptm_badge,compute_svg_diff,edit_drawio,edit_pptx,ensure_marker,find_by_id,find_text,load_svg,remove_by_id,save_svg_and_diff,set_attr,set_edge_marker,set_style_prop,set_text)
 except ImportError:pass
-
 SVG_NS,XLINK_NS="http://www.w3.org/2000/svg","http://www.w3.org/1999/xlink"
 PALETTE_PATH=_HERE.parent/"references"/"palettes_and_motifs.json"
 FONT_STACK="Arial,Helvetica,'Liberation Sans','DejaVu Sans','Noto Sans CJK SC','Source Han Sans SC','WenQuanYi Micro Hei','WenQuanYi Zen Hei','Noto Sans CJK JP','Noto Sans SC','Droid Sans Fallback','Microsoft YaHei',sans-serif"
@@ -31,7 +24,7 @@ _PALIAS={"tbar":"inhibition","blunt":"inhibition","repress":"inhibition","repres
 _MARKER_PULLBACK={"mk-activation":5.5,"mk-inhibition":4.8,"mk-catalysis":8.8,"mk-conversion":6.5,"mk-rev-end":5.5,"mk-rev-start":5.5,"mk-binding":8.0,"mk-recruitment":6.5,"mk-translocation":5.5,"mk-cleavage":9.5}
 _NA_T=frozenset(" na n/a nan nd n.d. null none missing - — \u2212 缺失".split(" "))
 _HEX_R=re.compile(r"^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$");_PAL=None
-_DND, _DED, _DCP, _DPTM = {"fill":"#DCEBFA","stroke":"#1D4ED8","shape":"rect","en":"Protein","zh":"蛋白"}, {"color":"#1E293B","marker_end":"mk-activation","pullback":5.5,"en":"Activation","zh":"激活"}, {"fill":"#F8FAFC","stroke":"#CBD5E1","title":"#334155"}, {"fill":"#FEF3C7","stroke":"#D97706","text":"#92400E"}
+_DND,_DED,_DCP,_DPTM={"fill":"#DCEBFA","stroke":"#1D4ED8","shape":"rect","en":"Protein","zh":"蛋白"},{"color":"#1E293B","marker_end":"mk-activation","pullback":5.5,"en":"Activation","zh":"激活"},{"fill":"#F8FAFC","stroke":"#CBD5E1","title":"#334155"},{"fill":"#FEF3C7","stroke":"#D97706","text":"#92400E"}
 _AMAP={"cls":"class","sw":"stroke-width","sd":"stroke-dasharray","fo":"fill-opacity","so":"stroke-opacity","slc":"stroke-linecap","slj":"stroke-linejoin","ms":"marker-start","me":"marker-end","ls":"letter-spacing"}
 _META_K=tuple("entity_id aliases pval confidence evidence weight significance size_scale".split());_hp=math.hypot
 _CALIAS={"tumor":"tumor_cell","cancer":"tumor_cell","treg":"treg_cell","stromal":"stromal_cell","caf":"stromal_cell","epithelial":"epithelial_cell","mac":"macrophage","myeloid":"macrophage"}
@@ -501,13 +494,12 @@ class Canvas:
     elif v is not None and not _NUM_R.search(cb):o.append(f"{self.quant_label} {_sgn(v,2)}")
     return o
   def add_node(self,nid,label,cx,cy=None,w=136,h=48,kind="protein",shape=None,sublabel=None,log2fc=None,is_na=False,
-               lof=False,ptm=None,ptm_pos="ne",conflict=False,italic=None,auto_size=True,compartment=None,
-               species="human",source_ref=None,fill=None,stroke=None,significance=None,size_scale=None,**_extra):
+    lof=False,ptm=None,ptm_pos="ne",conflict=False,italic=None,auto_size=True,compartment=None,species="human",source_ref=None,fill=None,stroke=None,significance=None,size_scale=None,**_extra):
     cx,cy=_xy(cx,cy)
     if size_scale is None and _extra.get("weight") is not None:size_scale=_extra.get("weight")
     comp,k=_cm(_extra,compartment),str(kind or "protein").lower()
     sh=str(shape or self.palette["nodes"].get(k,_DND).get("shape","rect")).lower()
-    sh=sh if sh in ("rect","pill","ellipse","diamond","hex","complex","stacked_rect") else "rect"
+    sh=sh if sh in "rect pill ellipse diamond hex complex stacked_rect".split() else "rect"
     if k not in self._uk:self._uk.append(k)
     v,na,fl,st,tc,sd=self._es(k,log2fc,is_na,fill,stroke)
     if lof and not na:sd="5,3"
@@ -517,10 +509,11 @@ class Canvas:
     ml,sl=_wrap(lbl,max(36,bw-2*px),fm,1),[l for s in subs for l in _wrap(s,max(36,bw-2*px),fs)]
     if auto_size:
       if (rw:=max([_mpx(l,fm,1) for l in ml]+[_mpx(l,fs) for l in sl]+[0])+2*px)>bw:
-        bw=min(math.ceil(rw),360.0);ml,sl=_wrap(lbl,max(36,bw-2*px),fm,1),[l for s in subs for l in _wrap(s,max(36,bw-2*px),fs)]
+        bw=min(int(1+rw),360.0);ml,sl=_wrap(lbl,max(36,bw-2*px),fm,1),[l for s in subs for l in _wrap(s,max(36,bw-2*px),fs)]
       am=[(l,fm) for l in ml]+[(l,fs) for l in sl]
-      bh=max(bh,math.ceil(sum(f*1.18+(round(max(2.6,f*0.24),1) if _hsup(t) else 0) for t,f in am)+max(0,len(am)-1)*2.2+2*(18 if sh=="diamond" else 12 if sh in ("ellipse","complex") else 9.5)))
+      bh=max(bh,int(1+sum(f*1.22+(round(max(2.6,f*0.24),1) if _hsup(t) else 0) for t,f in am)+max(0,len(am)-1)*2.4+2*(18 if sh=="diamond" else 12 if sh in ("ellipse","complex","pill") else 9.5)))
       if sh=="diamond":bw=max(bw,bh*1.45)
+    if not auto_size and len(ml+sl)>1:bh=max(bh,int((len(ml)*fm+len(sl)*fs)*1.25+21))
     if ss>1.0:bw,bh=round(bw*ss,1),round(bh*ss,1)
     sid,x0,y0=self._uid(nid,"node"),cx-bw/2,cy-bh/2;da=f' stroke-dasharray="{sd}"' if sd else ""
     rx_r=bh/2 if sh=="pill" else 8 if sh=="complex" else min(12.0,bh*0.34) if k=="tf" and sh=="rect" else 6
@@ -534,7 +527,7 @@ class Canvas:
     self._L["layer-nodes"].append(f'<g id="{sid}" data-entity-id="{_esc(nid)}" data-kind="{_esc(k)}"{sra}>{shd}{bd}{self._ml([(l,fm,"700",it) for l in ml]+[(l,fs,"500",0) for l in sl],cx,cy,tc,bw*bh if na else None,f"{sid}-label")}</g>')
     self._badges(nid,cx,cy,bw,bh,ptm,ptm_pos,lof,conflict,significance);self._reg(nid,sid,lbl,sublabel,k,sh,cx,cy,bw,bh,comp,species,v,na,lof,ptm,conflict,source_ref,**_exm({**_extra,"significance":significance,"size_scale":size_scale}));self._tr(cy+bh/2+8);return nid
   def add_receptor(self,rid,label,cx,cy=None,w=130,h=46,orientation="h",archetype="dimer",kind="receptor",sublabel=None,
-                   log2fc=None,is_na=False,lof=False,ptm=None,compartment=None,species="human",source_ref=None,**_extra):
+    log2fc=None,is_na=False,lof=False,ptm=None,compartment=None,species="human",source_ref=None,**_extra):
     cx,cy=_xy(cx,cy)
     comp,k,ar,ori=_cm(_extra,compartment,"membrane"),str(kind or "receptor").lower(),str(archetype or "dimer").lower(),("v" if str(orientation or "h").lower().startswith("v") else "h")
     if k not in self._uk:self._uk.append(k)
@@ -838,7 +831,9 @@ class Canvas:
         fb=max(10.8,cf);blh,bls,bu,bb_full,top_h,ax_h,rmin,req=_lay(fb,use_bal)
         if eh>=req:break
       if eh<req and use_bal and eh>=(t_:=_lay(fb,False))[7]:use_bal=False;blh,bls,bu,bb_full,top_h,ax_h,rmin,req=t_
-      if eh<req:eh=math.ceil(req+4.0)
+      if eh<req:
+        if nested:rmin=max(10.5,(eh-ch_h-top_h-ax_h-bb_full-bu)/max(1,nr))
+        else:eh=int(req+5)
     bsid=self._uid(pid,"bar");tx,p=self._tx,[f'<g id="{bsid}-chart">']
     if nested:
       pf=round(max(12.2,fb+0.4),1);hdr=round(max(22.0,pf*1.75),1) if title else 0.0
@@ -875,7 +870,7 @@ class Canvas:
       ya+=2.5
     self._L["layer-matplotlib"].append("".join(p)+"</g>");self._ch.append({"id":pid,"type":"diverging_bar","title":title,"n_items":len(ps),"axis_lim":al});self._tr(max(y+eh,ya+8));return (x,y,w,eh)
   def add_matplotlib_panel(self,fig,x,y,w,h,panel_id="mpl",letter=None,title=None,pad=8.0,**_extra):
-    _ensure_mpl_dir();import matplotlib as mpl;sp=self._uid(panel_id,"mpl")
+    import matplotlib as mpl;sp=self._uid(panel_id,"mpl")
     if title or letter:ix,iy,iw,ih=self.add_panel(sp,title or "",x,y,w,h,letter=letter);ex,ey,ew,eh=ix+pad/2,iy+pad/2,max(10,iw-pad),max(10,ih-pad)
     else:self._L["layer-panels"].append(_rc(x+1.5,y+1.5,w,h,6,"#0F172A",fo=.06)+_rc(x,y,w,h,6,"#FFFFFF","#CBD5E1",1.1,id=f"{sp}-frame"));ex,ey,ew,eh=x+pad,y+pad,max(10,w-2*pad),max(10,h-2*pad)
     ex,ey=max(4.,min(ex,self.width-14.)),max(4.,ey);ew=max(10.,min(ew,self.width-ex-4.))
@@ -923,7 +918,7 @@ class Canvas:
     if self._has_conflict:cl="数据冲突 / 注释" if zh else "Data conflict / note";cr=round(max(6.8,fs*0.65),1);tk.append((cr*2+22+_mpx(cl,fs),lambda o,c,_l=cl,_r=cr:_ci(o+_r,c,_r,"#FEF3C7","#D97706",1.2)+tx(o+_r,c+fs*0.34,"\u2020",fs,"700","#92400E","middle")+lt(o+_r*2+6,c,_l)))
     for ex in (extra_items or ()):
       el,ef,es=(str(ex.get("label","")),_safe_hex(ex.get("fill"),"#E2E8F0"),_safe_hex(ex.get("stroke"),"#475569")) if isinstance(ex,dict) else (str(ex[0]),_safe_hex(ex[1],"#E2E8F0"),"#475569") if isinstance(ex,(tuple,list)) and len(ex)>=2 else (str(ex),"#E2E8F0","#475569")
-      if el:tk.append((36+_mpx(el,fs),lambda o,c,_f=ef,_s=es,_l=el:_rc(o,c-5.5,14,11,2.5,_f,_s,1.1)+tx(o+19,c+fs*0.35,_rich(_l,fs),fs,fill="#1E293B")))
+      if el:tk.append((38+_mpx(el,fs),lambda o,c,_f=ef,_s=es,_l=el:(_ln(o,c,o+16,c,_s,1.8,sd="5,3") if "dash" in _l.lower() else _rc(o,c-5.5,14,11,2.5,_f,_s,1.1))+tx(o+20,c+fs*0.35,_rich(_l,fs),fs,fill="#1E293B")))
     rows,cur,cw=[],[],0.0
     for wi,fn in tk:
       if cur and cw+wi>lw-28:rows.append(cur);cur,cw=[(wi,fn)],wi
@@ -943,8 +938,8 @@ class Canvas:
     na,em=self.palette["na_style"],self.palette["edges"];st="".join(f'<stop offset="{(p+1)*50:g}%" stop-color="{c}"/>' for p,c in _RDBU)
     df=[f'<linearGradient id="grad-rdbu-r" x1="0%" y1="0%" x2="100%" y2="0%">{st}</linearGradient>',
         f'<pattern id="pat-na-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="{na["bg"]}"/><line x1="0" y1="0" x2="0" y2="8" stroke="{na["stripe"]}" stroke-width="2.1" stroke-opacity="0.72"/></pattern>',
-        *(_mk_xml(f"mk-{k}",f"mk-{k}",em.get(k,_DED)["color"]) for k in ("activation","inhibition","catalysis","conversion","binding","recruitment","translocation","cleavage")),
-        *(_mk_xml(m,m,em.get("reversible",_DED)["color"]) for m in ("mk-rev-start","mk-rev-end")),_mk_xml("mk-cofactor","mk-cofactor","#475569"),*self._cmk.values(),*self._bp.values(),*self._ed]
+        *(_mk_xml(f"mk-{k}",f"mk-{k}",em.get(k,_DED)["color"]) for k in "activation inhibition catalysis conversion binding recruitment translocation cleavage".split()),
+        *(_mk_xml(m,m,em.get("reversible",_DED)["color"]) for m in "mk-rev-start mk-rev-end".split()),_mk_xml("mk-cofactor","mk-cofactor","#475569"),*self._cmk.values(),*self._bp.values(),*self._ed]
     ws,hs=f"{self.width:g}",f"{self.height:g}";bg=f'<rect id="canvas-bg" x="0" y="0" width="{ws}" height="{hs}" fill="{self.bg}"/>';el,cr,er=list(self._L["layer-edges"]),set(),list(self._erecs)
     if self._ew_rng and self._ew_rng[1]>1.0:
       wm=self._ew_rng[1]
@@ -970,18 +965,18 @@ class Canvas:
     el=[{**{k:e[k] for k in "id src dst polarity directness label ptm".split()},"midpoint":[round(e["mx"],1),round(e["my"],1)],"source_ref":(e["source_ref"] if e["source_ref"] is not None else dr),**_exm(e)} for e in self._edges.values()]
     lg,ep,dp="zh" if str(self.lang).lower().startswith("zh") else "en",self.palette["edges"],self.palette["directness"]
     lgi=([{"group":"edge","polarity":p,"directness":d,"label":ep[p][lg]+(f" ({dp[d][lg]})" if dp[d][lg] else "")} for p,d in self._ue]
-         +[{"group":"node","kind":k,"label":self.palette["nodes"].get(k,_DND)[lg]} for k in self._uk]
-         +([{"group":"quant","label":f"{self.quant_label} [-{self.quant_vlim:g}, +{self.quant_vlim:g}]"}] if self._has_log2fc_context else [])
-         +([{"group":"na","label":"Not measured (NA)"}] if self._has_na else [])+([{"group":"lof","label":"Loss-of-function (LOF)"}] if self._has_lof else [])
-         +[{"group":"ptm","label":f"PTM: {cd}"} for cd in self._up]
-         +([{"group":"edge_weight","label":f"Width: {self._ew_rng[0]:g}-{self._ew_rng[1]:g}"}] if self._ew_used else [])
-         +([{"group":"conflict","label":"Data conflict / note"}] if self._has_conflict else []))
++[{"group":"node","kind":k,"label":self.palette["nodes"].get(k,_DND)[lg]} for k in self._uk]
++([{"group":"quant","label":f"{self.quant_label} [-{self.quant_vlim:g}, +{self.quant_vlim:g}]"}] if self._has_log2fc_context else [])
++([{"group":"na","label":"Not measured (NA)"}] if self._has_na else [])+([{"group":"lof","label":"Loss-of-function (LOF)"}] if self._has_lof else [])
++[{"group":"ptm","label":f"PTM: {cd}"} for cd in self._up]
++([{"group":"edge_weight","label":f"Width: {self._ew_rng[0]:g}-{self._ew_rng[1]:g}"}] if self._ew_used else [])
++([{"group":"conflict","label":"Data conflict / note"}] if self._has_conflict else []))
     srf=[];[srf.append(s) for s in [*(str(x.get("source_ref") or "").strip() for x in nl+el)] if s and s not in srf]
     ef={"three_axis":True,"quant_rdbu_r":self._has_log2fc_context,"na_hatch":self._has_na,"lof_cross":self._has_lof,"conflict_disclosed":self._has_conflict,"edge_weight":self._ew_used,"significance":self._has_sig,"italic_gene_rule":True}
-    cnt={"nodes":len(nl),"entities":len(nl),"edges":len(el),"panels":len(self._pn),"compartments":len(self._cp),"organelles":len(self._og),**{f"{k}_nodes":sum(bool(n["is_na" if k=="na" else k]) if k!="quant" else n["log2fc"] is not None for n in nl) for k in ("quant","na","lof","conflict")}}
+    cnt={"nodes":len(nl),"entities":len(nl),"edges":len(el),"panels":len(self._pn),"compartments":len(self._cp),"organelles":len(self._og),**{f"{k}_nodes":sum(bool(n["is_na" if k=="na" else k]) if k!="quant" else n["log2fc"] is not None for n in nl) for k in "quant na lof conflict".split()}}
     return {"schema_version":"bio-canvas-manifest/v5.0","case_id":self.case_id,"title":self.title,"subtitle":self.subtitle,"lang":self.lang,"canvas":{"width":self.width,"height":self.height,"bg":self.bg},"quant":{"label":self.quant_label,"vlim":self.quant_vlim,"used":self._has_log2fc_context,"na_used":self._has_na},"source_refs":srf,"encoding_flags":ef,"legend_items":lgi,"panels":self._pn,"compartments":self._cp,"organelles":self._og,"membranes":self._mm,"entities":nl,"nodes":nl,"edges":el,"embedded_charts":self._ch,"decisions":list(self.decisions),"counts":cnt}
   def save(self,svg_path,manifest_path=None):
-    nw=lambda p:Path(str(p)[5:]) if Path.cwd().name=="work" and str(p).replace("\\","/").startswith("work/") else Path(p)
-    sp=nw(svg_path);sp.parent.mkdir(parents=True,exist_ok=True);sp.write_text(self.to_svg(),"utf-8",newline="\n")
-    if not manifest_path:return str(sp),None
-    mp=nw(manifest_path);mp.parent.mkdir(parents=True,exist_ok=True);mp.write_text(json.dumps(self.to_manifest(),ensure_ascii=False,indent=2)+"\n",encoding="utf-8",newline="\n");return str(sp),str(mp)
+    w=lambda p:Path(str(p)[5:]) if Path.cwd().name=="work" and str(p).replace("\\","/").startswith("work/") else Path(p)
+    s=w(svg_path);s.parent.mkdir(parents=True,exist_ok=True);s.write_text(self.to_svg(),"utf-8",newline="\n")
+    if not manifest_path:return str(s),None
+    m=w(manifest_path);m.parent.mkdir(parents=True,exist_ok=True);m.write_text(json.dumps(self.to_manifest(),ensure_ascii=False,indent=2)+"\n","utf-8",newline="\n");return str(s),str(m)
