@@ -15,13 +15,14 @@ def _imp(n):
     try: return importlib.import_module(n)
     except Exception: return None
 
-_rb, _se, Image, np, fitz = map(_imp, ("_render_backends", "_svg_edit", "PIL.Image", "numpy", "fitz"))
+_rb, _se, Image, np = map(_imp, ("_render_backends", "_svg_edit", "PIL.Image", "numpy"))
+fitz = _imp("pymupdf") or _imp("fitz")
 import warnings
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
     _pypdf = _imp("pypdf") or _imp("PyPDF2")
 
-VERSION, STDOUT_MAX, DEF_ATT = "v5.4.2", 2180, 3
+VERSION, STDOUT_MAX, DEF_ATT = "v5.4.2", 2180, 5
 CTX_F, SNAP_F = ".audit_context.json", ".last_valid_manifest.json"
 DEF_KEYS = ["case_id", "status", "editable_source", "export_artifact", "content_map", "compliance_checks", "exceptions"]
 DEF_FONT = "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei', 'Noto Sans CJK JP', 'Noto Sans SC', 'Droid Sans Fallback', 'Microsoft YaHei', sans-serif"
@@ -192,6 +193,7 @@ def _resolve_man(exp, svg, txt, sha, work, out, ctx, diff):
 def _load_x(raw):
     s = (str(raw) if raw else "").strip()
     if not s: return {}, None
+    if s.startswith("@") and Path(s[1:]).is_file(): s = s[1:]
     try:
         o = json.loads(_rtxt(Path(s))) if not s.startswith("{") and Path(s).is_file() else json.loads(s)
         return (o, None) if isinstance(o, dict) else ({}, "--extra-json must be object")
@@ -203,13 +205,19 @@ def _dio_cells(txt):
         if mc is None: return ()
         g = next((c for c in mc if _ln(c.tag) == "mxGeometry"), None)
         return tuple(g.get(k) or "" for k in ("x", "y", "width", "height")) if g is not None else ()
-    try: rts = [_xml(txt)]
+    try: rt0 = _xml(txt)
     except Exception: return out
-    for d in rts[0].iter():
-        if _ln(d.tag) == "diagram" and (d.text or "").strip() and not list(d):
-            try: rts.append(_xml(urllib.parse.unquote(zlib.decompress(base64.b64decode(d.text.strip()), -15).decode("utf-8", "replace"))))
-            except Exception: pass
-    for r in rts:
+    diags = [d for d in rt0.iter() if _ln(d.tag) == "diagram"]
+    pg_rts = []
+    if diags:
+        for pi, d in enumerate(diags):
+            if list(d): pg_rts.append((pi, d))
+            elif (d.text or "").strip():
+                try: pg_rts.append((pi, _xml(urllib.parse.unquote(zlib.decompress(base64.b64decode(d.text.strip()), -15).decode("utf-8", "replace")))))
+                except Exception: pass
+    if not pg_rts: pg_rts = [(0, rt0)]
+    multi = len(pg_rts) > 1
+    for pi, r in pg_rts:
         wmc = set()
         for e in r.iter():
             tg = _ln(e.tag)
@@ -218,10 +226,10 @@ def _dio_cells(txt):
                 if cid := (e.get("id") or a.get("id") or "").strip():
                     if mc is not None: wmc.add(mc)
                     is_e = a.get("edge") == "1" or bool(a.get("source") or a.get("target"))
-                    out[cid] = (cln(e.get("label") if e.get("label") is not None else a.get("value")), a.get("style") or "", a.get("source") or "", a.get("target") or "", _geo(mc), is_e)
+                    out[f"p{pi + 1}:{cid}" if multi else cid] = (cln(e.get("label") if e.get("label") is not None else a.get("value")), a.get("style") or "", a.get("source") or "", a.get("target") or "", _geo(mc), is_e)
             elif tg == "mxCell" and e not in wmc and (cid := (e.get("id") or "").strip()):
                 is_e = e.get("edge") == "1" or bool(e.get("source") or e.get("target"))
-                out[cid] = (cln(e.get("value")), e.get("style") or "", e.get("source") or "", e.get("target") or "", _geo(e), is_e)
+                out[f"p{pi + 1}:{cid}" if multi else cid] = (cln(e.get("value")), e.get("style") or "", e.get("source") or "", e.get("target") or "", _geo(e), is_e)
     return out
 
 def _ents(txt, dio):
@@ -736,7 +744,7 @@ def eval_probe(op, pp, o_r, p_r, meta):
     try:
         sz, hit, ins, rat = _px_diff(op, pp, (o_r.get("dom"), p_r.get("dom")), (meta["probe_id"],))
         hf = (not sz) and rat > 0.08
-        return {"checked": True, "passed": not hf, "hard_fail": hf, "warn": not hf and (sz or rat > (0.005 if hit else 0.015) or (hit and ins == 0)), "inside_changed_pixels": ins, "outside_ratio": rat, "size_normalized": sz, "error": ""}
+        return {"checked": True, "passed": not hf, "hard_fail": hf, "warn": not hf and (sz or rat > (0.005 if hit else 0.015) or (hit and ins == 0)), "mutated_id": meta.get("probe_id"), "reexport_verified": bool(not hf and pp.is_file() and pp.stat().st_size > 0), "inside_changed_pixels": ins, "outside_ratio": rat, "size_normalized": sz, "error": ""}
     except Exception as e: return {"checked": False, "passed": True, "hard_fail": False, "warn": True, "outside_ratio": 0.0, "error": str(e)[:90]}
 
 def _find_edited_drawio(diff_p, ep, out, work, stem, explicit=None):
@@ -759,14 +767,30 @@ def _find_edited_drawio(diff_p, ep, out, work, stem, explicit=None):
         if hit := _pick(wc): return hit
     return None
 
-def _edit_diff(op, ep, opng, epng, o_r, e_r, ed_dio=None):
+def _edit_diff(op, ep, opng, epng, o_r, e_r, ed_dio=None, ed_pptx=None):
+    if ".pptx" in (op.suffix.lower(), ep.suffix.lower()) or (ed_pptx and ed_pptx.is_file()):
+        tgt = ed_pptx if (ed_pptx and ed_pptx.is_file()) else ep
+        def _ptx_slides(p):
+            if not (p and p.is_file() and p.suffix.lower() == ".pptx"): return {}
+            try:
+                import zipfile
+                with zipfile.ZipFile(p, "r") as zf:
+                    return {n: hashlib.sha256(zf.read(n)).hexdigest() for n in sorted(zf.namelist()) if n.startswith("ppt/slides/slide") and n.endswith(".xml")}
+            except Exception: return {}
+        os_, es_ = _ptx_slides(op), _ptx_slides(tgt)
+        sh = set(os_) & set(es_); md = sorted(k for k in sh if os_[k] != es_[k])
+        cons = len(sh) - len(md)
+        pr = round(cons / len(os_), 4) if os_ else 1.0
+        res = {"passed": True, "format": "pptx", "orig_slide_count": len(os_), "edited_slide_count": len(es_), "conserved_elements": cons, "preservation_ratio": pr, "added": sorted(set(es_) - set(os_))[:20], "removed": sorted(set(os_) - set(es_))[:20], "modified": md[:20], "outside_changed_pixel_ratio": None, "sha256_before": _sha(op), "sha256_after": _sha(tgt), "non_empty_diff": bool(md or (set(es_) ^ set(os_)) or _sha(op) != _sha(tgt))}
+        if ed_pptx and ed_pptx.is_file(): res["edited_pptx"] = ed_pptx.name
+        return res
     if ".drawio" in (op.suffix.lower(), ep.suffix.lower()):
         tgt = ed_dio if (op.suffix.lower() == ".drawio" and ep.suffix.lower() != ".drawio" and ed_dio and ed_dio.is_file()) else ep
         oc, ec = (_dio_cells(_rtxt(p)) if p.suffix.lower() == ".drawio" else {} for p in (op, tgt))
         sh = set(oc) & set(ec); md = sorted(k for k in sh if oc[k] != ec[k])
         cons = len(sh) - len(md)
         pr = round(cons / len(oc), 4) if oc else 1.0
-        res = {"passed": True, "format": "drawio", "orig_cell_count": len(oc), "edited_cell_count": len(ec), "conserved_elements": cons, "preservation_ratio": pr, "added": sorted(set(ec) - set(oc))[:20], "removed": sorted(set(oc) - set(ec))[:20], "modified": md[:20], "outside_changed_pixel_ratio": None}
+        res = {"passed": True, "format": "drawio", "orig_cell_count": len(oc), "edited_cell_count": len(ec), "conserved_elements": cons, "preservation_ratio": pr, "added": sorted(set(ec) - set(oc))[:20], "removed": sorted(set(oc) - set(ec))[:20], "modified": md[:20], "outside_changed_pixel_ratio": None, "sha256_before": _sha(op), "sha256_after": _sha(tgt), "non_empty_diff": bool(md or (set(ec) ^ set(oc)))}
         if tgt is ed_dio and ed_dio is not None: res["edited_drawio"] = ed_dio.name
         return res
     pf = {}
@@ -787,6 +811,8 @@ def _edit_diff(op, ep, opng, epng, o_r, e_r, ed_dio=None):
             pf["outside_changed_pixel_ratio"] = rat
             if sz: pf["size_normalized"] = True
         except Exception: pass
+    pf.setdefault("sha256_before", _sha(op)); pf.setdefault("sha256_after", _sha(ep))
+    pf.setdefault("non_empty_diff", bool(pf.get("modified") or pf.get("added") or pf.get("removed")))
     pf.setdefault("passed", True); return pf
 
 def _ent_lfc(d):
@@ -857,12 +883,13 @@ def audit_table_fidelity(man, work, intake=None):
                 elif is_na:
                     any_na = True
                     if ci in lci: lfc_na = True
+        cmp_nums = lfc_nums if lfc_nums else (all_nums if (any(v < 0 for v in all_nums) and max(abs(v) for v in all_nums) <= 15.0) else [])
         if abs(lv) < 1e-9 and ((lfc_na and not lfc_nums) or (not lfc_nums and any_na and not any(abs(v) <= 0.05 for v in all_nums))):
             ws.append(_w("TABLE_VALUE_MISMATCH", f"{enm} manifest log2fc=0.0 but table '{tf0}' shows NA"))
-        elif all_nums:
-            if min(abs(lv - v) for v in all_nums) > 0.05:
-                ws.append(_w("TABLE_VALUE_MISMATCH", f"{enm} log2fc={lv:+.2f} disagrees >0.05 with '{tf0}' ({','.join(f'{v:g}' for v in all_nums[:4])})"))
-        elif any_na:
+        elif cmp_nums:
+            if min(abs(lv - v) for v in cmp_nums) > 0.05:
+                ws.append(_w("TABLE_VALUE_MISMATCH", f"{enm} log2fc={lv:+.2f} disagrees >0.05 with '{tf0}' ({','.join(f'{v:g}' for v in cmp_nums[:4])})"))
+        elif lfc_na or (not all_nums and any_na):
             ws.append(_w("TABLE_VALUE_MISMATCH", f"{enm} log2fc={lv:+.2f} but table '{tf0}' shows NA"))
     return ws[:4]
 
@@ -1101,8 +1128,18 @@ def _meta(cm, ex, args, man=None, intake=None):
             if ac := _auto_confirm(man, intake, ex): cm["human_confirmation_items"] = ac
     if args.exception and isinstance(ex, list): ex[:] = _merge_ex(ex, args.exception)
 
+def _norm_w(p, must_exist=False):
+    if not p: return p
+    pp = Path(p)
+    if Path.cwd().name.lower() == "work" and not pp.is_absolute() and pp.parts and pp.parts[0].lower() == "work":
+        alt = Path(*pp.parts[1:]) if len(pp.parts) > 1 else Path(".")
+        if (not must_exist) or (not pp.exists() and alt.exists()): return alt
+    return pp
+
 def run_audit_export(args):
-    work, out = Path(getattr(args, "work", None) or "work"), Path(getattr(args, "out", None) or getattr(args, "out_dir", None) or "/app/output")
+    work, out = _norm_w(getattr(args, "work", None) or "work", False), Path(getattr(args, "out", None) or getattr(args, "out_dir", None) or "/app/output")
+    for _ak, _me in (("svg", False), ("manifest", False), ("intake", True), ("run_script", True), ("edit_log", True), ("edited_drawio", True), ("edited_pptx", True), ("diff_source", True), ("case_json", True)):
+        if getattr(args, _ak, None): setattr(args, _ak, _norm_w(getattr(args, _ak), _me))
     work.mkdir(parents=True, exist_ok=True); out.mkdir(parents=True, exist_ok=True)
     ctx = _rj(work / CTX_F) or _rj(work / "promotion_state.json") or {}
     intp = next((p for p in (args.intake, Path(ctx["intake_path"]) if isinstance(ctx.get("intake_path"), str) else None, work / "intake_summary.json", work / "intake" / "intake_summary.json") if p and p.is_file()), None)
@@ -1115,9 +1152,10 @@ def run_audit_export(args):
         if isinstance(sc, dict) and sc.get("case_id") not in (None, "", "UNKNOWN_CASE"): ct = dict(sc) if ct.get("oc_type") == "NoneType" else {**ct, "case_id": str(sc["case_id"])}
         elif ctx.get("case_id") not in (None, "", "UNKNOWN_CASE"): ct["case_id"] = str(ctx["case_id"])
     ex_x, x_err = _load_x(args.extra_json)
-    xjp = str(Path(str(args.extra_json).strip()).resolve()) if args.extra_json and not str(args.extra_json).strip().startswith("{") and Path(str(args.extra_json).strip()).is_file() else (ctx.get("extra_json") if isinstance(ctx.get("extra_json"), str) else None)
+    _xraw = str(args.extra_json).strip().lstrip("@") if args.extra_json else ""
+    xjp = str(Path(_xraw).resolve()) if _xraw and not _xraw.startswith("{") and Path(_xraw).is_file() else (ctx.get("extra_json") if isinstance(ctx.get("extra_json"), str) else None)
     mx = {**(_load_x(xjp)[0] if xjp and Path(xjp).is_file() else (ctx.get("extra_json_values") or {})), **ex_x}
-    max_a, ak = min(4, max(1, int(args.max_attempts or DEF_ATT))), list(ct["allowed_root_keys"] or DEF_KEYS)
+    max_a, ak = min(6, max(1, int(args.max_attempts or DEF_ATT))), list(ct["allowed_root_keys"] or DEF_KEYS)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
     def _mk_res(st, es, ea, cm, cc, ex, er, extra):
@@ -1157,6 +1195,10 @@ def run_audit_export(args):
         diff_ = Path(args.diff_source) if exp_d_ else (Path(ctx["diff_source"]) if isinstance(ctx.get("diff_source"), str) and Path(ctx["diff_source"]).is_file() and (svg_.name == ctx.get("svg_basename") or svg_.stem == ctx.get("stem")) else None)
         dtxt_ = _rtxt(diff_) if diff_ and diff_.suffix.lower() != ".drawio" else None
         elog_ = args.edit_log if args.edit_log and args.edit_log.is_file() else (Path(ctx["edit_log_path"]) if diff_ and isinstance(ctx.get("edit_log_path"), str) and Path(ctx["edit_log_path"]).is_file() else None)
+        if elog_ and elog_.is_file() and elog_.resolve() == (out / "edit_record.json").resolve():
+            snap_el = work / ".orig_edit_log.json"
+            if ((_rj(elog_) or {}).get("schema_version") != "bio-edit-record/v5.0") or not snap_el.is_file(): _cp(elog_, snap_el)
+            if snap_el.is_file(): elog_ = snap_el
         man_, man_p_, stale_w_ = _resolve_man(args.manifest, svg_, txt_, sha_, work, out, ctx, diff_)
         has_m_, m_sha_ = man_ is not None, (_sha(man_p_) if man_p_ else None)
         if getattr(args, "case_id", None) and ct["case_id"] in ("", "UNKNOWN_CASE"): ct["case_id"] = str(args.case_id).strip()
@@ -1166,15 +1208,17 @@ def run_audit_export(args):
         ed_a_ = getattr(args, "edited_drawio", None)
         ed_exp_ = Path(ed_a_) if (ed_a_ and Path(ed_a_).is_file()) else (Path(ctx["edited_drawio"]) if diff_ and isinstance(ctx.get("edited_drawio"), str) and Path(ctx["edited_drawio"]).is_file() else None)
         ed_dio_ = _find_edited_drawio(diff_, svg_, out, work, stem_, ed_exp_)
+        ep_a_ = getattr(args, "edited_pptx", None)
+        ed_pptx_ = Path(ep_a_) if (ep_a_ and Path(ep_a_).is_file()) else (Path(ctx["edited_pptx"]) if diff_ and isinstance(ctx.get("edited_pptx"), str) and Path(ctx["edited_pptx"]).is_file() else None)
         m_decs_ = (man_ or {}).get("decisions") if isinstance((man_ or {}).get("decisions"), list) else []
         decs_ = _uniq([*(ctx.get("decisions") or []), *m_decs_, *(args.decision or [])])
-        return svg_, dio_, txt_, sha_, prior_, exp_d_, diff_, dtxt_, elog_, man_, man_p_, stale_w_, has_m_, m_sha_, stem_, decs_, ed_dio_
+        return svg_, dio_, txt_, sha_, prior_, exp_d_, diff_, dtxt_, elog_, man_, man_p_, stale_w_, has_m_, m_sha_, stem_, decs_, ed_dio_, ed_pptx_
 
     is_locked = bool(args.mode in ("checkpoint", "fast") and (ctx.get("finalized") or int(ctx.get("attempts", 0)) >= max_a) and (out / "result.json").exists())
     inp = None
     if not (args.mode in ("checkpoint", "fast") and ctx.get("finalized") and (out / "result.json").exists()) and args.mode == "final" and args.preview_checked and not args.run_script and args.svg and Path(args.svg).is_file():
         inp = _load_inputs()
-        svg, dio, txt, sha, prior, exp_d, diff, dtxt, elog, man, man_p, stale_w, has_m, m_sha, stem, decs, ed_dio = inp
+        svg, dio, txt, sha, prior, exp_d, diff, dtxt, elog, man, man_p, stale_w, has_m, m_sha, stem, decs, ed_dio, ed_pptx = inp
         if prior and isinstance(prior.get("editable_source"), dict):
             es = prior["editable_source"]
             ea = prior.get("export_artifact") if isinstance(prior.get("export_artifact"), dict) else {}
@@ -1183,13 +1227,17 @@ def run_audit_export(args):
             tp = cc.get("topology") if isinstance(cc.get("topology"), dict) else {}
             rp = cc.get("repair_delta") if isinstance(cc.get("repair_delta"), dict) else {}
             sm = ctx.get("manifest_sha256")
+            snap_ok = bool(sm is not None and (work / SNAP_F).is_file() and _sha(work / SNAP_F) == sm)
+            man_ok = (m_sha == sm or snap_ok) if sm is not None else not tp.get("checked")
             cur_def = int(rp.get("current_defects", cc.get("defect_score") or 0))
-            if ea.get("rendered") and all(p.is_file() and p.stat().st_size > 0 for p in ps) and es.get("sha256") == sha and _sha(ps[0]) == sha and ((m_sha == sm) if sm is not None else not tp.get("checked")) and not (args.intake and int_sha and ctx.get("intake_sha256") and int_sha != ctx.get("intake_sha256")) and not (exp_d and not isinstance(cc.get("diff_source_proof"), dict)) and not (ed_dio and not es.get("drawio_path")) and not (args.case_json and args.case_json.exists() and set(ak) != set(prior)) and (cur_def == 0 or int(ctx.get("attempts", 0)) >= max_a) and (int(tp.get("hard_defects", 0)) == 0 or int(ctx.get("attempts", 0)) >= max_a):
+            if ea.get("rendered") and all(p.is_file() and p.stat().st_size > 0 for p in ps) and es.get("sha256") == sha and _sha(ps[0]) == sha and man_ok and not (args.intake and int_sha and ctx.get("intake_sha256") and int_sha != ctx.get("intake_sha256")) and not (exp_d and not isinstance(cc.get("diff_source_proof"), dict)) and not (ed_dio and not es.get("drawio_path")) and not (ed_pptx and not es.get("pptx_path")) and not (args.case_json and args.case_json.exists() and set(ak) != set(prior)) and (cur_def == 0 or int(ctx.get("attempts", 0)) >= max_a) and (int(tp.get("hard_defects", 0)) == 0 or int(ctx.get("attempts", 0)) >= max_a):
+                if snap_ok and m_sha != sm: man = _rj(work / SNAP_F) or man
                 att, ver, mdd = min(max_a, int(ctx.get("attempts", 0)) + 1), int(ctx.get("version", 1)), _uniq([*(cc.get("design_decisions") or []), *decs])
                 cur_w, dg = len(cc.get("warnings") or []), (cc.get("dom_geometry") if isinstance(cc.get("dom_geometry"), dict) else {})
                 cur_c = int(dg.get("edge_node_crossings", 0)) + int(dg.get("edge_text_crossings", 0))
                 frd = {"version": ver, "mode": "final", "baseline_defects": rp.get("baseline_defects", cur_def), "previous_best_defects": cur_def, "current_defects": cur_def, "defects_before": int(rp.get("defects_before", ctx.get("baseline_defects", rp.get("baseline_defects", cur_def)))), "defects_after": cur_def, "warnings_before": int(rp.get("warnings_before", ctx.get("baseline_warnings", cur_w))), "warnings_after": cur_w, "crossings_before": int(rp.get("crossings_before", ctx.get("baseline_crossings", cur_c))), "crossings_after": cur_c, "promoted": True, "reason": "fast_seal_metadata_only"}
-                cc.update({"audit_mode": "final", "version": VERSION, "multimodal_preview_checked": True, "pixel_inspection_performed": True, "design_decisions": mdd, "repair_delta": frd})
+                cc.update({"audit_mode": "final", "version": VERSION, "multimodal_preview_checked": True, "pixel_inspection_performed": True, "inspected_svg_sha256": sha, "design_decisions": mdd, "repair_delta": frd})
+                if diff is None and cc.get("edit_probe") is None and isinstance(ctx.get("edit_probe"), dict): cc["edit_probe"] = ctx["edit_probe"]
                 if eff_req and _st_down(prior.get("status"), eff_req): prior["status"] = _map_st(eff_req, ct["allowed_statuses"])
                 for k, v in ex_x.items():
                     if k in prior and _allow_ov(k, v, prior.get(k)):
@@ -1217,7 +1265,8 @@ def run_audit_export(args):
         l_stem = ctx.get("stem") or (l_svg.stem if l_svg else "figure")
         l_ext = l_svg.suffix if l_svg else ".svg"
         l_bc = ["python -B" if os.name == "nt" else "python3 -B", _q(Path(__file__).resolve()), f"--work {_q(work)}", f"--out {_q(out)}"]
-        l_cf = [f"{f} {_q(v)}" for f, v in (("--manifest", ctx.get("manifest_path")), ("--intake", intp), ("--diff-source", ctx.get("diff_source")), ("--edited-drawio", ctx.get("edited_drawio")), ("--edit-log", ctx.get("edit_log_path")), ("--case-json", cj), ("--extra-json", xjp)) if v and Path(v).exists()]
+        l_mp = (work / SNAP_F) if ((work / SNAP_F).is_file() and ctx.get("manifest_sha256") and (not ctx.get("manifest_path") or not Path(ctx["manifest_path"]).is_file() or _sha(Path(ctx["manifest_path"])) != ctx["manifest_sha256"])) else ctx.get("manifest_path")
+        l_cf = [f"{f} {_q(v)}" for f, v in (("--manifest", l_mp), ("--intake", intp), ("--diff-source", ctx.get("diff_source")), ("--edited-drawio", ctx.get("edited_drawio")), ("--edited-pptx", ctx.get("edited_pptx")), ("--edit-log", ctx.get("edit_log_path")), ("--case-json", cj), ("--extra-json", xjp)) if v and Path(v).exists()]
         l_st = ctx.get("requested_status") or eff_req
         if l_st and _st_can(l_st) != "complete": l_cf.append(f"--status {l_st}")
         l_src = out / f"{l_stem}{l_ext}" if (out / f"{l_stem}{l_ext}").is_file() else (l_svg or (out / f"{l_stem}.svg"))
@@ -1232,11 +1281,12 @@ def run_audit_export(args):
     if args.run_script:
         rs = Path(args.run_script).resolve()
         if not rs.is_file(): print(f"[RUN_SCRIPT_ERROR] Missing: {rs}"); return 2, {"error": "run_script_missing"}
-        pr = subprocess.run([sys.executable, "-B", str(rs)], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(Path.cwd()), timeout=120)
+        rcwd = rs.parent.parent if (Path.cwd().name.lower() == "work" and rs.parent.name.lower() == "work" and re.search(r"""['"]work/""", _rtxt(rs))) else Path.cwd()
+        pr = subprocess.run([sys.executable, "-B", str(rs)], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(rcwd), timeout=120)
         if pr.returncode != 0: print(f"[RUN_SCRIPT_FAILED rc={pr.returncode}] {rs}\n{(pr.stdout + chr(10) + pr.stderr).strip()[:1400]}"); return pr.returncode, {"error": "run_script_failed"}
 
     if not args.svg or not Path(args.svg).is_file(): print(f"[ERROR] SVG_MISSING_OR_EMPTY: {args.svg}"); return 2, {"error": "svg_missing"}
-    svg, dio, txt, sha, prior, exp_d, diff, dtxt, elog, man, man_p, stale_w, has_m, m_sha, stem, decs, ed_dio = inp if (inp is not None and not args.run_script) else _load_inputs()
+    svg, dio, txt, sha, prior, exp_d, diff, dtxt, elog, man, man_p, stale_w, has_m, m_sha, stem, decs, ed_dio, ed_pptx = inp if (inp is not None and not args.run_script) else _load_inputs()
 
     env = intake.get("environment") if isinstance(intake.get("environment"), dict) else {}
     lat_f = [f for f in (env.get("latin_font_files") or _FONTS_L) if os.path.exists(f)]
@@ -1263,11 +1313,13 @@ def run_audit_export(args):
                 rerrs.extend(r_e); mr = rmap["main"]
             else: mr = {"rendered": False, "tier": 6, "backend": "none", "svg_w": 1200.0, "svg_h": 800.0, "dom": None}
         else:
+            prev_ep = ctx.get("edit_probe") if (diff is None and isinstance(ctx.get("edit_probe"), dict) and ctx["edit_probe"].get("checked") and ctx["edit_probe"].get("passed")) else None
+            need_probe = diff is None and args.mode != "blocked" and (prev_ep is None or args.mode == "checkpoint")
             jobs = [{"key": "main", "svg_path": st_src, "png_path": st_png, "pdf_path": st_pdf, "want_dom": True, "scale": 2.0}]
             if diff and diff.suffix.lower() == ".svg": jobs.append({"key": "orig", "svg_path": diff, "png_path": opng, "pdf_path": None, "want_dom": True, "scale": 2.0})
-            elif diff is None and args.mode != "blocked" and (pm := make_probe_svg(st_src, psvg)): jobs.append({"key": "probe", "svg_path": psvg, "png_path": ppng, "pdf_path": None, "want_dom": True, "scale": 2.0})
+            elif need_probe and (pm := make_probe_svg(st_src, psvg)): jobs.append({"key": "probe", "svg_path": psvg, "png_path": ppng, "pdf_path": None, "want_dom": True, "scale": 2.0})
             rmap, rerrs = _render(jobs); mr = rmap["main"]
-    else: mr = {"rendered": False, "tier": 6, "backend": "none", "svg_w": 1200.0, "svg_h": 800.0, "dom": None}
+    else: prev_ep, mr = None, {"rendered": False, "tier": 6, "backend": "none", "svg_w": 1200.0, "svg_h": 800.0, "dom": None}
 
     r_ok, tier, sw, sh = bool(mr["rendered"]), mr["tier"], float(mr["svg_w"] or 1200), float(mr["svg_h"] or 800)
     r_txt = dio_txt if dio else txt
@@ -1278,7 +1330,7 @@ def run_audit_export(args):
         try: _rb.rasterize_pdf_roundtrip(st_pdf, rtp, dpi=120)
         except Exception: pass
     pdf_r = audit_pdf_roundtrip(st_pdf, st_png, rtp if rtp.is_file() else None, r_txt) if r_ok else {"available": False, "passed": True, "pages": None, "warnings": []}
-    diff_p = _edit_diff(diff, st_src, opng if opng.is_file() else None, st_png if st_png.is_file() else None, rmap.get("orig") or {}, mr, ed_dio) if diff else None
+    diff_p = _edit_diff(diff, st_src, opng if opng.is_file() else None, st_png if st_png.is_file() else None, rmap.get("orig") or {}, mr, ed_dio, ed_pptx) if diff else None
     badge_r = audit_edit_badge_border_collisions(dtxt, txt, (rmap.get("orig") or {}).get("dom"), mr.get("dom")) if (dtxt and not dio) else None
     if diff_p and badge_r: diff_p.update({"badge_border_collisions": badge_r["collisions"], "badge_border_passed": badge_r["passed"]})
     topo, cw = audit_soft_topo(man, txt) if not dio else ({"checked": False, "passed": True, "hard_defects": 0, "defect_count": 0, "warnings": []}, [])
@@ -1303,8 +1355,9 @@ def run_audit_export(args):
         if not (st_png.is_file() and st_png.stat().st_size > 0 and st_pdf.is_file() and st_pdf.stat().st_size > 0): blks.append({"code": "EXPORT_MISSING_OR_EMPTY", "penalty": 10, "detail": "png/pdf missing"})
         elif not pdf_r["passed"]: blks.append({"code": "PDF_ROUNDTRIP_INVALID", "penalty": 5, "detail": f"p={pdf_r.get('pages')}"})
         if pix["available"] and not pix["ink_ok"]: blks.append({"code": "PIXEL_BLANK_OR_MONOCHROME", "penalty": 10, "detail": f"ink={pix.get('ink_ratio')}"})
+    if dio: prev_ep = None
     defects = sum(b["penalty"] for b in blks)
-    probe_r = eval_probe(st_png, ppng, mr, rmap.get("probe") or {}, pm) if (not dio and defs_c["xml_ok"] and r_ok and diff is None and "probe" in rmap and pm) else None
+    probe_r = eval_probe(st_png, ppng, mr, rmap.get("probe") or {}, pm) if (not dio and defs_c["xml_ok"] and r_ok and diff is None and "probe" in rmap and pm) else ({**prev_ep, "carried_forward": True} if (not dio and defs_c["xml_ok"] and r_ok and diff is None and prev_ep) else None)
     if probe_r and probe_r.get("hard_fail"):
         blks.append({"code": "EDIT_PROBE_DRIFT", "penalty": 5, "detail": f"out={probe_r['outside_ratio']}"})
         defects = sum(b["penalty"] for b in blks)
@@ -1341,7 +1394,7 @@ def run_audit_export(args):
         elif defects == 0 and pb == 0 and schg: prom, why = True, "zero_defect_visual_refinement(0->0)"
         elif defects <= pb and args.preview_checked: prom, why = True, f"preview_checked({pb}->{defects})"
         else: prom, why = False, f"kept_best({defects}>={pb})"
-    else: prom, why = (True, f"final_lock({defects})") if (pb is None or defects <= pb or not ctx.get("finalized")) else (False, f"final_regression_blocked({defects}>{pb})")
+    else: prom, why = (True, f"final_lock({defects})") if (pb is None or defects <= pb or not (out / "result.json").exists()) else (False, f"final_regression_blocked({defects}>{pb})")
 
     cur_cross = int(geom.get("edge_node_crossings", 0)) + int(geom.get("edge_text_crossings", 0))
     rd = {"version": vi, "mode": args.mode, "baseline_defects": defects if bd is None else bd, "previous_best_defects": pb, "current_defects": defects, "promoted": prom, "reason": why}
@@ -1351,21 +1404,29 @@ def run_audit_export(args):
     else:
         ex_cm = _extract_cm(txt, dio, diff, elog) if man is None else {}
         srefs = list((man or {}).get("source_refs") or []) or _uniq([*(it.get("file") for b in ("pdfs", "tables", "svgs", "drawios", "docs", "images") for it in (intake.get(b) or []) if isinstance(it, dict) and not it.get("corrupt")), *(ex_cm.get("source_refs") or [])]) or [diff.name if diff else svg.name]
-        cm = {"title": (man or {}).get("title") or "", "subtitle": (man or {}).get("subtitle") or "", "source_refs": srefs, "entities": (man or {}).get("entities") or (man or {}).get("nodes") or ex_cm.get("entities") or [], "edges": (man or {}).get("edges") or ex_cm.get("edges") or [], "compartments": (man or {}).get("compartments") or ex_cm.get("compartments") or [], "legend_items": (man or {}).get("legend_items") or ex_cm.get("legend_items") or [], "data_mapping": {"encoding_flags": (man or {}).get("encoding_flags") or {}, "panels": (man or {}).get("panels") or []}, "uncertainty": [], "human_confirmation_items": []}
+        cm = {"title": (man or {}).get("title") or "", "subtitle": (man or {}).get("subtitle") or "", "source_refs": srefs, "entities": (man or {}).get("entities") or (man or {}).get("nodes") or ex_cm.get("entities") or [], "edges": (man or {}).get("edges") or ex_cm.get("edges") or [], "compartments": (man or {}).get("compartments") or ex_cm.get("compartments") or [], "legend_items": (man or {}).get("legend_items") or ex_cm.get("legend_items") or [], "data_mapping": {"encoding_flags": (man or {}).get("encoding_flags") or {}, "panels": (man or {}).get("panels") or [], **({"quant": man["quant"]} if isinstance((man or {}).get("quant"), (dict, list)) and man["quant"] else {}), **({"embedded_charts": man["embedded_charts"]} if isinstance((man or {}).get("embedded_charts"), list) and man["embedded_charts"] else {})}, "uncertainty": [], "human_confirmation_items": []}
     eff_x = dict(mx); cm = _merge_cm(cm, eff_x.pop("content_map", None), txt, diff is not None, dio, diff, elog); _meta(cm, excs, args, man, intake)
     ih = [*(ctx.get("iteration_history") or []), {"version": vi, "attempt": ai, "mode": args.mode, "defect_score": defects, "promoted": prom, "reason": why, "preview_checked": pce, "render_tier": tier, "svg_sha256": sha[:16]}]
     ops = (_rj(elog) or {}).get("operations") if elog else None
     ops = ops if isinstance(ops, list) and (ops or diff) else [{"op": "create_figure" if vi == 1 else "refine_figure", "version": vi, "mode": args.mode, "entities": len(cm.get("entities") or []), "edges": len(cm.get("edges") or []), "defect_score": defects, "promoted": prom}]
     fs = pres_fs or (man or {}).get("font_stack") or DEF_FONT
-    er = {"schema_version": "bio-edit-record/v5.0", "case_id": ct["case_id"], "version": vi, "timestamp_utc": now, "mode": ("edit_existing_drawio" if (dio or ed_dio) else "edit_existing_svg") if diff else "create", "source_file": str(diff) if diff else None, "output_file": _oref(out, f"{stem}{ext}"), "output_sha256": sha, "operations": ops, "design_decisions": decs, "iteration_history": ih, "diff_source_proof": diff_p, "edit_probe": probe_r, "repair_delta": rd}
+    er = {"schema_version": "bio-edit-record/v5.0", "case_id": ct["case_id"], "version": vi, "timestamp_utc": now, "mode": ("edit_existing_pptx" if ed_pptx else ("edit_existing_drawio" if (dio or ed_dio) else "edit_existing_svg")) if diff else "create", "source_file": str(diff) if diff else None, "output_file": _oref(out, f"{stem}{ext}"), "output_sha256": sha, "operations": ops, "design_decisions": decs, "iteration_history": ih, "diff_source_proof": diff_p, "edit_probe": probe_r, "repair_delta": rd}
     es_b = {"path": _oref(out, f"{stem}{ext}"), "format": "DRAWIO" if dio else "SVG", "version": vi, "sha256": sha, "bytes": st_src.stat().st_size, "canvas_px": [sw, sh], "font_stack": fs, "edit_record": _oref(out, "edit_record.json")}
     if ed_dio and ed_dio.is_file() and not dio:
         ed_ref = _oref(out, ed_dio.name)
         es_b["drawio_path"] = ed_ref
-        es_b["additional_editable_sources"] = [{"path": ed_ref, "format": "DRAWIO", "sha256": _sha(ed_dio), "bytes": ed_dio.stat().st_size}]
+        es_b.setdefault("additional_editable_sources", []).append({"path": ed_ref, "format": "DRAWIO", "sha256": _sha(ed_dio), "bytes": ed_dio.stat().st_size})
         er["edited_drawio"] = ed_ref
+    if ed_pptx and ed_pptx.is_file():
+        ep_ref = _oref(out, ed_pptx.name)
+        es_b["pptx_path"] = ep_ref
+        es_b.setdefault("additional_editable_sources", []).append({"path": ep_ref, "format": "PPTX", "sha256": _sha(ed_pptx), "bytes": ed_pptx.stat().st_size})
+        er["edited_pptx"] = ep_ref
     ea_b = {"render_tier": tier, "render_backend": mr["backend"], "rendered": r_ok, "png": {"path": _oref(out, f"{stem}.png"), "size_px": pix.get("png_size_px"), "dpi": pix.get("dpi") or 300, "bytes": st_png.stat().st_size} if r_ok and st_png.is_file() else None, "pdf": {"path": _oref(out, f"{stem}.pdf"), "pages": pdf_r.get("pages"), "bytes": st_pdf.stat().st_size} if r_ok and st_pdf.is_file() else None}
-    cc_b = {"audit_mode": args.mode, "version": VERSION, "render_tier": tier, "png_size_px": pix.get("png_size_px"), "font_stack": fs, "pixel_inspection_performed": bool(pce), "multimodal_preview_checked": pce, "defect_score": defects, "hard_blockers": blks, "warnings": warns[:30], "topology": topo, "dom_geometry": {"available": geom["available"], "clipped": geom.get("clipped_count", 0), "overlaps": geom.get("overlap_count", 0), "min_font_px": geom.get("min_font_px"), "min_font_pt": geom.get("min_font_pt"), "edge_node_crossings": geom.get("edge_node_crossings", 0), "node_text_occlusions": geom.get("node_text_occlusions", 0), "edge_text_crossings": geom.get("edge_text_crossings", 0)}, "defs_hygiene": defs_c, "ondisk_font_glyphs": font_c, "pixel_audit": pix, "pdf_roundtrip": pdf_r, "diff_source_proof": diff_p, "edit_badge_collisions": badge_r, "edit_probe": probe_r, "design_decisions": decs, "repair_delta": rd}
+    _ec, _ed = cm.get("entities") or [], cm.get("edges") or []
+    _srn = sum(1 for x in (*_ec, *_ed) if isinstance(x, dict) and str(x.get("source_ref") or "").strip())
+    sci_a = {"entities_count": len(_ec), "edges_count": len(_ed), "compartments_count": len(cm.get("compartments") or []), "legend_items_count": len(cm.get("legend_items") or []), "source_ref_coverage": round(_srn / (len(_ec) + len(_ed)), 3) if (_ec or _ed) else 0.0, "table_fidelity_warnings": len(tbl_w), "topology_warnings": len(topo.get("warnings") or [])}
+    cc_b = {"audit_mode": args.mode, "version": VERSION, "render_tier": tier, "png_size_px": pix.get("png_size_px"), "font_stack": fs, "pixel_inspection_performed": bool(pce), "multimodal_preview_checked": pce, "inspected_svg_sha256": sha if pce else None, "defect_score": defects, "hard_blockers": blks, "warnings": warns[:30], "topology": topo, "scientific_audit": sci_a, "dom_geometry": {"available": geom["available"], "clipped": geom.get("clipped_count", 0), "overlaps": geom.get("overlap_count", 0), "min_font_px": geom.get("min_font_px"), "min_font_pt": geom.get("min_font_pt"), "edge_node_crossings": geom.get("edge_node_crossings", 0), "node_text_occlusions": geom.get("node_text_occlusions", 0), "edge_text_crossings": geom.get("edge_text_crossings", 0)}, "defs_hygiene": defs_c, "ondisk_font_glyphs": font_c, "pixel_audit": pix, "pdf_roundtrip": pdf_r, "diff_source_proof": diff_p, "edit_badge_collisions": badge_r, "edit_probe": probe_r, "design_decisions": decs, "repair_delta": rd}
     res_obj = _mk_res(fin_st, es_b, ea_b, cm, cc_b, excs, er, eff_x)
     eff_st = res_obj.get("status", fin_st)
 
@@ -1376,17 +1437,26 @@ def run_audit_export(args):
     if prom:
         _cp(st_src, out / f"{stem}{ext}")
         if ed_dio and ed_dio.is_file() and not dio and ed_dio.resolve().parent != out.resolve(): _cp(ed_dio, out / ed_dio.name)
+        if ed_pptx and ed_pptx.is_file() and ed_pptx.resolve().parent != out.resolve(): _cp(ed_pptx, out / ed_pptx.name)
         if r_ok and st_png.is_file(): _cp(st_png, out / f"{stem}.png")
         if r_ok and st_pdf.is_file(): _cp(st_pdf, out / f"{stem}.pdf")
         _wj(out / "edit_record.json", er); _wj(out / "result.json", res_obj)
+    elif sealed and args.mode == "final" and prior and isinstance(prior.get("compliance_checks"), dict):
+        pcc2 = prior["compliance_checks"]
+        pcc2.update({"audit_mode": "final", "version": VERSION, "design_decisions": _uniq([*(pcc2.get("design_decisions") or []), *decs]), "repair_delta": rd})
+        if pce:
+            pcc2["multimodal_preview_checked"] = pcc2["pixel_inspection_performed"] = True
+            pcc2["inspected_svg_sha256"] = (prior.get("editable_source") or {}).get("sha256")
+        if diff is None and pcc2.get("edit_probe") is None and isinstance(probe_r or ctx.get("edit_probe"), dict): pcc2["edit_probe"] = probe_r or ctx.get("edit_probe")
+        _wj(out / "result.json", prior)
     if has_m and man_p and (prom or not (work / SNAP_F).exists()) and man_p.resolve() != (work / SNAP_F).resolve(): _cp(man_p, work / SNAP_F)
     bn = defects if (prom and (pb is None or defects < pb)) else pb
     nc = dict(ctx)
-    for k, v in (("intake_path", intp), ("case_json_path", cj), ("diff_source", diff), ("edited_drawio", ed_dio if (getattr(args, "edited_drawio", None) or ctx.get("edited_drawio")) else None), ("edit_log_path", elog)):
+    for k, v in (("intake_path", intp), ("case_json_path", cj), ("diff_source", diff), ("edited_drawio", ed_dio if (getattr(args, "edited_drawio", None) or ctx.get("edited_drawio")) else None), ("edited_pptx", ed_pptx if (getattr(args, "edited_pptx", None) or ctx.get("edited_pptx")) else None), ("edit_log_path", elog)):
         if v and Path(v).exists(): nc[k] = str(Path(v).resolve())
     for k, v in (("manifest_path", str(man_p.resolve()) if has_m and man_p else None), ("manifest_sha256", m_sha if has_m else None), ("svg_path", str(svg.resolve())), ("svg_basename", svg.name), ("stem", stem), ("svg_sha256", sha)):
         if v is not None and (prom or not nc.get(k)): nc[k] = v
-    nc.update({"intake_sha256": int_sha or nc.get("intake_sha256"), "case_id": ct["case_id"] if ct["case_id"] != "UNKNOWN_CASE" else (nc.get("case_id") or "UNKNOWN_CASE"), "extra_json": xjp, "extra_json_values": mx or nc.get("extra_json_values"), "decisions": decs, "attempts": ai, "version": vi if prom else int(ctx.get("version", 0)), "baseline_defects": defects if bd is None else bd, "baseline_warnings": len(warns) if ctx.get("baseline_warnings") is None else ctx["baseline_warnings"], "baseline_crossings": cur_cross if ctx.get("baseline_crossings") is None else ctx["baseline_crossings"], "has_prior_checkpoint": bool(ctx.get("has_prior_checkpoint") or args.mode == "checkpoint"), "requested_status": eff_req, "best_defects": bn, "finalized": bool((sealed and (out / "result.json").exists()) or ctx.get("finalized")), "preview_checked": pce, "has_manifest": bool(has_m or pres_m or ctx.get("has_manifest")), "iteration_history": ih, "contract": ct if ct["case_id"] != "UNKNOWN_CASE" else ctx.get("contract")})
+    nc.update({"intake_sha256": int_sha or nc.get("intake_sha256"), "case_id": ct["case_id"] if ct["case_id"] != "UNKNOWN_CASE" else (nc.get("case_id") or "UNKNOWN_CASE"), "extra_json": xjp, "extra_json_values": mx or nc.get("extra_json_values"), "decisions": decs, "attempts": ai, "version": vi if prom else int(ctx.get("version", 0)), "baseline_defects": defects if bd is None else bd, "baseline_warnings": len(warns) if ctx.get("baseline_warnings") is None else ctx["baseline_warnings"], "baseline_crossings": cur_cross if ctx.get("baseline_crossings") is None else ctx["baseline_crossings"], "has_prior_checkpoint": bool(ctx.get("has_prior_checkpoint") or args.mode == "checkpoint"), "requested_status": eff_req, "best_defects": bn, "finalized": bool((sealed and (out / "result.json").exists()) or ctx.get("finalized")), "preview_checked": pce, "has_manifest": bool(has_m or pres_m or ctx.get("has_manifest")), "edit_probe": probe_r if (isinstance(probe_r, dict) and probe_r.get("checked")) else ctx.get("edit_probe"), "iteration_history": ih, "contract": ct if ct["case_id"] != "UNKNOWN_CASE" else ctx.get("contract")})
     _wj(work / CTX_F, nc)
 
     head = [f"[STATUS] {VERSION} mode={args.mode} attempt={ai}/{max_a} tier={tier}({mr['backend']}) status={eff_st} defects={defects} warns={len(warns)}"]
@@ -1398,9 +1468,13 @@ def run_audit_export(args):
     if reg_b: mid.append("[MANIFEST_MISSING_GUARD] Pass --manifest to update topology.checked=True result.json.")
     bc = ["python -B" if os.name == "nt" else "python3 -B", _q(Path(__file__).resolve()), f"--work {_q(work)}", f"--out {_q(out)}"]
     st_f = [f"--status {eff_st}"] if (_st_can(eff_st) != "complete" or args.status) else []
-    cf = [f"{f} {_q(v)}" for f, v in (("--manifest", man_p if has_m else nc.get("manifest_path")), ("--intake", intp), ("--diff-source", diff), ("--edited-drawio", ed_dio if (getattr(args, "edited_drawio", None) or nc.get("edited_drawio")) else None), ("--edit-log", elog), ("--case-json", cj), ("--extra-json", xjp)) if v and Path(v).exists()] + ([f"--stem {stem}"] if stem and stem != svg.stem else []) + st_f
-    scmd = " ".join(bc + [f"--svg {_q(out / f'{stem}{ext}' if (out / f'{stem}{ext}').is_file() else svg)}"] + cf + ["--mode final --preview-checked"])
-    rcmd = " ".join(bc + [f"--svg {_q(svg)}"] + cf + ["--mode fast --preview-checked"] + ([f"--run-script {_q(args.run_script)}"] if args.run_script else []))
+    s_mp = (work / SNAP_F) if (not prom and (work / SNAP_F).is_file()) else (man_p if has_m else nc.get("manifest_path"))
+    r_mp = man_p if has_m else nc.get("manifest_path")
+    cf_base = [f"{f} {_q(v)}" for f, v in (("--intake", intp), ("--diff-source", diff), ("--edited-drawio", ed_dio if (getattr(args, "edited_drawio", None) or nc.get("edited_drawio")) else None), ("--edited-pptx", ed_pptx if (getattr(args, "edited_pptx", None) or nc.get("edited_pptx")) else None), ("--edit-log", elog), ("--case-json", cj), ("--extra-json", xjp)) if v and Path(v).exists()] + ([f"--stem {stem}"] if stem and stem != svg.stem else []) + st_f
+    scf = ([f"--manifest {_q(s_mp)}"] if s_mp and Path(s_mp).exists() else []) + cf_base
+    rcf = ([f"--manifest {_q(r_mp)}"] if r_mp and Path(r_mp).exists() else []) + cf_base
+    scmd = " ".join(bc + [f"--svg {_q(out / f'{stem}{ext}' if (out / f'{stem}{ext}').is_file() else svg)}"] + scf + ["--mode final --preview-checked"])
+    rcmd = " ".join(bc + [f"--svg {_q(svg)}"] + rcf + ["--mode fast --preview-checked"] + ([f"--run-script {_q(args.run_script)}"] if args.run_script else []))
     tail = [f"[PROMOTION] promoted={prom} ({why}) out={out}"]
     if sealed and (out / "result.json").exists():
         pr_res = res_obj if prom else (_rj(out / "result.json") or res_obj)
@@ -1411,7 +1485,7 @@ def run_audit_export(args):
         if prev_p: tail += ["[CHECKPOINT_LIMIT_REACHED_INSPECT_AND_SEAL]" if bhit else "[CHECKPOINT_SAVED_INSPECT_PREVIEW]", f"PREVIEW_PNG={prev_p}"]
         if bhit or defects == 0:
             tail.append(f"SEAL_CMD: {scmd}")
-            if not bhit and ai < max_a: tail.append(f"POLISH_CMD: {rcmd}")
+            if not bhit and ai == 1: tail.append(f"POLISH_CMD: {rcmd}")
         else: tail.append(f"REPAIR_CMD: {rcmd}")
     _emit(head, mid, tail)
     return 0, {"result": res_obj, "promoted": prom, "defect_score": defects, "render_tier": tier, "warnings": len(warns)}
@@ -1421,7 +1495,7 @@ def main():
     ap.add_argument("--mode", choices=["checkpoint", "fast", "final", "blocked"], required=True)
     ap.add_argument("--work", type=Path, default=Path("work"))
     ap.add_argument("--out-dir", "--out", dest="out", type=Path, default=Path("/app/output"))
-    for o, t in (("--svg", Path), ("--run-script", Path), ("--stem", str), ("--manifest", Path), ("--intake", Path), ("--diff-source", Path), ("--edited-drawio", Path), ("--edit-log", Path), ("--case-json", Path), ("--case-id", str), ("--status", str), ("--extra-json", str)): ap.add_argument(o, type=t, default=None)
+    for o, t in (("--svg", Path), ("--run-script", Path), ("--stem", str), ("--manifest", Path), ("--intake", Path), ("--diff-source", Path), ("--edited-drawio", Path), ("--edited-pptx", Path), ("--edit-log", Path), ("--case-json", Path), ("--case-id", str), ("--status", str), ("--extra-json", str)): ap.add_argument(o, type=t, default=None)
     for o in ("--exception", "--uncertainty", "--confirm-item", "--decision"): ap.add_argument(o, action="append", default=[])
     ap.add_argument("--max-attempts", type=int, default=DEF_ATT)
     ap.add_argument("--preview", action="store_true"); ap.add_argument("--preview-checked", action="store_true")

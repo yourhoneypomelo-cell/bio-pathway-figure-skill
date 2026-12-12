@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Lossless lxml SVG & .drawio surgical editor with diff tracking."""
-import base64 as _b64, hashlib, json, re, sys, urllib.parse as _up, zlib
+import base64 as _b64, hashlib, json, re, sys, urllib.parse as _up, zipfile, zlib
 from collections import Counter
 from pathlib import Path
 sys.dont_write_bytecode = True
@@ -233,7 +233,14 @@ def edit_drawio(src_path, out_path, edits, record_path=None):
   app, skp, add, rem, mods, seq = [], [], [], [], set(), 1
   for i, ed in enumerate(edits):
     act, ps, cid = str(ed.get("op", "")).lower(), ed.get("page"), str(ed.get("id", ""))
-    m_ = (pgs[ps] if isinstance(ps, int) and 0 <= ps < len(pgs) else next((p for p in pgs if ps is not None and p[1] == str(ps)), pgs[0]))[2]
+    def _pick_p(p_spec):
+      if isinstance(p_spec, int) and 0 <= p_spec < len(pgs): return pgs[p_spec]
+      if p_spec is not None:
+        psl = str(p_spec).strip().lower()
+        for p in pgs:
+          if p[1].lower() == psl or (p[0] is not None and (p[0].get("id") or "").lower() == psl): return p
+      return pgs[0]
+    m_ = _pick_p(ps)[2]
     gr = m_ if (r_ := m_.find("root")) is None else r_
     lbl = str(ed.get("label", ed.get("value", "")))
     if act in ("add_cell", "add_edge"):
@@ -249,6 +256,11 @@ def edit_drawio(src_path, out_path, edits, record_path=None):
           for x_, y_ in ed["waypoints"]: _ET.SubElement(ar, "mxPoint", x=str(x_), y=str(y_))
       add.append(cid); app.append({"op": act, "id": cid}); continue
     w, c = _df(gr, cid)
+    if c is None and ps is None:
+      for _, _, pm_, _ in pgs:
+        pgr = pm_ if (pr_ := pm_.find("root")) is None else pr_
+        w, c = _df(pgr, cid)
+        if c is not None: gr = pgr; break
     if c is None or act not in ("set_label", "set_style", "set_geometry", "remove_cell"):
       skp.append({"i": i, "op": act, "id": cid}); continue
     if act == "set_label":
@@ -282,5 +294,46 @@ def edit_drawio(src_path, out_path, edits, record_path=None):
   data = _ser(tree, ob); op.parent.mkdir(parents=True, exist_ok=True); op.write_bytes(data)
   pres = max(0, ocnt - len(mods) - len(rem))
   rec = {"mode": "EDIT_EXISTING_DRAWIO", "source_drawio": str(sp), "edited_drawio": str(op), "sha256_before": _sha(ob), "sha256_after": _sha(data), "orig_cell_count": ocnt, "preserved_count": pres, "preservation_ratio": round(pres / ocnt, 4) if ocnt else 1.0, "applied_count": len(app), "skipped_count": len(skp), "modified_ids": sorted(mods), "added_ids": add, "removed_ids": rem, "applied": app, "skipped": skp}
+  if record_path is not None: _wj(record_path, rec)
+  return rec
+def edit_pptx(src_path, out_path, edits, record_path=None):
+  """Lossless stdlib ZIP+XML surgical .pptx text/gene-italic editor preserving a:rPr."""
+  sp, op = Path(src_path), Path(out_path); ob = sp.read_bytes(); op.parent.mkdir(parents=True, exist_ok=True)
+  app, skp, A = [], [], "http://schemas.openxmlformats.org/drawingml/2006/main"
+  with zipfile.ZipFile(sp, "r") as zin:
+    items = [(zi, zin.read(zi.filename)) for zi in zin.infolist()]
+  out_items = []
+  for zi, raw in items:
+    m = re.match(r"^ppt/slides/slide(\d+)\.xml$", zi.filename)
+    if not m: out_items.append((zi, raw)); continue
+    sn = int(m[1]); tree, rt = _pb(raw); chg = False
+    for i, ed in enumerate(edits or ()):
+      if ed.get("slide") is not None and int(ed["slide"]) != sn: continue
+      act = str(ed.get("op", "replace_text")).lower()
+      if act == "replace_text":
+        old, new = str(ed.get("old", "")), str(ed.get("new", ""))
+        if not old: continue
+        hits = 0
+        for t in rt.iter():
+          if _ln(t.tag) == "t" and t.text and old in t.text: t.text = t.text.replace(old, new); hits += 1; chg = True
+        if hits: app.append({"op": act, "slide": sn, "old": old[:60], "new": new[:60], "hits": hits})
+      elif act == "italicize_genes":
+        gs = [str(g).strip() for g in (ed.get("genes") or ()) if str(g).strip()]
+        if not gs: continue
+        pat = re.compile(rf"(?<!\w)({'|'.join(re.escape(g) for g in sorted(set(gs), key=len, reverse=True))})(?!\w)")
+        hits = 0
+        for r in list(rt.iter()):
+          if _ln(r.tag) != "r": continue
+          t = next((c for c in r if _ln(c.tag) == "t"), None)
+          if t is None or not t.text or not pat.search(t.text): continue
+          rpr = next((c for c in r if _ln(c.tag) == "rPr"), None)
+          if rpr is None: rpr = _ET.Element(f"{{{A}}}rPr"); r.insert(0, rpr)
+          rpr.set("i", "1"); hits += 1; chg = True
+        if hits: app.append({"op": act, "slide": sn, "genes": gs[:12], "hits": hits})
+      else: skp.append({"i": i, "op": act, "slide": sn})
+    out_items.append((zi, _ser(tree, raw) if chg else raw))
+  with zipfile.ZipFile(op, "w", zipfile.ZIP_DEFLATED) as zout:
+    for zi, data in out_items: zout.writestr(zi.filename, data)
+  rec = {"mode": "EDIT_EXISTING_PPTX", "source_pptx": str(sp), "edited_pptx": str(op), "sha256_before": _sha(ob), "sha256_after": _sha(op.read_bytes()), "applied_count": len(app), "skipped_count": len(skp), "operations": app, "skipped": skp}
   if record_path is not None: _wj(record_path, rec)
   return rec
