@@ -49,7 +49,7 @@ for i,(p,ltr,ttl,blk) in enumerate([("a","A","Baseline",False),("b","B","Blockad
 c.add_auto_legend(36,758,1248); c.save("work/fig.svg","work/manifest.json")
 ```
 
-## 4. 4-Panel Composite + Matplotlib
+## 4. 4-Panel Composite with Matplotlib
 ```python
 import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot as plt, bio_canvas as bc
 c = bc.Canvas(1320,880,"Composite",default_source_ref="p5 Fig4"); g = bc.layout_grid(36,80,1248,650,2,2,20,20)
@@ -65,7 +65,7 @@ c.add_matplotlib_panel(fig,cx-w/2,cy-h/2,w,h,"pD","D","Dose"); plt.close(fig)
 c.add_conflict_callout(36,750,490,["Primary table over draft."]); c.add_auto_legend(546,750,738); c.save("work/fig.svg","work/manifest.json")
 ```
 
-## 5. Surgical `.svg` & `.drawio` Edit
+## 5. Surgical `.svg` and `.drawio` Edit
 ```python
 import _svg_edit as se
 tree,root = se.load_svg("/input/source.svg"); se.set_text(se.find_by_id(root,"lbl-b"),"Kin-B")

@@ -85,3 +85,56 @@ python -B /skills/weekly-skill/scripts/audit_export.py --mode final --svg /app/o
 ```
 
 `/app/output/result.json` reports `"status": "complete"` and `"exceptions": []`.
+
+## 5. Illustrative Output Snippets (`[ILLUSTRATIVE]` — Synthetic Example Only)
+
+Illustrative `/app/output/result.json` matching the exact 7-key `v5.4.2` `audit_export.py` schema (synthetic values):
+
+```json
+{
+  "case_id": "illustrative_create_01",
+  "status": "complete",
+  "editable_source": {
+    "path": "/app/output/fig.svg",
+    "format": "SVG",
+    "version": 1,
+    "sha256": "<64-hex-sha256>",
+    "bytes": 18420,
+    "canvas_px": [1200.0, 740.0],
+    "font_stack": "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', 'Noto Sans CJK SC', sans-serif",
+    "edit_record": "/app/output/edit_record.json"
+  },
+  "export_artifact": {
+    "render_tier": 1,
+    "render_backend": "playwright_chromium",
+    "rendered": true,
+    "png": {"path": "/app/output/fig.png", "size_px": [2400, 1480], "dpi": 300, "bytes": 142800},
+    "pdf": {"path": "/app/output/fig.pdf", "pages": 1, "bytes": 36410}
+  },
+  "content_map": {
+    "title": "Synthetic Receptor-Kinase Pathway",
+    "subtitle": "",
+    "source_refs": ["p2 Fig1", "quant.csv"],
+    "entities": [{"id": "kk", "label": "Kinase-K", "kind": "kinase", "compartment": "cytosol", "log2fc": 2.4, "source_ref": "quant.csv"}],
+    "edges": [{"id": "e1", "src": "rr", "dst": "kk", "polarity": "activation", "ptm": "P", "source_ref": "p2 Fig1"}],
+    "compartments": [{"id": "cy", "label": "Cytosol", "kind": "cytosol"}],
+    "legend_items": ["Kinase", "Activation", "Phosphorylation (P)", "log2FC [-3.0, +3.0]", "NA"],
+    "data_mapping": {"encoding_flags": {"log2fc_color": true, "na_hatch": true, "significance_badge": true}, "panels": []},
+    "uncertainty": [],
+    "human_confirmation_items": []
+  },
+  "compliance_checks": {
+    "audit_mode": "final",
+    "version": "v5.4.2",
+    "render_tier": 1,
+    "pixel_inspection_performed": true,
+    "multimodal_preview_checked": true,
+    "defect_score": 0,
+    "hard_blockers": [],
+    "warnings": [],
+    "repair_delta": {"version": 1, "mode": "final", "baseline_defects": 0, "previous_best_defects": 0, "current_defects": 0, "defects_before": 0, "defects_after": 0, "promoted": true, "reason": "fast_seal_metadata_only"},
+    "edit_probe": {"checked": true, "passed": true, "inside_changed_pixels": 312, "outside_ratio": 0.0, "size_normalized": true, "hard_fail": false, "warn": false, "error": ""}
+  },
+  "exceptions": []
+}
+```

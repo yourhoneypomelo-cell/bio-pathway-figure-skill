@@ -115,3 +115,44 @@ python -B /skills/weekly-skill/scripts/audit_export.py --mode blocked \
 ```
 
 Emits `"status": "blocked"` with exact file-level diagnostics in `result.json` `exceptions` and zero fabricated diagram artifacts.
+
+## D. Illustrative `edit_record.json` & 3-State `partial` `exceptions` (`[ILLUSTRATIVE]` — Synthetic Example Only)
+
+Illustrative `/app/output/edit_record.json` matching the exact `v5.4.2` `audit_export.py` schema (source-preserving edit proof):
+
+```json
+{
+  "schema_version": "bio-edit-record/v5.0",
+  "case_id": "illustrative_edit_01",
+  "version": 1,
+  "mode": "edit_existing_svg",
+  "source_file": "/input/existing.svg",
+  "output_file": "/app/output/edited.svg",
+  "output_sha256": "<64-hex-sha256>",
+  "design_decisions": ["Renamed lbl-beta to Kinase-K (rev); switched edge-k-s to T-bar inhibition with Ser42-P badge."],
+  "diff_source_proof": {
+    "non_empty_diff": true,
+    "orig_id_count": 47,
+    "edited_id_count": 48,
+    "preserved_count": 45,
+    "conserved_elements": 45,
+    "preservation_ratio": 0.9574,
+    "outside_changed_pixel_ratio": 0.0021,
+    "passed": true
+  }
+}
+```
+
+Illustrative structured `exceptions` list in `/app/output/result.json` for honest `partial` delivery (separating missing materials, undetermined evidence, and capability boundaries):
+
+```json
+{
+  "case_id": "illustrative_partial_01",
+  "status": "partial",
+  "exceptions": [
+    {"severity": "warning", "code": "MISSING_SUPPLEMENTARY_INPUT", "detail": "Supplementary table ptm_supp.xlsx absent from /input/; unmeasured nodes marked NA.", "file": "ptm_supp.xlsx"},
+    {"severity": "info", "code": "UNDETERMINED_EVIDENCE", "detail": "Regulatory direction between Regulator-N and Kinase-K unspecified in source; drawn headless."},
+    {"severity": "info", "code": "CAPABILITY_BOUNDARY", "detail": "Atomic 3D structure is outside 2D mechanistic schematic scope."}
+  ]
+}
+```
