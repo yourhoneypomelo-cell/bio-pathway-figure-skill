@@ -8,18 +8,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 try: from PIL import Image
 except ImportError: Image = None  # type: ignore
-try: import pymupdf as fitz
-except ImportError:
-    try: import fitz
-    except ImportError: fitz = None  # type: ignore
-def _ensure_writable_caches():
-    try: hm = os.environ.get("HOME") or str(Path.home())
-    except Exception: hm = ""
-    if not (hm and os.path.isdir(hm) and os.access(hm, os.W_OK)):
-        tmp = Path(tempfile.gettempdir())
-        for k, sub in (("MPLCONFIGDIR", "mplconfig"), ("XDG_CACHE_HOME", "xdg_cache"), ("XDG_CONFIG_HOME", "xdg_config")):
-            d = tmp / sub; d.mkdir(parents=True, exist_ok=True); os.environ.setdefault(k, str(d))
-_ensure_writable_caches()
+try: import fitz
+except ImportError: fitz = None  # type: ignore
 
 DEFAULT_TIMEOUT_S, MAX_VP, MAX_PNG, MAX_PX, MAX_FB = 45.0, 8192, 6400, 36_000_000, 4800
 _AL = {"pw": "playwright", "playwright_chromium": "playwright", "browser": "browser_cli", "chrome": "browser_cli", "chromium": "browser_cli", "edge": "browser_cli", "msedge": "browser_cli", "rsvg-convert": "rsvg", "rsvg_convert": "rsvg", "inkscape_cli": "inkscape"}
@@ -31,30 +21,26 @@ const sr=s.getBoundingClientRect(),sm=s.getScreenCTM&&s.getScreenCTM(),ss=sm?Mat
 const bad=e=>!!e.closest('defs,marker,clipPath,pattern,mask');
 const vis=e=>{const c=getComputedStyle(e);return c.display!=='none'&&c.visibility!=='hidden'&&parseFloat(c.opacity||'1')>0.01;};
 const fld=f=>!!(f&&f!=='none'&&f!=='transparent'&&f!=='rgba(0, 0, 0, 0)');
-const textBoxes=[],shapeBoxes=[],nodeBoxes=[],edges=[],idRects={},vA=Math.max(1,sr.width*sr.height),ord=new Map();let _oi=0;s.querySelectorAll('*').forEach(e=>ord.set(e,_oi++));
-const anc=e=>{const a=[];let p=e.parentElement;while(p&&p!==s){if(p.id)a.push(p.id);p=p.parentElement;}return a;};
+const textBoxes=[],shapeBoxes=[],nodeBoxes=[],edges=[],idRects={},vA=Math.max(1,sr.width*sr.height);
 s.querySelectorAll('text').forEach((t,i)=>{if(!vis(t)||bad(t))return;
   const cs=getComputedStyle(t),ts=[...t.querySelectorAll('tspan')].filter(x=>!x.querySelector('tspan')&&(x.textContent||'').trim());
   (ts.length?ts:((t.textContent||'').trim()?[t]:[])).forEach(l=>{const r=l.getBoundingClientRect();if(r.width<=.2&&r.height<=.2)return;
     const lc=getComputedStyle(l),lm=(l.getScreenCTM&&l.getScreenCTM())||(t.getScreenCTM&&t.getScreenCTM()),ls=lm?Math.hypot(lm.a,lm.b)||ss:ss;
-    textBoxes.push({parentIdx:i,id:l.id||t.id||'',cls:(t.parentElement&&t.parentElement.getAttribute('class'))||'',text:(l.textContent||'').trim(),fontPx:parseFloat(lc.fontSize||cs.fontSize||'12')*(ls/ss),fontStyle:lc.fontStyle||cs.fontStyle||'normal',domOrder:ord.get(t)??0,anc:anc(t),rect:ro(r)});});});
+    textBoxes.push({parentIdx:i,id:l.id||t.id||'',text:(l.textContent||'').trim(),fontPx:parseFloat(lc.fontSize||cs.fontSize||'12')*(ls/ss),fontStyle:lc.fontStyle||cs.fontStyle||'normal',rect:ro(r)});});});
 s.querySelectorAll('rect,ellipse,circle,path,polygon').forEach(sh=>{if(!vis(sh)||bad(sh))return;
   const r=sh.getBoundingClientRect();if(r.width<=.1&&r.height<=.1)return;
   const tg=sh.tagName.toLowerCase(),cs=getComputedStyle(sh),fl=(cs.fill||'').toLowerCase(),sk=(cs.stroke||'').toLowerCase();
-  const fa=(fl.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/)||[])[1],op=parseFloat(cs.fillOpacity||'1')*parseFloat(cs.opacity||'1')*(fa!==undefined?parseFloat(fa):1);
-  if(op<=0.15&&!fld(sk))return;
+  const fa=(fl.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\s*\)$/)||[])[1];
+  if(parseFloat(cs.fillOpacity||'1')*parseFloat(cs.opacity||'1')*(fa!==undefined?parseFloat(fa):1)<=0.15&&!fld(sk))return;
   shapeBoxes.push({tag:tg,id:sh.id||'',rect:ro(r),fill:fl,stroke:sk});
-  if(tg!=='path'&&fld(fl)&&r.width>=12&&r.height>=12&&r.width*r.height/vA<=.18)nodeBoxes.push({id:sh.id||'',tag:tg,x:r.left,y:r.top,w:r.width,h:r.height,domOrder:ord.get(sh)??0,anc:anc(sh),op:op,fill:fl,stroke:sk});});
+  if(tg!=='path'&&fld(fl)&&r.width>=12&&r.height>=12&&r.width*r.height/vA<=.18)nodeBoxes.push({id:sh.id||'',tag:tg,x:r.left,y:r.top,w:r.width,h:r.height});});
 s.querySelectorAll('path,line,polyline').forEach(ed=>{if(!vis(ed)||bad(ed))return;
   const cs=getComputedStyle(ed),me=ed.getAttribute('marker-end')||cs.markerEnd||'',ms=ed.getAttribute('marker-start')||cs.markerStart||'';
   if(fld((cs.fill||'').toLowerCase())||(ed.tagName.toLowerCase()==='path'&&/[zZ]\s*$/.test((ed.getAttribute('d')||'').trim())))return;
-  const st_=(ed.getAttribute('stroke')||cs.stroke||'').trim().toLowerCase();
-  if(ed.classList.contains('edge-halo')||st_==='#fff'||st_==='#ffffff'||st_==='rgb(255, 255, 255)'||st_==='white')return;
-  const eg=ed.closest('[data-edge-id]');
-  if(!((me&&me!=='none')||(ms&&ms!=='none')||/edge|arrow|link/i.test(ed.id||'')||!!eg))return;
-  try{const L=ed.getTotalLength(),m=ed.getScreenCTM();if(!m||L<12)return;
-    const N=Math.min(32,Math.max(10,Math.ceil(L/22))),pts=[];for(let i=0;i<=N;i++){const p=ed.getPointAtLength(L*i/N);pts.push([m.a*p.x+m.c*p.y+m.e,m.b*p.x+m.d*p.y+m.f]);}
-    edges.push({id:ed.id||(eg&&eg.id)||'',samples:pts,rect:ro(ed.getBoundingClientRect())});}catch(e){}});
+  if(!((me&&me!=='none')||(ms&&ms!=='none')||/edge|arrow|link/i.test(ed.id||'')))return;
+  try{const L=ed.getTotalLength(),m=ed.getScreenCTM();if(L<12||!m)return;
+    const pts=[];for(let i=0;i<=10;i++){const p=ed.getPointAtLength(L*i/10);pts.push([m.a*p.x+m.c*p.y+m.e,m.b*p.x+m.d*p.y+m.f]);}
+    edges.push({id:ed.id||'',samples:pts,rect:ro(ed.getBoundingClientRect())});}catch(e){}});
 s.querySelectorAll('[id]').forEach(e=>{if(!bad(e)){const r=e.getBoundingClientRect();if(r.width>0||r.height>0)idRects[e.id]={tag:e.tagName.toLowerCase(),x:r.left,y:r.top,w:r.width,h:r.height};}});
 return{available:true,viewport:{x:sr.left,y:sr.top,w:sr.width,h:sr.height},textBoxes,shapeBoxes,nodeBoxes,edges,idRects};}"""
 
@@ -419,8 +405,37 @@ def _druns(val):
       rs[0], rs[-1] = (rs[0][0].lstrip(), *rs[0][1:]), (rs[-1][0].rstrip(), *rs[-1][1:])
       if rs := [r for r in rs if r[0]]: out.append(rs)
   return out
-def _render_mxgraph_svg(mr, id_pfx=""):
-  """Render one mxGraphModel XML root into (vx, vy, vw, vh, defs_dict, gc, gn, ge_, ecnt)."""
+def render_drawio_to_svg(drawio_path, out_svg_path, page_index=0):
+  """Render .drawio (compressed/uncompressed mxGraphModel) to editable SVG."""
+  src_p, out_p = Path(drawio_path), Path(out_svg_path)
+  if not src_p.is_file(): return None
+  out_p.parent.mkdir(parents=True, exist_ok=True)
+  if cli := (shutil.which("drawio") or shutil.which("diagrams.net")):
+    xv = shutil.which("xvfb-run") if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") else None
+    if os.name == "nt" or os.environ.get("DISPLAY") or xv:
+      with _tmp("bdio_") as td:
+        ts = td/"o.svg"
+        if _run(([xv,"-a",cli] if xv else [cli])+["-x","-f","svg","-o",str(ts),str(src_p)], 15.0)[0] == 0 and ts.is_file() and ts.stat().st_size > 120:
+          st = ts.read_text("utf-8", "replace")
+          if "<svg" in st and "<text" in st and not re.search(r"<foreignObject|<filter|paint-order|&#8203;|\u200b", st, re.I):
+            out_p.write_text(st, encoding="utf-8", newline="\n"); w, h = parse_svg_dimensions(st)
+            return {"ok":True,"svg_path":str(out_p),"backend":"drawio_cli","width":w,"height":h}
+  try:
+    rt = ET.fromstring(src_p.read_text("utf-8-sig", "replace").lstrip("\ufeff").encode("utf-8"))
+    ms = [rt] if _dlt(rt.tag) == "mxGraphModel" else []
+    for d in ([] if ms else rt.iter()):
+      if _dlt(d.tag) != "diagram": continue
+      if len(d): ms.append(next((c for c in d if _dlt(c.tag) == "mxGraphModel"), d[0]))
+      elif td := (d.text or "").strip():
+        rs = None
+        for wb in (-15, 15, 47):
+          try: rs = zlib.decompress(base64.b64decode(td), wb).decode("utf-8", "replace"); break
+          except Exception: pass
+        inn = (rs if rs.lstrip().startswith("<") else urllib.parse.unquote(rs)) if rs else urllib.parse.unquote(td)
+        if inn and "<" in inn: ms.append(ET.fromstring(inn.encode("utf-8")))
+    if not ms: return None
+    mr = ms[max(0, min(int(page_index), len(ms)-1))]
+  except Exception: return None
   gr = next((c for c in mr if _dlt(c.tag) == "root"), mr); cs, ord_ = {}, []
   for ch in gr:
     ct = _dlt(ch.tag)
@@ -482,15 +497,14 @@ def _render_mxgraph_svg(mr, id_pfx=""):
   vx = 0.0 if (xs and pw_>0 and min(xs)>=0) else (math.floor(min(xs)-pad) if xs else 0.0)
   vy = 0.0 if (ys and ph_>0 and min(ys)>=0) else (math.floor(min(ys)-pad) if ys else 0.0)
   vw, vh = max(200.0, math.ceil(max(pw_, (max(xs)-vx+pad) if xs else (pw_ or 960.0)))), max(120.0, math.ceil(max(ph_, (max(ys)-vy+pad) if ys else (ph_ or 640.0))))
-  fm_ = max(10.5, min(13.4, math.ceil(4.75 * (vw + 40.0) / 510.24 * 10) / 10.0))
   uids, ff, _ew, q = set(), _dq(_DIO_F), (lambda t, fs: sum(fs*(1.0 if ord(ch)>0x2E7F else 0.56) for ch in t)), '"'
   def _sid(cid):
-    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{id_pfx}{cid or 'cell'}"); s = s if s and s[0].isalpha() else "c_"+s; o, n = s, 2
+    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(cid or "cell")); s = s if s and s[0].isalpha() else "c_"+s; o, n = s, 2
     while o in uids: o = f"{s}_{n}"; n += 1
     uids.add(o); return o
   def _dtxt(rl, x, y, w, h, kv, dc="#0F172A", dfs=12.0):
     if not rl: return []
-    fs, fy = max(fm_, _df(kv.get("fontSize"), max(dfs, fm_))), int(_df(kv.get("fontStyle")))
+    fs, fy = max(7.5, _df(kv.get("fontSize"), dfs)), int(_df(kv.get("fontStyle")))
     bw, bi, fc = bool(fy&1), bool(fy&2), _dcol(kv.get("fontColor"), dc)
     fc, al, va = _dq(dc if fc == "none" else fc), (kv.get("align") or "center").lower(), (kv.get("verticalAlign") or "middle").lower()
     sl_, sr_, st_, sb_, lh = _df(kv.get("spacingLeft"),6), _df(kv.get("spacingRight"),6), _df(kv.get("spacingTop"),5), _df(kv.get("spacingBottom"),4), fs*1.28
@@ -507,13 +521,16 @@ def _render_mxgraph_svg(mr, id_pfx=""):
       rl = wl
     tx, anc = (x+sl_,"start") if al=="left" else ((x+w-sr_,"end") if al=="right" else (x+w/2,"middle"))
     n = len(rl); y0 = (y+st_+fs*.95) if va=="top" else ((y+h-sb_-(n-1)*lh-fs*.2) if va=="bottom" else (y+h/2-(n-1)*lh/2+fs*.35))
-    ts_ = []
+    ot = []
     for li, runs in enumerate(rl):
       yi = y0+li*lh
-      for ri_, (t_, rb, ri) in enumerate(runs):
-        pos_ = f' x="{tx:.1f}" y="{yi:.1f}"' if ri_ == 0 else ""
-        ts_.append(f'<tspan{pos_}{f" font-weight={q}700{q}" if (bw or rb) else ""}{f" font-style={q}italic{q}" if (bi or ri) else ""}>{html.escape(t_)}</tspan>')
-    return [f'<text x="{tx:.1f}" y="{y0:.1f}" text-anchor="{anc}" font-family="{ff}" font-size="{fs:.1f}" fill="{fc}">{"".join(ts_)}</text>']
+      if len(runs) == 1:
+        t_, rb, ri = runs[0]
+        ot.append(f'<text x="{tx:.1f}" y="{yi:.1f}" text-anchor="{anc}" font-family="{ff}" font-size="{fs:.1f}" fill="{fc}"{f" font-weight={q}700{q}" if (bw or rb) else ""}{f" font-style={q}italic{q}" if (bi or ri) else ""}>{html.escape(t_)}</text>')
+      else:
+        sp_ = "".join(f'<tspan{f" font-weight={q}700{q}" if (bw or rb) else ""}{f" font-style={q}italic{q}" if (bi or ri) else ""}>{html.escape(t_)}</tspan>' for t_, rb, ri in runs)
+        ot.append(f'<text x="{tx:.1f}" y="{yi:.1f}" text-anchor="{anc}" font-family="{ff}" font-size="{fs:.1f}" fill="{fc}">{sp_}</text>')
+    return ot
   conts, nodes = sorted([v for v in vs if v[6]], key=lambda v:(-(v[3]*v[4]), v[0]["i"])), [v for v in vs if not v[6]]
   defs, gc, gn, ge_ = {}, [], [], []
   for bk, tgt in ((conts, gc), (nodes, gn)):
@@ -559,65 +576,13 @@ def _render_mxgraph_svg(mr, id_pfx=""):
     if not lr and c["id"] in elbs: lc = elbs[c["id"]][0]; lr, lkv = _druns(lc["v"]), {**kv,**lc["kv"]}
     if lr:
       ls = [math.hypot(pts[i+1][0]-pts[i][0],pts[i+1][1]-pts[i][1]) for i in range(len(pts)-1)]
-      hf, ac, mx, my, ux, uy = sum(ls)/2, 0.0, (pts[0][0]+pts[-1][0])/2, (pts[0][1]+pts[-1][1])/2, 1.0, 0.0
+      hf, ac, mx, my = sum(ls)/2, 0.0, (pts[0][0]+pts[-1][0])/2, (pts[0][1]+pts[-1][1])/2
       for i, l in enumerate(ls):
-        if ac+l >= hf and l > 1e-6:
-          f = (hf-ac)/l; mx, my = pts[i][0]+(pts[i+1][0]-pts[i][0])*f, pts[i][1]+(pts[i+1][1]-pts[i][1])*f
-          ux, uy = (pts[i+1][0]-pts[i][0])/l, (pts[i+1][1]-pts[i][1])/l; break
+        if ac+l >= hf and l > 1e-6: f = (hf-ac)/l; mx, my = pts[i][0]+(pts[i+1][0]-pts[i][0])*f, pts[i][1]+(pts[i+1][1]-pts[i][1])*f; break
         ac += l
-      fs = max(fm_,_df(lkv.get("fontSize"),max(11.5,fm_))); lw, lh = max(_ew("".join(z[0] for z in ln),fs) for ln in lr)+10, len(lr)*fs*1.28+4
-      nx, ny = -uy, ux
-      if ny > 0 or (abs(ny) < 1e-3 and nx < 0): nx, ny = -nx, -ny
-      tot_l = sum(ls); off_ = min(abs(nx)*(lw/2+3.5)+abs(ny)*(lh/2+3.5), max(lh/2+3.0, tot_l*0.32))
-      bx, by = mx+nx*off_-lw/2, my+ny*off_-lh/2
+      fs = max(8.5,_df(lkv.get("fontSize"),10.5)); lw, lh = max(_ew("".join(z[0] for z in ln),fs) for ln in lr)+10, len(lr)*fs*1.28+4; bx, by = mx-lw/2, my-lh/2
       els += [f'<path d="M{bx:.1f},{by:.1f}H{bx+lw:.1f}V{by+lh:.1f}H{bx:.1f}Z" fill="#fff" stroke="none"/>', *_dtxt(lr,bx,by,lw,lh,lkv,dc=sc,dfs=10.5)]
     ge_.append(f'<g id="{_sid(c["id"])}">{"".join(els)}</g>'); ecnt += 1
-  return vx, vy, vw, vh, defs, gc, gn, ge_, len(conts)+len(nodes), ecnt
-
-def render_drawio_to_svg(drawio_path, out_svg_path, page_index="all"):
-  """Render .drawio (compressed/uncompressed mxGraphModel, single or all pages) to editable SVG."""
-  src_p, out_p = Path(drawio_path), Path(out_svg_path)
-  if not src_p.is_file(): return None
-  out_p.parent.mkdir(parents=True, exist_ok=True)
-  try:
-    rt = ET.fromstring(src_p.read_text("utf-8-sig", "replace").lstrip("\ufeff").encode("utf-8"))
-    ms = [("Page-1", rt)] if _dlt(rt.tag) == "mxGraphModel" else []
-    for di, d in enumerate([] if ms else [el for el in rt.iter() if _dlt(el.tag) == "diagram"]):
-      pname = d.get("name") or d.get("id") or f"Page-{di+1}"
-      if len(d): ms.append((pname, next((c for c in d if _dlt(c.tag) == "mxGraphModel"), d[0])))
-      elif td := (d.text or "").strip():
-        rs = None
-        for wb in (-15, 15, 47):
-          try: rs = zlib.decompress(base64.b64decode(td), wb).decode("utf-8", "replace"); break
-          except Exception: pass
-        inn = (rs if rs.lstrip().startswith("<") else urllib.parse.unquote(rs)) if rs else urllib.parse.unquote(td)
-        if inn and "<" in inn: ms.append((pname, ET.fromstring(inn.encode("utf-8"))))
-    if not ms: return None
-  except Exception: return None
-  if len(ms) == 1 and (cli := (shutil.which("drawio") or shutil.which("diagrams.net"))):
-    xv = shutil.which("xvfb-run") if sys.platform.startswith("linux") and not os.environ.get("DISPLAY") else None
-    if os.name == "nt" or os.environ.get("DISPLAY") or xv:
-      with _tmp("bdio_") as td:
-        ts = td/"o.svg"
-        if _run(([xv,"-a",cli] if xv else [cli])+["-x","-f","svg","-o",str(ts),str(src_p)], 15.0)[0] == 0 and ts.is_file() and ts.stat().st_size > 120:
-          st = ts.read_text("utf-8", "replace")
-          if "<svg" in st and "<text" in st and not re.search(r"<foreignObject|<filter|paint-order|&#8203;|\u200b", st, re.I):
-            out_p.write_text(st, encoding="utf-8", newline="\n"); w, h = parse_svg_dimensions(st)
-            return {"ok":True,"svg_path":str(out_p),"backend":"drawio_cli","width":w,"height":h,"pages":1}
-  if str(page_index).lower() == "all" and len(ms) > 1:
-    all_defs, blocks, cur_y, max_w, tot_n, tot_e = {}, [], 20.0, 200.0, 0, 0
-    ff = _dq(_DIO_F)
-    for pi, (pname, mr) in enumerate(ms):
-      vx, vy, vw, vh, defs, gc, gn, ge_, nc, ec = _render_mxgraph_svg(mr, id_pfx=f"pg{pi+1}_")
-      all_defs.update(defs); max_w = max(max_w, vw + 40.0); tot_n += nc; tot_e += ec
-      hdr_y = cur_y; body_y = cur_y + 34.0
-      blocks.append(f'<g id="drawio-page-{pi+1}"><rect x="20" y="{hdr_y:.1f}" width="{vw:.1f}" height="28" rx="4" fill="#F1F5F9" stroke="#CBD5E1"/><text x="32" y="{hdr_y+19:.1f}" font-family="{ff}" font-size="14.5" font-weight="700" fill="#0F172A">Page {pi+1}: {html.escape(pname)}</text><g transform="translate({20.0-vx:.1f},{body_y-vy:.1f})"><rect x="{vx:.0f}" y="{vy:.0f}" width="{vw:.0f}" height="{vh:.0f}" fill="#FFFFFF" stroke="#E2E8F0"/>{"".join(gc)}{"".join(gn)}{"".join(ge_)}</g></g>')
-      cur_y = body_y + vh + 24.0
-    ps = ['<?xml version="1.0" encoding="UTF-8"?>', f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(round(max_w))}" height="{int(round(cur_y))}" viewBox="0 0 {max_w:.0f} {cur_y:.0f}" font-family="{ff}">', (f'<defs>{"".join(all_defs.values())}</defs>' if all_defs else ""), f'<rect id="drawio-bg" x="0" y="0" width="{max_w:.0f}" height="{cur_y:.0f}" fill="#FFFFFF"/>', *blocks, "</svg>"]
-    out_p.write_text("\n".join(p for p in ps if p)+"\n", encoding="utf-8", newline="\n")
-    return {"ok":True,"svg_path":str(out_p),"backend":"stdlib_mxgraph_multipage","width":max_w,"height":cur_y,"pages":len(ms),"nodes":tot_n,"edges":tot_e}
-  idx = 0 if str(page_index).lower() == "all" else max(0, min(int(page_index), len(ms)-1))
-  vx, vy, vw, vh, defs, gc, gn, ge_, nc, ec = _render_mxgraph_svg(ms[idx][1])
-  ps = ['<?xml version="1.0" encoding="UTF-8"?>', f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(round(vw))}" height="{int(round(vh))}" viewBox="{vx:.0f} {vy:.0f} {vw:.0f} {vh:.0f}" font-family="{_dq(_DIO_F)}">', (f'<defs>{"".join(defs.values())}</defs>' if defs else ""), f'<rect id="drawio-bg" x="{vx:.0f}" y="{vy:.0f}" width="{vw:.0f}" height="{vh:.0f}" fill="#FFFFFF"/>', (f'<g id="layer-compartments">{"".join(gc)}</g>' if gc else ""), (f'<g id="layer-nodes">{"".join(gn)}</g>' if gn else ""), (f'<g id="layer-edges">{"".join(ge_)}</g>' if ge_ else ""), "</svg>"]
+  ps = ['<?xml version="1.0" encoding="UTF-8"?>', f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(round(vw))}" height="{int(round(vh))}" viewBox="{vx:.0f} {vy:.0f} {vw:.0f} {vh:.0f}">', (f'<defs>{"".join(defs.values())}</defs>' if defs else ""), f'<rect id="drawio-bg" x="{vx:.0f}" y="{vy:.0f}" width="{vw:.0f}" height="{vh:.0f}" fill="#FFFFFF"/>', (f'<g id="layer-compartments">{"".join(gc)}</g>' if gc else ""), (f'<g id="layer-nodes">{"".join(gn)}</g>' if gn else ""), (f'<g id="layer-edges">{"".join(ge_)}</g>' if ge_ else ""), "</svg>"]
   out_p.write_text("\n".join(p for p in ps if p)+"\n", encoding="utf-8", newline="\n")
-  return {"ok":True,"svg_path":str(out_p),"backend":"stdlib_mxgraph","width":vw,"height":vh,"pages":len(ms),"nodes":nc,"edges":ec}
+  return {"ok":True,"svg_path":str(out_p),"backend":"stdlib_mxgraph","width":vw,"height":vh,"nodes":len(conts)+len(nodes),"edges":ecnt}
